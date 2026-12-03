@@ -1,0 +1,22 @@
+// pi-video build (spike): no bundler and no dependencies. Copies the backend and the frame into dist/ and writes
+// the controlled resources.json the host checks. OpenFilm itself is not shipped: the host installs and runs it.
+import { readFile, writeFile, mkdir, rm, cp, readdir } from 'node:fs/promises';
+import { join, extname, relative } from 'node:path';
+import { createHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+
+const root = fileURLToPath(new URL('..', import.meta.url));
+const dist = join(root, 'dist');
+const mime = { '.js': 'text/javascript', '.html': 'text/html', '.css': 'text/css' };
+await rm(dist, { recursive: true, force: true });
+await mkdir(dist, { recursive: true });
+await cp(join(root, 'src/server/runtime.js'), join(dist, 'runtime.js'));
+for (const f of ['frame.html', 'frame.js', 'frame.css']) await cp(join(root, 'src/client', f), join(dist, f));
+const files = [];
+for (const name of (await readdir(dist)).sort()) {
+  const m = mime[extname(name)]; if (!m) throw new Error(`Uncontrolled resource: ${name}`);
+  const bytes = await readFile(join(dist, name));
+  files.push({ path: `./${relative(root, join(dist, name))}`, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'), mime: m });
+}
+await writeFile(join(dist, 'resources.json'), JSON.stringify({ version: 1, files }, null, 2) + '\n');
+console.log(JSON.stringify({ resources: files.length, bytes: files.reduce((s, f) => s + f.bytes, 0) }));

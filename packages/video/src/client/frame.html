@@ -1,0 +1,34 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>pi-video</title>
+<link rel="stylesheet" href="./frame.css"></head>
+<body>
+<section id="setup" class="center" hidden>
+  <p id="setup-text"></p>
+  <div id="bar" class="bar" hidden><div id="bar-fill"></div></div>
+  <p id="setup-detail" class="detail"></p>
+  <button id="install" type="button" hidden></button>
+</section>
+<main id="home" hidden>
+  <div class="home-content">
+    <section aria-labelledby="films-title">
+      <div class="section-head"><h1 id="films-title"></h1><span id="film-count" class="count"></span></div>
+      <div class="grid">
+        <button id="new" type="button" class="film create-card">
+          <span class="poster create-poster" aria-hidden="true"><span class="create-orbit"></span><span class="create-plus"><svg viewBox="0 0 24 24"><path d="M12 6v12M6 12h12"/></svg></span></span>
+          <span class="meta"><span id="new-title" class="name"></span><span id="new-hint" class="sub"></span></span>
+        </button>
+        <div id="films" class="film-list"></div>
+      </div>
+    </section>
+    <section class="ideas" aria-labelledby="ask-title">
+      <div class="ideas-label"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3zM19 15v6m-3-3h6"/></svg><h2 id="ask-title"></h2></div>
+      <div id="starters" class="starters"></div>
+    </section>
+    <p id="home-error" class="error" role="alert" hidden></p>
+  </div>
+</main>
+<section id="message" class="center" hidden><p id="message-text"></p></section>
+<iframe id="studio" title="OpenFilm Studio" hidden allow="microphone; clipboard-write; fullscreen"></iframe>
+<footer id="jobs" hidden></footer>
+<script type="module" src="./frame.js"></script>
+</body></html>
