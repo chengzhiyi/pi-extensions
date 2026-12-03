@@ -173,6 +173,8 @@ importers:
         specifier: 7.0.2
         version: 7.0.2
 
+  packages/video: {}
+
 packages:
 
   '@acemir/cssom@0.9.32':

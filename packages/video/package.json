@@ -1,7 +1,6 @@
 {
   "name": "@chengzhiyi/pi-video",
   "version": "0.1.0",
-  "private": true,
   "description": "Agent-made video for pi-webapp on OpenFilm: the agent makes it, the person adjusts it in Studio, the agent keeps improving it without losing the person's changes",
   "type": "module",
   "license": "MIT",
@@ -10,6 +9,7 @@
     "url": "git+https://github.com/chengzhiyi/pi-extensions.git",
     "directory": "packages/video"
   },
+  "publishConfig": { "access": "public" },
   "main": "./dist/runtime.js",
   "files": [
     "dist",
