@@ -112,3 +112,20 @@ test("command presentation validates localized tokens and keeps legacy declarati
   assert.equal(isWebCommandContribution({ ...old, input: { hint: { zh: "计划" } } }), false);
   assert.equal(isWebCommandContribution({ ...old, presentation: { ...presentation, section: "unknown" } }), false);
 });
+
+test("hosted manifest: optional browser permissions and runtime are validated, absent stays valid", async () => {
+  const { isHostedPluginManifest, HOSTED_CAPABILITIES, isHostedToolResult } = await import("../dist/index.js");
+  const base = { apiVersion: 2, hostRange: ">=0.1.0", runtimeProtocol: 1, backend: { entry: "./dist/runtime.js" },
+    frontend: { document: "./dist/frame.html", controller: "./dist/frame.html" }, resourcesManifest: "./dist/resources.json",
+    dataSchemaVersion: 1, supportedDataSchemas: [1], capabilities: ["panels", "jobs", "browser.frames"] };
+  assert.equal(isHostedPluginManifest(base), true);
+  assert.equal(isHostedPluginManifest({ ...base, browser: { frames: ["studio"] }, runtime: { invokeTimeoutMs: 60000 } }), true);
+  assert.equal(isHostedPluginManifest({ ...base, browser: { wasm: true } }), true);
+  for (const browser of [{ frames: ["http://127.0.0.1:4747"] }, { frames: "studio" }, { frames: ["a", "a"] }, { wasm: "yes" }, []])
+    assert.equal(isHostedPluginManifest({ ...base, browser }), false, JSON.stringify(browser));
+  assert.equal(isHostedPluginManifest({ ...base, runtime: { invokeTimeoutMs: -1 } }), false);
+  assert.equal(HOSTED_CAPABILITIES.frames, "browser.frames");
+  assert.equal(HOSTED_CAPABILITIES.jobs, "jobs");
+  assert.equal(isHostedToolResult({ $hosted: "tool-result", content: [{ type: "text", text: "ok" }, { type: "image", data: "AA==", mimeType: "image/png" }] }), true);
+  assert.equal(isHostedToolResult({ $hosted: "tool-result", content: [{ type: "image", data: "AA==", mimeType: "image/gif" }] }), false);
+});

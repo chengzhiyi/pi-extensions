@@ -1,0 +1,54 @@
+{
+  "name": "@chengzhiyi/pi-video",
+  "version": "0.1.0",
+  "description": "Agent-made video for pi-webapp on OpenFilm: the agent makes it, the person adjusts it in Studio, the agent keeps improving it without losing the person's changes",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/chengzhiyi/pi-extensions.git",
+    "directory": "packages/video"
+  },
+  "publishConfig": { "access": "public" },
+  "main": "./dist/runtime.js",
+  "files": [
+    "dist",
+    "LICENSE",
+    "README.md"
+  ],
+  "piWebapp": {
+    "apiVersion": 2,
+    "hostRange": ">=0.1.0",
+    "runtimeProtocol": 1,
+    "backend": {
+      "entry": "./dist/runtime.js"
+    },
+    "frontend": {
+      "document": "./dist/frame.html",
+      "controller": "./dist/frame.html"
+    },
+    "resourcesManifest": "./dist/resources.json",
+    "dataSchemaVersion": 1,
+    "supportedDataSchemas": [
+      1
+    ],
+    "capabilities": [
+      "panels",
+      "jobs",
+      "browser.frames",
+      "tool.images"
+    ],
+    "browser": {
+      "frames": [
+        "studio"
+      ]
+    },
+    "runtime": {
+      "invokeTimeoutMs": 60000
+    }
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node --test test/*.test.mjs"
+  }
+}
