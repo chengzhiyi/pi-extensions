@@ -1,0 +1,47 @@
+name: Stage first Video release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  stage:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: pi-extensions-npm-publish
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - run: npm install --global npm@11.21.1
+      # Attempt 2 passed the whole verify job and verified the standalone release
+      # archives; publishing stopped at pi-pencil before requesting any Video stage.
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-47153896810-2
+          run-id: 47153896810
+          github-token: ${{ github.token }}
+          path: verified-release
+      - name: Stage only Video from the verified release archive
+        run: |
+          mkdir -p artifacts/video-stage
+          cp verified-release/*/chengzhiyi-pi-video-0.1.0.tgz artifacts/video-stage/
+          node scripts/stage-video.mjs artifacts/video-stage/chengzhiyi-pi-video-0.1.0.tgz f38fa63945928b17fe0bed2e784524c015a09f48
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: video-stage-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/video-stage/
+          if-no-files-found: ignore
+          retention-days: 14
