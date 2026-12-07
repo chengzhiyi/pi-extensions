@@ -41,8 +41,50 @@
       "workspace.binary",
       "tool.images"
     ],
+    "display": {
+      "name": "OpenPencil",
+      "description": {
+        "zh": "基于 OpenPencil 的 UI 设计：编辑工作区里的 .fig 设计稿，agent 的修改直接出现在画布上，可随时撤销。按需安装。",
+        "en": "UI design on OpenPencil: edit .fig designs in your workspace; the agent's changes appear on the canvas directly and you can undo them. Optional download."
+      },
+      "icon": "./dist/icon.svg",
+      "iconMode": "mask",
+      "artwork": "./dist/artwork.svg"
+    },
+    "contribution": {
+      "entry": {
+        "label": "OpenPencil",
+        "description": {
+          "zh": "设计界面与组件",
+          "en": "Design interfaces and components"
+        },
+        "kind": "workspace",
+        "category": "design"
+      },
+      "panels": [
+        "workspace",
+        "editor"
+      ],
+      "artifactTools": [
+        "pencil_apply_changes"
+      ],
+      "toolViews": [],
+      "panelAlias": {
+        "prefix": "pencil:",
+        "kind": "editor",
+        "title": "OpenPencil"
+      }
+    },
     "browser": {
       "wasm": true
+    },
+    "downloads": {
+      "extensions": [
+        "png",
+        "jpg",
+        "webp",
+        "svg"
+      ]
     },
     "workspace": {
       "files": [

@@ -1,6 +1,7 @@
 import { createRoot } from "react-dom/client";
 import type { HostedViewMount, HostedViewContribution } from "@chengzhiyi/pi-web-protocol";
 import { DiagramEditor, DiagramWorkspace, clearDownloads } from "./DiagramPanel.tsx";
+import { setGenericDownload } from "./download.ts";
 import { DiagramToolView } from "./DiagramPreview.tsx";
 import { disposeModels, flushDiagramModels, modelStatus } from "./model.ts";
 import { connect, disconnect, hostCall } from "./rpc.ts";
@@ -60,6 +61,7 @@ async function handle(method: string, input: any) {
       if (mount) throw new Error("Already initialized");
       if (!input || !["controller", "workspace", "editor", "tool"].includes(input.kind) || typeof input.sessionId !== "string" || !["zh", "en"].includes(input.locale) || !["light", "dark"].includes(input.theme)) throw new Error("Invalid mount");
       mount = input;
+      setGenericDownload(!!mount!.hostUi?.downloadFile);
       if (mount!.kind === "tool" && mount!.hostUi?.toolCard) await hostCall("toolPresentation", {title: "create view"});
       if (mount!.kind === "tool" && mount!.hostUi?.autoResize) observeToolSize();
       render();

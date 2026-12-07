@@ -12,7 +12,10 @@ export async function readWorkspace(root, repository = process.env.GITHUB_REPOSI
   const packages = [];
   for (const directory of (await readdir(join(root, 'packages'), { withFileTypes: true })).filter(item => item.isDirectory()).sort((a, b) => a.name.localeCompare(b.name))) {
     const dir = `packages/${directory.name}`;
-    const manifest = JSON.parse(await readFile(join(root, dir, 'package.json'), 'utf8'));
+    let rawManifest;
+    try { rawManifest = await readFile(join(root, dir, 'package.json'), 'utf8'); }
+    catch (error) { if (error?.code === 'ENOENT') continue; throw error; }
+    const manifest = JSON.parse(rawManifest);
     if (manifest.private) continue;
     if (repository) manifest.repository = { type: 'git', url: `git+https://github.com/${repository}.git`, directory: dir };
     const normalized = { ...manifest };

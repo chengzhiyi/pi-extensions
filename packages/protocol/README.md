@@ -1,10 +1,23 @@
 # @chengzhiyi/pi-web-protocol
 
-Hosted v2 frame mounts support optional `hostUi` services. See the Excalidraw
-package's [frontend contract](https://github.com/chengzhiyi/pi-extensions/blob/main/packages/excalidraw/FRONTEND.md) for data-only tool
-presentation/resize/notification messages and lifecycle constraints. These
-additions retain runtime protocol 1, require no new backend capability and are
-ignored by older hosts/frames. The v1 contract below is unchanged.
+Versioned contract shared by `pi-webapp` and standalone plugin packages. Developers can build, test and publish both Hosted v2 plugins (iframe or pure declarative JSON UI) and Web v1 plugins without depending on `pi-webapp`'s repository source code.
+
+## Hosted v2 plugins (self-contained & declarative)
+
+A hosted v2 package declares `piWebapp.apiVersion: 2`, a Node ESM `backend.entry` exporting `createRuntime(context)`, a `resourcesManifest` enumerating every file under `./dist/` with SHA-256 digests, and one of two frontend modes:
+
+- **Iframe mode** (`frontend: { mode?: "iframe", document: "./dist/frame.html", controller: "./dist/frame.html" }`): for rich interactive tools (canvases, WASM editors, studio frames). Optional `hostUi` services include `toolCard`, `autoResize`, `notifications`, and `downloadFile`.
+- **Declarative UI mode** (`frontend: { mode: "declarative" }`, capability `"ui.declarative"`): zero frontend build required. The host invokes action `"ui.render"` and renders the returned `HostedDeclarativeView` JSON document (`$hosted: "declarative-view", version: 1`) directly using native host UI primitives (`stack`, `grid`, `card`, `heading`, `text`, `markdown`, `badge`, `kv`, `table`, `code`, `image`, `divider`, `empty`, `actions`, `form`, `tabs`).
+
+Packages can self-declare their display metadata and workbench surface inside `piWebapp`:
+
+- `display`: `{ name, description: { zh, en }, icon?: "./dist/icon.svg", iconMode?: "image" | "mask", artwork?: "./dist/artwork.svg" }`
+- `contribution`: `{ entry, panels, artifactTools, toolViews, panelAlias }`
+- `workspace`: `{ files: [{ extension, binary, maxBytes, createDirectory? }] }`
+- `downloads`: `{ extensions, maxBytes? }`
+- `recovery`: `{ draftPrefix?, draftExtension? }`
+
+These optional fields are ignored by older hosts and require no host-side plugin code changes. See the Excalidraw package's [frontend contract](https://github.com/chengzhiyi/pi-extensions/blob/main/packages/excalidraw/FRONTEND.md) for iframe lifecycle details. The v1 contract below is unchanged.
 
 Versioned contract shared by pi-webapp and Pi packages with browser UI. A package declares `piWebapp: { "apiVersion": 1, "client": "./dist/client.js", "style": "./dist/client.css" }`; its browser ES module default exports one `defineWebPlugin` result with a required synchronous `activate(context)` method.
 

@@ -129,3 +129,58 @@ test("hosted manifest: optional browser permissions and runtime are validated, a
   assert.equal(isHostedToolResult({ $hosted: "tool-result", content: [{ type: "text", text: "ok" }, { type: "image", data: "AA==", mimeType: "image/png" }] }), true);
   assert.equal(isHostedToolResult({ $hosted: "tool-result", content: [{ type: "image", data: "AA==", mimeType: "image/gif" }] }), false);
 });
+
+test("hosted manifest supports self-declared display, contribution, downloads, recovery and declarative frontend", async () => {
+  const { isHostedPluginManifest, isDeclarativeFrontend, isHostedDeclarativeView, HOSTED_CAPABILITIES } = await import("../dist/index.js");
+  const declarative = {
+    apiVersion: 2,
+    hostRange: ">=0.1.0",
+    runtimeProtocol: 1,
+    backend: { entry: "./dist/runtime.js" },
+    frontend: { mode: "declarative" },
+    resourcesManifest: "./dist/resources.json",
+    dataSchemaVersion: 1,
+    supportedDataSchemas: [1],
+    capabilities: [HOSTED_CAPABILITIES.panels, HOSTED_CAPABILITIES.declarativeUi],
+    display: {
+      name: "Sample",
+      description: { zh: "示例插件", en: "Sample plugin" },
+      icon: "./dist/icon.svg",
+      iconMode: "mask",
+      artwork: "./dist/artwork.svg",
+    },
+    contribution: {
+      entry: { label: "Sample", description: { zh: "示例", en: "Sample" }, kind: "workspace", category: "workspace", requiresWorkspace: false },
+      panels: ["workspace"],
+      artifactTools: [],
+      toolViews: ["sample_view"],
+      panelAlias: { prefix: "sample:", kind: "workspace", title: "Sample" },
+    },
+    downloads: { extensions: ["json", "png"], maxBytes: 4 * 1024 * 1024 },
+    recovery: { draftPrefix: "pi-sample:", draftExtension: ".json" },
+  };
+  assert.equal(isHostedPluginManifest(declarative), true);
+  assert.equal(isDeclarativeFrontend(declarative.frontend), true);
+  assert.equal(isHostedPluginManifest({ ...declarative, display: { ...declarative.display, icon: "./dist/icon.js" } }), false);
+  assert.equal(isHostedPluginManifest({ ...declarative, frontend: { mode: "declarative", document: "./dist/frame.html" } }), false);
+  assert.equal(isHostedPluginManifest({ ...declarative, downloads: { extensions: ["exe", "PNG"] } }), false);
+
+  const view = {
+    $hosted: "declarative-view",
+    version: 1,
+    title: "Status",
+    badge: { text: "Ready", tone: "success" },
+    headerActions: [{ kind: "invoke", label: "Refresh", action: "ui.render" }],
+    body: [
+      { type: "card", title: "Overview", children: [
+        { type: "kv", items: [{ label: "State", value: "OK", tone: "success" }] },
+        { type: "table", columns: [{ key: "name", label: "Name" }], rows: [{ name: "alpha" }] },
+        { type: "form", fields: [{ name: "title", label: "Title", type: "text", required: true }], submitLabel: "Create", action: "create" },
+      ] },
+      { type: "image", src: "./dist/icon.svg", alt: "icon" },
+    ],
+  };
+  assert.equal(isHostedDeclarativeView(view), true);
+  assert.equal(isHostedDeclarativeView({ ...view, body: [{ type: "image", src: "https://evil.example/a.png" }] }), false);
+  assert.equal(isHostedDeclarativeView({ ...view, body: [{ type: "unknown" }] }), false);
+});

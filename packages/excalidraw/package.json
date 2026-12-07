@@ -33,7 +33,69 @@
       "legacy",
       "panels",
       "messages"
-    ]
+    ],
+    "display": {
+      "name": "Excalidraw",
+      "description": {
+        "zh": "本地手绘画布、AI 绘图及工作区图稿。按需安装。",
+        "en": "Local sketch canvas, AI diagrams and workspace drawings. Optional download."
+      },
+      "icon": "./dist/icon.svg",
+      "iconMode": "mask",
+      "artwork": "./dist/artwork.svg"
+    },
+    "contribution": {
+      "entry": {
+        "label": "Excalidraw",
+        "description": {
+          "zh": "绘制流程图和手绘草图",
+          "en": "Draw diagrams and freehand sketches"
+        },
+        "kind": "workspace",
+        "category": "design"
+      },
+      "panels": [
+        "workspace",
+        "editor"
+      ],
+      "artifactTools": [
+        "excalidraw_create_view",
+        "diagram_create",
+        "diagram_patch"
+      ],
+      "toolViews": [
+        "excalidraw_create_view",
+        "diagram_create",
+        "diagram_patch"
+      ],
+      "panelAlias": {
+        "prefix": "diagram:",
+        "kind": "editor",
+        "title": "Excalidraw"
+      }
+    },
+    "workspace": {
+      "files": [
+        {
+          "extension": ".excalidraw",
+          "binary": false,
+          "maxBytes": 524288,
+          "createDirectory": "diagrams"
+        }
+      ]
+    },
+    "downloads": {
+      "extensions": [
+        "png",
+        "svg",
+        "excalidraw",
+        "json"
+      ]
+    },
+    "recovery": {
+      "draftPrefix": "pi-diagram:",
+      "draftExtension": ".excalidraw"
+    }
   },
   "scripts": {
     "build": "node scripts/build.mjs",

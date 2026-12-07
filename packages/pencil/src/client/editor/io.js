@@ -2,7 +2,7 @@
 // File → Export and the Code tab). Downloads go through the host inside pi-webapp: a blob link
 // inside the iframe is blocked by some browsers.
 import { IORegistry, htmlFormat, jpgFormat, jsxFormat, pngFormat, svgFormat, tailwindJSXFormat, webpFormat } from '@open-pencil/core/io';
-import { hostCall, hosted } from '../host.js';
+import { host, hostCall, hosted } from '../host.js';
 
 export const io = new IORegistry([pngFormat, jpgFormat, webpFormat, svgFormat, jsxFormat, tailwindJSXFormat, htmlFormat]);
 export const EXPORT_FORMATS = ['png', 'jpg', 'webp', 'svg'];
@@ -17,7 +17,7 @@ export async function generateCode(editor, format, target) {
 const safeName = (name) => (String(name || 'export').replace(/[/\\\x00-\x1f\x7f:*?"<>|]+/g, ' ').trim().slice(0, 120) || 'export');
 
 export async function download(blob, name) {
-  if (hosted) { await hostCall('downloadDrawing', { blob, name }, true); return; }
+  if (hosted) { await hostCall(host.mount?.hostUi?.downloadFile ? 'downloadFile' : 'downloadDrawing', { blob, name }, true); return; }
   const url = URL.createObjectURL(blob), a = document.createElement('a');
   a.href = url; a.download = name; a.hidden = true; document.body.append(a);
   try { a.click(); } finally { a.remove(); setTimeout(() => URL.revokeObjectURL(url), 30_000); }

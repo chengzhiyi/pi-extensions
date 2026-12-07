@@ -7,11 +7,12 @@ import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const dist = join(root, 'dist');
-const mime = { '.js': 'text/javascript', '.html': 'text/html', '.css': 'text/css' };
+const mime = { '.js': 'text/javascript', '.html': 'text/html', '.css': 'text/css', '.svg': 'image/svg+xml' };
 await rm(dist, { recursive: true, force: true });
 await mkdir(dist, { recursive: true });
 await cp(join(root, 'src/server/runtime.js'), join(dist, 'runtime.js'));
 for (const f of ['frame.html', 'frame.js', 'frame.css']) await cp(join(root, 'src/client', f), join(dist, f));
+for (const f of ['icon.svg', 'artwork.svg']) await cp(join(root, 'src/assets', f), join(dist, f));
 const files = [];
 for (const name of (await readdir(dist)).sort()) {
   const m = mime[extname(name)]; if (!m) throw new Error(`Uncontrolled resource: ${name}`);

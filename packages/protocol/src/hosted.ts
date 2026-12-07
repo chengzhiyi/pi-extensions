@@ -4,18 +4,66 @@ export const HOSTED_RUNTIME_PROTOCOL = 1 as const;
 export type HostedJson = null | boolean | number | string | HostedJson[] | { [key: string]: HostedJson };
 export interface HostedResource { path: string; sha256: string; bytes: number; mime: string }
 export interface HostedResourceManifest { version: 1; files: HostedResource[] }
+
+/** Plugin-owned display metadata and static SVG artwork inside `dist/`, verified by `resourcesManifest`. */
+export interface HostedPluginDisplay {
+  name: string;
+  description: { zh: string; en: string };
+  /** Package-relative `.svg` asset under `./dist/`. Rendered by the host without running plugin scripts. */
+  icon?: string;
+  /** `"mask"` tints a monochrome SVG with the host's theme `currentColor`; `"image"` renders full-color artwork. */
+  iconMode?: "image" | "mask";
+  /** Package-relative `.svg` decorative launcher artwork under `./dist/`. */
+  artwork?: string;
+}
+
+export interface HostedWorkspaceFileRule {
+  /** Lowercase extension including the dot, e.g. `.fig`. */
+  extension: string;
+  binary: boolean;
+  maxBytes: number;
+  createDirectory?: string;
+}
+
+export interface HostedDownloadPermissions {
+  /** Lowercase extensions without leading dot, e.g. `["png", "svg", "json"]`. */
+  extensions: string[];
+  maxBytes?: number;
+}
+
+export interface HostedRecoveryDeclaration {
+  /** localStorage prefix (without sessionId), e.g. `pi-diagram:`. */
+  draftPrefix?: string;
+  /** Exported backup file extension including the dot, e.g. `.excalidraw`. */
+  draftExtension?: string;
+}
+
+export type HostedFrontendDeclaration =
+  | { mode?: "iframe"; document: string; controller: string }
+  | { mode: "declarative" };
+
 export interface HostedPluginManifest {
   apiVersion: 2;
   hostRange: string;
   runtimeProtocol: 1;
   backend: { entry: string };
-  frontend: { document: string; controller: string };
+  frontend: HostedFrontendDeclaration;
   resourcesManifest: string;
   dataSchemaVersion: number;
   supportedDataSchemas: number[];
   capabilities: string[];
+  /** Self-declared display metadata and static SVG assets. */
+  display?: HostedPluginDisplay;
+  /** Self-declared workbench contribution (used by external/dev plugins or as the package's declared UI surface). */
+  contribution?: HostedViewContribution;
   /** Browser permissions the frame asks for. The host grants each only when its reviewed policy and a capability agree. */
   browser?: HostedBrowserPermissions;
+  /** Workspace file rules declared by the plugin. */
+  workspace?: { files: HostedWorkspaceFileRule[] };
+  /** Host-relayed file download extensions declared by the plugin. */
+  downloads?: HostedDownloadPermissions;
+  /** Optional local recovery draft metadata. */
+  recovery?: HostedRecoveryDeclaration;
   /** Per-invocation timeout the plugin asks for (the host's reviewed policy decides). */
   runtime?: { invokeTimeoutMs?: number };
 }
@@ -25,11 +73,23 @@ export interface HostedBrowserPermissions {
   /** Host-run services this plugin's frames may embed, by name (capability `browser.frames`). The host adds the exact
    *  loopback origin of each to the frame's `frame-src`; the plugin never names an origin. */
   frames?: string[];
+  /** Optional browser feature permissions delegated to plugin iframes. */
+  allow?: ("microphone" | "clipboard-read" | "clipboard-write" | "fullscreen")[];
 }
 /** Capability strings a hosted package may declare. Unknown strings stay valid (hosts ignore what they do not offer). */
 export const HOSTED_CAPABILITIES = Object.freeze({
+  state: "state",
+  workspace: "workspace",
+  panels: "panels",
+  messages: "messages",
+  secrets: "secrets",
+  network: "network",
+  scheduler: "scheduler",
+  sessions: "sessions",
   wasm: "browser.wasm",
   frames: "browser.frames",
+  downloads: "browser.downloads",
+  declarativeUi: "ui.declarative",
   jobs: "jobs",
   toolImages: "tool.images",
   binaryFiles: "workspace.binary",
@@ -139,45 +199,134 @@ export interface HostedViewMount {
   visible?: boolean;
   title?: string;
   /** Optional data-only host UI services. Frames must retain their legacy UI when absent. */
-  hostUi?: { toolCard?: true; autoResize?: true; notifications?: true };
+  hostUi?: { toolCard?: true; autoResize?: true; notifications?: true; downloadFile?: true };
 }
 /** UI messages use the same mount/generation-bound private MessagePort as actions. */
 export type HostedUiRequest =
   | { method: "toolPresentation"; input: { title: string } }
   | { method: "resize"; input: { height: number } }
-  | { method: "notify"; input: { message: string; level: "info" | "error" } };
+  | { method: "notify"; input: { message: string; level: "info" | "error" } }
+  | { method: "downloadFile"; input: { blob: Blob; name: string } };
+export type HostedEntryCategory = "workspace" | "design";
 export interface HostedViewContribution {
-  entry: { label: string; description: { zh: string; en: string }; kind: string };
+  entry: {
+    label: string;
+    description: { zh: string; en: string };
+    kind: string;
+    category?: HostedEntryCategory;
+    requiresWorkspace?: boolean;
+    multiple?: boolean;
+  };
   panels: string[];
   artifactTools: string[];
   toolViews: string[];
   panelAlias: { prefix: string; kind: string; title: string };
 }
+export function isDeclarativeFrontend(frontend: HostedFrontendDeclaration | undefined): frontend is { mode: "declarative" } {
+  return !!frontend && frontend.mode === "declarative";
+}
 export function hostedAssetPath(value: unknown): value is string {
   return typeof value === "string" && /^\.\/dist\/[A-Za-z0-9_./-]+$/.test(value)
     && value.length <= 512 && !value.slice(2).split("/").some(part => !part || part === "." || part === "..");
+}
+function isLocalizedText(value: unknown, max = 500): value is { zh: string; en: string } {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const v = value as Record<string, unknown>;
+  return typeof v.zh === "string" && v.zh.trim().length > 0 && v.zh.length <= max
+    && typeof v.en === "string" && v.en.trim().length > 0 && v.en.length <= max;
+}
+function isHostedFrontend(value: unknown): value is HostedFrontendDeclaration {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const v = value as Record<string, unknown>;
+  if (v.mode === "declarative") return v.document === undefined && v.controller === undefined;
+  return (v.mode === undefined || v.mode === "iframe")
+    && hostedAssetPath(v.document) && /\.html$/.test(v.document)
+    && hostedAssetPath(v.controller) && /\.html$/.test(v.controller);
+}
+export function isHostedPluginDisplay(value: unknown): value is HostedPluginDisplay {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const v = value as Record<string, unknown>;
+  return typeof v.name === "string" && v.name.trim().length > 0 && v.name.length <= 120
+    && isLocalizedText(v.description, 500)
+    && (v.icon === undefined || (hostedAssetPath(v.icon) && /\.svg$/.test(v.icon)))
+    && (v.iconMode === undefined || v.iconMode === "image" || v.iconMode === "mask")
+    && (v.artwork === undefined || (hostedAssetPath(v.artwork) && /\.svg$/.test(v.artwork)));
+}
+export function isHostedViewContribution(value: unknown): value is HostedViewContribution {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const v = value as Record<string, unknown>;
+  const entry = v.entry as Record<string, unknown> | undefined;
+  const alias = v.panelAlias as Record<string, unknown> | undefined;
+  const ACTION = /^[a-z][a-z0-9_-]{0,63}$/;
+  const TOOL = /^[a-z][a-z0-9_]{0,63}$/;
+  const strArr = (a: unknown, re: RegExp, max: number) => Array.isArray(a) && a.length <= max && a.every(s => typeof s === "string" && re.test(s)) && new Set(a).size === a.length;
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return false;
+  if (typeof entry.label !== "string" || !entry.label.trim() || entry.label.length > 64) return false;
+  if (!isLocalizedText(entry.description, 120)) return false;
+  if (typeof entry.kind !== "string" || !ACTION.test(entry.kind)) return false;
+  if (entry.category !== undefined && entry.category !== "workspace" && entry.category !== "design") return false;
+  if (entry.requiresWorkspace !== undefined && typeof entry.requiresWorkspace !== "boolean") return false;
+  if (entry.multiple !== undefined && typeof entry.multiple !== "boolean") return false;
+  if (!strArr(v.panels, ACTION, 16) || !strArr(v.artifactTools, TOOL, 128) || !strArr(v.toolViews, TOOL, 128)) return false;
+  if (!alias || typeof alias !== "object" || Array.isArray(alias)) return false;
+  return typeof alias.prefix === "string" && /^[a-z][a-z0-9-]{0,30}:$/.test(alias.prefix)
+    && typeof alias.kind === "string" && ACTION.test(alias.kind)
+    && typeof alias.title === "string" && alias.title.trim().length > 0 && alias.title.length <= 64;
+}
+function isHostedWorkspace(value: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const files = (value as { files?: unknown }).files;
+  if (!Array.isArray(files) || files.length < 1 || files.length > 16) return false;
+  return files.every(item => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return false;
+    const r = item as Record<string, unknown>;
+    return typeof r.extension === "string" && /^\.[a-z0-9]{1,16}$/.test(r.extension)
+      && typeof r.binary === "boolean"
+      && Number.isSafeInteger(r.maxBytes) && (r.maxBytes as number) > 0 && (r.maxBytes as number) <= 64 * 1024 * 1024
+      && (r.createDirectory === undefined || (typeof r.createDirectory === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(r.createDirectory)));
+  });
+}
+function isHostedDownloads(value: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const v = value as Record<string, unknown>;
+  return Array.isArray(v.extensions) && v.extensions.length >= 1 && v.extensions.length <= 32
+    && v.extensions.every(ext => typeof ext === "string" && /^[a-z0-9]{1,16}$/.test(ext))
+    && new Set(v.extensions).size === v.extensions.length
+    && (v.maxBytes === undefined || (Number.isSafeInteger(v.maxBytes) && (v.maxBytes as number) > 0 && (v.maxBytes as number) <= 64 * 1024 * 1024));
+}
+function isHostedRecovery(value: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const v = value as Record<string, unknown>;
+  return (v.draftPrefix === undefined || (typeof v.draftPrefix === "string" && /^[a-z][a-z0-9._:-]{1,63}$/.test(v.draftPrefix)))
+    && (v.draftExtension === undefined || (typeof v.draftExtension === "string" && /^\.[a-z0-9]{1,16}$/.test(v.draftExtension)));
 }
 export function isHostedPluginManifest(value: unknown): value is HostedPluginManifest {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const v = value as Partial<HostedPluginManifest>;
   return v.apiVersion === 2 && v.runtimeProtocol === 1 && typeof v.hostRange === "string" && v.hostRange.length > 0
     && !!v.backend && hostedAssetPath(v.backend.entry) && /\.m?js$/.test(v.backend.entry)
-    && !!v.frontend && hostedAssetPath(v.frontend.document) && /\.html$/.test(v.frontend.document)
-    && hostedAssetPath(v.frontend.controller) && /\.html$/.test(v.frontend.controller)
+    && isHostedFrontend(v.frontend)
     && hostedAssetPath(v.resourcesManifest) && /\.json$/.test(v.resourcesManifest)
     && Number.isSafeInteger(v.dataSchemaVersion) && v.dataSchemaVersion! > 0
     && Array.isArray(v.supportedDataSchemas) && v.supportedDataSchemas.length > 0 && v.supportedDataSchemas.length <= 32
     && v.supportedDataSchemas.every(n => Number.isSafeInteger(n) && n > 0) && v.supportedDataSchemas.includes(v.dataSchemaVersion!)
     && Array.isArray(v.capabilities) && v.capabilities.length <= 64 && v.capabilities.every(s => typeof s === "string" && /^[a-z][a-z0-9.-]{0,79}$/.test(s))
+    && (v.display === undefined || isHostedPluginDisplay(v.display))
+    && (v.contribution === undefined || isHostedViewContribution(v.contribution))
     && (v.browser === undefined || hostedBrowserPermissions(v.browser))
+    && (v.workspace === undefined || isHostedWorkspace(v.workspace))
+    && (v.downloads === undefined || isHostedDownloads(v.downloads))
+    && (v.recovery === undefined || isHostedRecovery(v.recovery))
     && (v.runtime === undefined || !!v.runtime && typeof v.runtime === "object" && !Array.isArray(v.runtime)
       && (v.runtime.invokeTimeoutMs === undefined || Number.isSafeInteger(v.runtime.invokeTimeoutMs) && v.runtime.invokeTimeoutMs > 0));
 }
 function hostedBrowserPermissions(value: unknown): value is HostedBrowserPermissions {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const b = value as HostedBrowserPermissions;
+  const ALLOW = new Set(["microphone", "clipboard-read", "clipboard-write", "fullscreen"]);
   return (b.wasm === undefined || typeof b.wasm === "boolean")
-    && (b.frames === undefined || Array.isArray(b.frames) && b.frames.length <= 8 && b.frames.every(f => typeof f === "string" && /^[a-z][a-z0-9-]{0,31}$/.test(f)) && new Set(b.frames).size === b.frames.length);
+    && (b.frames === undefined || Array.isArray(b.frames) && b.frames.length <= 8 && b.frames.every(f => typeof f === "string" && /^[a-z][a-z0-9-]{0,31}$/.test(f)) && new Set(b.frames).size === b.frames.length)
+    && (b.allow === undefined || Array.isArray(b.allow) && b.allow.length <= 8 && b.allow.every(f => typeof f === "string" && ALLOW.has(f)) && new Set(b.allow).size === b.allow.length);
 }
 /** A runtime's rich tool result (host capability `tool.images`): text and image blocks the agent sees. */
 export interface HostedToolResult {

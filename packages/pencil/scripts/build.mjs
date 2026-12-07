@@ -101,6 +101,8 @@ if (backendInputs.length) throw new Error(`License gate: ${backendInputs.join(',
 // Third-party notices: the license files of every package either bundle includes, plus the
 // OFL texts of the fonts that ship (OpenPencil's assets and the Noto Sans SC subsets).
 await writeFile(join(dist, 'THIRD-PARTY-NOTICES.txt'), await notices([...frameModules, ...Object.keys(backend.metafile.inputs).map((p) => join(root, p))]));
+await cp(join(root, 'src/assets/icon.svg'), join(dist, 'icon.svg'));
+await cp(join(root, 'src/assets/artwork.svg'), join(dist, 'artwork.svg'));
 
 const mime = { '.cjs': 'text/javascript', '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html', '.json': 'application/json', '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf', '.otf': 'font/otf', '.wasm': 'application/wasm', '.txt': 'text/plain', '.png': 'image/png', '.svg': 'image/svg+xml' };
 async function packageRoot(file) {
