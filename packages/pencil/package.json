@@ -1,6 +1,6 @@
 {
   "name": "@chengzhiyi/pi-pencil",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "description": "Agent-assisted UI design plugin for pi-webapp, built on OpenPencil",
   "type": "module",
   "license": "MIT",
@@ -125,5 +125,9 @@
     "typescript": "7.0.2",
     "vite": "8.3.6",
     "vue": "3.5.45"
+  },
+  "piRelease": {
+    "fingerprint": "86b2b2e2a8fba18a6acb703df457e5cfa079612bac685627de8594038bf17fed",
+    "source": "683a9a8e933d5b507c6ec469d15f4eea4c44a3fb"
   }
 }
