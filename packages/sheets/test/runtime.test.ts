@@ -7,7 +7,7 @@ import { importXlsxBuffer } from '../src/workbook/xlsx.ts';
 
 function makeMockBroker() {
   const state = new Map<string, { revision: number; schema: number; value: unknown }>();
-  const files = new Map<string, { content?: string; base64?: string; hash: string }>();
+  const files = new Map<string, { text?: string; base64?: string; hash: string }>();
 
   const broker: HostedBroker = {
     async call(method: string, input: unknown) {
@@ -33,6 +33,9 @@ function makeMockBroker() {
       }
       if (method === 'workspace.read') {
         const path = String(arg.path);
+        if (arg.encoding !== undefined && arg.encoding !== 'utf-8' && arg.encoding !== 'base64') {
+          throw Object.assign(new Error('Encoding does not match the reviewed file rule'), { status: 400 });
+        }
         const entry = files.get(path);
         return entry ? structuredClone(entry) : null;
       }
@@ -42,13 +45,16 @@ function makeMockBroker() {
         if (arg.expectedHash !== undefined && arg.expectedHash !== null && existing?.hash !== arg.expectedHash) {
           throw Object.assign(new Error('Workspace hash mismatch'), { status: 409 });
         }
+        if (typeof arg.base64 !== 'string' && typeof arg.text !== 'string') {
+          throw Object.assign(new Error('Invalid file content or expected hash'), { status: 400 });
+        }
         const bytes =
           typeof arg.base64 === 'string'
             ? Buffer.from(arg.base64, 'base64')
-            : Buffer.from(String(arg.content ?? ''), 'utf8');
+            : Buffer.from(String(arg.text), 'utf8');
         const hash = createHash('sha256').update(bytes).digest('hex');
         files.set(path, {
-          ...(typeof arg.content === 'string' ? { content: arg.content } : {}),
+          ...(typeof arg.text === 'string' ? { text: arg.text } : {}),
           ...(typeof arg.base64 === 'string' ? { base64: arg.base64 } : {}),
           hash,
         });
@@ -120,7 +126,7 @@ test('end-to-end flow: import CSV -> add formulas -> human edit lock -> agent pa
   const { broker, files } = makeMockBroker();
   const janCsv = 'Item,Qty,Unit Price\nCloud VM,2,100\nObject Storage,5,10\n';
   files.set('inbox/january.csv', {
-    content: janCsv,
+    text: janCsv,
     hash: createHash('sha256').update(janCsv).digest('hex'),
   });
 
@@ -294,7 +300,7 @@ test('end-to-end flow: import CSV -> add formulas -> human edit lock -> agent pa
     input: { docId: imported.docId, path: 'sheets/q1-spend.csv' },
   })) as { path: string; format: string };
   assert.equal(csvOut.format, 'csv');
-  assert.match(files.get('sheets/q1-spend.csv')?.content ?? '', /GPU Burst,1,80,80/);
+  assert.match(files.get('sheets/q1-spend.csv')?.text ?? '', /GPU Burst,1,80,80/);
 
   const piSheetOut = (await runtime.invoke({
     requestId: 't7',
@@ -305,8 +311,41 @@ test('end-to-end flow: import CSV -> add formulas -> human edit lock -> agent pa
     input: { docId: imported.docId, path: 'sheets/q1-spend.pisheet' },
   })) as { path: string; format: string };
   assert.equal(piSheetOut.format, 'pisheet');
-  const parsedPiSheet = JSON.parse(files.get('sheets/q1-spend.pisheet')?.content ?? '{}');
+  const parsedPiSheet = JSON.parse(files.get('sheets/q1-spend.pisheet')?.text ?? '{}');
   assert.equal(Object.keys(parsedPiSheet.humanEditedCells).length, 1);
+
+  const exportXlsxBytes = (await runtime.invoke({
+    requestId: 'a4',
+    generation: 1,
+    scope,
+    kind: 'action',
+    action: 'export_bytes',
+    input: { docId: imported.docId, format: 'xlsx' },
+  })) as { mimeType: string; name: string };
+  assert.equal(exportXlsxBytes.mimeType, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  assert.match(exportXlsxBytes.name, /\.xlsx$/);
+
+  const exportCsvBytes = (await runtime.invoke({
+    requestId: 'a5',
+    generation: 1,
+    scope,
+    kind: 'action',
+    action: 'export_bytes',
+    input: { docId: imported.docId, format: 'csv', sheet: 'Expenses' },
+  })) as { mimeType: string; name: string };
+  assert.equal(exportCsvBytes.mimeType, 'text/csv');
+  assert.match(exportCsvBytes.name, /\.csv$/);
+
+  const exportPiSheetBytes = (await runtime.invoke({
+    requestId: 'a6',
+    generation: 1,
+    scope,
+    kind: 'action',
+    action: 'export_bytes',
+    input: { docId: imported.docId, format: 'pisheet' },
+  })) as { mimeType: string; name: string };
+  assert.equal(exportPiSheetBytes.mimeType, 'application/json');
+  assert.match(exportPiSheetBytes.name, /\.pisheet$/);
 
   await runtime.dispose();
 });

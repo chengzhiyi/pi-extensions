@@ -442,7 +442,7 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
       if (bytes.length > MAX_FILE_BYTES) fail('Exported CSV exceeds 64 MiB limit', 413, 'too_large');
       const saved = (await broker.call('workspace.commit', {
         path: targetPath,
-        content: text,
+        text,
         expectedHash,
       })) as { hash: string };
       record.path = targetPath;
@@ -466,7 +466,7 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
     if (bytes.length > MAX_FILE_BYTES) fail('Exported .pisheet exceeds 64 MiB limit', 413, 'too_large');
     const saved = (await broker.call('workspace.commit', {
       path: targetPath,
-      content: text,
+      text,
       expectedHash,
     })) as { hash: string };
     record.path = targetPath;
@@ -519,7 +519,7 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
       } else if (lower.endsWith('.csv')) {
         const file = (await broker.call('workspace.read', {
           path: sourcePath,
-          encoding: 'utf8',
+          encoding: 'utf-8',
         })) as { content?: string; text?: string; hash?: string } | null;
         const text = file?.content ?? file?.text;
         if (!file || typeof text !== 'string') {
@@ -533,7 +533,7 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
       } else if (lower.endsWith('.pisheet')) {
         const file = (await broker.call('workspace.read', {
           path: sourcePath,
-          encoding: 'utf8',
+          encoding: 'utf-8',
         })) as { content?: string; text?: string; hash?: string } | null;
         const text = file?.content ?? file?.text;
         if (!file || typeof text !== 'string') {
@@ -1162,7 +1162,7 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
           const bytes = Buffer.from(text, 'utf8');
           return {
             name: `${stem}.csv`,
-            mimeType: 'text/csv;charset=utf-8',
+            mimeType: 'text/csv',
             base64: toBase64(bytes),
             bytes: bytes.length,
           };
@@ -1171,7 +1171,7 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
         const bytes = Buffer.from(text, 'utf8');
         return {
           name: `${stem}.pisheet`,
-          mimeType: 'application/json;charset=utf-8',
+          mimeType: 'application/json',
           base64: toBase64(bytes),
           bytes: bytes.length,
         };
