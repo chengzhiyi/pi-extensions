@@ -1,0 +1,186 @@
+/**
+ * Hosted v2 Agent tool descriptors for `@chengzhiyi/pi-3d`.
+ */
+import type { HostedToolDescriptor } from '@chengzhiyi/pi-web-protocol';
+
+export function scene3dTools(): HostedToolDescriptor[] {
+  return [
+    {
+      name: 'scene3d_guide',
+      label: '3D Stage Guide',
+      description:
+        'Return the `.pi3d` declarative 3D scene/motion schema, object presets, human-lock rules, and the `pi-video` handoff workflow.',
+      action: 'guide',
+      readonly: true,
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {},
+      },
+    },
+    {
+      name: 'scene3d_read',
+      label: 'Read 3D Stage',
+      description:
+        'Read the current 3D stage draft (or open a workspace `.pi3d` file), including locked/human-modified camera & objects and exported PNG/MP4/WebM assets.',
+      action: 'read',
+      readonly: true,
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          sceneId: { type: 'string', description: 'Optional scene draft ID; defaults to the active scene.' },
+          path: { type: 'string', description: 'Optional workspace-relative `.pi3d` path (e.g. `scenes/hero.pi3d`).' },
+        },
+      },
+    },
+    {
+      name: 'scene3d_create',
+      label: 'Create 3D Stage',
+      description:
+        'Create a new interactive Three.js 3D stage. Prefer passing a custom declarative `scene` tailored to the user\'s natural-language request (or patching the active blank stage via `scene3d_patch`). Defaults to a clean blank stage when `scene` is omitted.',
+      action: 'create',
+      readonly: false,
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          title: { type: 'string', description: 'Scene title.' },
+          preset: {
+            type: 'string',
+            enum: ['blank', 'hero-stage', 'arch-layers', 'kinetic-showcase'],
+            description: 'Optional preset when `scene` is omitted (defaults to `blank`). Avoid forcing demo presets unless the user explicitly asks for a template.',
+          },
+          scene: {
+            type: 'object',
+            description:
+              'Declarative `.pi3d` scene object with `background`, `environment`, `camera`, `lights`, `objects` (including `glbAnimation` / `subNodeOverrides`), `timeline` (`tracks` / `ambientMotions`), and `interactions` (click-to-toggle part states such as opening doors). Call `scene3d_guide` for full schema.',
+          },
+          workspacePath: {
+            type: 'string',
+            description: 'Optional workspace-relative `.pi3d` path to save immediately (e.g. `scenes/launch.pi3d`).',
+          },
+        },
+      },
+    },
+    {
+      name: 'scene3d_patch',
+      label: 'Patch 3D Stage',
+      description:
+        'Incrementally update an existing 3D stage (objects, lights, camera, environment, timeline tracks, ambient motions). Human-locked or human-adjusted camera/objects are NEVER silently overwritten; conflicting proposals are held for human review in the UI.',
+      action: 'patch',
+      readonly: false,
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          sceneId: { type: 'string', description: 'Target scene ID; defaults to the active scene.' },
+          note: { type: 'string', description: 'Short summary of this change shown to the user.' },
+          title: { type: 'string' },
+          background: { type: 'string', description: 'Hex color (e.g. `#0e1116`), `auto` (sync with host light/dark theme), or `transparent`.' },
+          updateCamera: { type: 'object', description: 'Partial camera `{ position, target, fov }`.' },
+          upsertCameras: { type: 'object', description: 'Named camera presets map.' },
+          updateEnvironment: { type: 'object', description: 'Partial environment `{ preset, envIntensity, grid, floor, fog }`.' },
+          upsertLights: { type: 'array', items: { type: 'object' } },
+          removeLightIds: { type: 'array', items: { type: 'string' } },
+          upsertObjects: {
+            type: 'array',
+            items: { type: 'object' },
+            description:
+              'Objects to add or update (each MUST include `id`). For `glb` objects, also supports `glbAnimation` (`{ clip, speed, loop, startOffset, enabled }`) and `subNodeOverrides` (`{ "<subNodeName>": { position, rotation, scale, visible, color } }`).',
+          },
+          removeObjectIds: { type: 'array', items: { type: 'string' } },
+          setTimeline: { type: 'object', description: 'Partial `{ duration, fps, loop }`.' },
+          upsertTracks: {
+            type: 'array',
+            items: { type: 'object' },
+            description: 'Keyframe tracks. `targetId` can be an object id, `"__camera__"`, or a GLB sub-node `"<objectId>::<subNodeName>"`.',
+          },
+          removeTrackIds: { type: 'array', items: { type: 'string' } },
+          upsertAmbientMotions: {
+            type: 'array',
+            items: { type: 'object' },
+            description: 'Looping ambient motions (`float`/`spin`/`orbit`/`pulse`). Supports `<objectId>` or `<objectId>::<subNodeName>`.',
+          },
+          removeAmbientMotionIds: { type: 'array', items: { type: 'string' } },
+          upsertInteractions: {
+            type: 'array',
+            items: { type: 'object' },
+            description:
+              'Interactive click triggers / state toggles (`{ id, label, triggerId, duration?, easing?, active?, focusCamera?, actions: [{ targetId, rotationDelta?, positionDelta?, scaleMultiplier?, color?, emissive?, emissiveIntensity?, visible?, glbClip? }] }`).',
+          },
+          removeInteractionIds: { type: 'array', items: { type: 'string' } },
+        },
+      },
+    },
+    {
+      name: 'scene3d_save',
+      label: 'Save 3D Stage',
+      description: 'Commit the current 3D stage draft to a workspace `.pi3d` file with conflict-safe CAS hash checking.',
+      action: 'save',
+      readonly: false,
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          sceneId: { type: 'string', description: 'Target scene ID; defaults to active scene.' },
+          path: { type: 'string', description: 'Workspace-relative `.pi3d` path (e.g. `scenes/hero.pi3d`).' },
+        },
+      },
+    },
+    {
+      name: 'scene3d_video_handoff',
+      label: '3D to pi-video Handoff',
+      description:
+        'Return exported 3D video/image workspace asset paths (`.mp4`/`.webm`/`.png` under `scenes/`) and a ready-to-use OpenFilm `film.html` clip snippet so the agent can assemble a full narrated video via `@chengzhiyi/pi-video`.',
+      action: 'video_handoff',
+      readonly: true,
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          sceneId: { type: 'string', description: 'Target scene ID; defaults to active scene.' },
+          filmFolder: { type: 'string', description: 'Target `pi-video` folder (default `videos/stage-3d`).' },
+        },
+      },
+    },
+  ];
+}
+
+export const SCENE3D_GUIDE_TEXT = `# @chengzhiyi/pi-3d Declarative Stage Guide
+
+## 1. Freeform Creation Workflow
+- The 3D Stage opens as a **blank studio canvas** so the creator drives the concept.
+- Always call \`scene3d_read\` first if a stage is already open (the creator may have imported a \`.glb\` model or placed objects), then use \`scene3d_patch\` to build directly on it, or \`scene3d_create\` with a custom \`scene\` built from scratch.
+- Do NOT force built-in demo templates unless the user specifically asks for an example.
+
+## 2. Scene Schema (\`.pi3d\` JSON)
+- \`background\`: \`"auto"\` (syncs with host light/dark theme), hex color (e.g. \`"#0e1116"\`), or \`"transparent"\` (for alpha PNG export)
+- \`environment\`: \`{ preset: "studio"|"sunset"|"night"|"minimal"|"dawn", envIntensity: 0.9, grid: true, floor: { enabled, color, roughness, y }, fog: { color, near, far } | null }\`
+- \`camera\`: \`{ position: [x,y,z], target: [x,y,z], fov: 40, locked?: boolean }\`
+- \`lights\`: array of \`{ id, type: "ambient"|"directional"|"point"|"spot"|"hemisphere", color, intensity, position?, castShadow? }\`
+- \`objects\`: array of nodes, each with stable \`id\`:
+  - \`type\`: \`"box" | "sphere" | "cylinder" | "cone" | "torus" | "torusKnot" | "plane" | "capsule" | "ring" | "icosahedron" | "badge" | "glb" | "group"\`
+  - **Unit primitive defaults**: when \`geometry\` is omitted, primitives use standard 1-unit dimensions (\`box\`: \`1×1×1\`, \`plane\`: \`1×1\`, \`sphere\`/\`cylinder\`/\`cone\`: diameter \`1\`, height \`1\`), so \`scale: [w, h, d]\` equals exact world size. Prefer either \`geometry: { width, height, depth }\` with \`scale: [1,1,1]\` OR unit \`scale: [w,h,d]\` without mixing both.
+  - **Avoid coplanar Z-fighting**: never place two flat surfaces (crosswalks/road markings on roads, windows on walls, rugs on floors) at the exact same plane coordinate; offset layered decals/markings outward by at least \`0.015–0.02\` units above the parent face.
+  - \`badge\`: procedural 3D UI/title card (\`geometry: { width, height, text, subtext, accentColor, bgColor, textColor }\`)
+  - \`glb\`: workspace GLB model (\`geometry: { assetPath: "scenes/model.glb" }\`). Users can drag & drop \`.glb/.gltf/.obj/.stl\` directly into the canvas — they are stored as \`.glb\` under \`scenes/\` and immediately appear in \`scene3d_read\` with discovered \`glbMeta: { animations: [{ name, duration }], subNodes: [{ name, parentName, isMesh }] }\`.
+    - **Embedded GLB Animation**: set \`glbAnimation: { clip: "<clipName>" | "*" | null, speed?: 1, loop?: true, startOffset?: 0, enabled?: true }\` on a \`glb\` object. Synced deterministically to the timeline and exported to video with zero dropped frames.
+    - **GLB Sub-node Control**: use \`subNodeOverrides: { "<subNodeName>": { position?: [dx,dy,dz], rotation?: [rx,ry,rz], scale?: [sx,sy,sz], visible?: boolean, color?: "#hex" } }\` to pose individual parts (e.g. \`Door_FL\`, \`Hood\`, \`Wheel_FL\`) relative to their rest pose.
+  - \`position\`, \`rotation\` (radians), \`scale\`: \`[x, y, z]\`
+  - \`material\`: \`{ color, metalness, roughness, emissive?, emissiveIntensity?, opacity?, wireframe? }\`
+- \`timeline\`: \`{ duration, fps, loop, tracks, ambientMotions }\`
+  - \`tracks\`: \`{ id, targetId: "<objId>"|"<objId>::<subNodeName>"|"__camera__", property: "position"|"rotation"|"scale"|"opacity"|"cameraPosition"|"cameraTarget"|"cameraFov", easing: "linear"|"easeIn"|"easeOut"|"easeInOut", keyframes: [{ time, value }] }\`
+  - \`ambientMotions\`: \`{ id, targetId: "<objId>"|"<objId>::<subNodeName>", kind: "float"|"spin"|"orbit"|"pulse", speed?, amplitude?, axis?: "x"|"y"|"z" }\`
+- \`interactions\`: array of click-to-toggle interactive states (works for BOTH built-from-primitives groups AND imported GLB sub-nodes):
+  - \`{ id, label, triggerId: "<objId>"|"<objId>::<subNodeName>", duration?: 0.55, easing?: "easeInOut", active?: false, focusCamera?: { position, target, fov? }, actions: [{ targetId, rotationDelta?: [rx,ry,rz], positionDelta?: [dx,dy,dz], scaleMultiplier?: [sx,sy,sz], color?, emissive?, emissiveIntensity?, opacity?, visible?, glbClip? }] }\`
+  - **Hinge best practice (doors / hoods / lids)**: place a \`type: "group"\` pivot at the physical hinge edge (e.g. front edge of a car door), attach the door panel/window/handle meshes as children (\`parentId: "door_fl_hinge"\`) offset by half the door width, and target \`triggerId: "door_fl_hinge"\` + \`rotationDelta: [0, -1.15, 0]\`. Clicking ANY child mesh of the door triggers the smooth swing open/close!
+
+## 3. Human-Priority Lock Rules
+- Always call \`scene3d_read\` before patching an existing stage so you know which \`camera\` or \`objects\` are locked or manually adjusted by the user.
+- \`scene3d_patch\` NEVER silently overwrites locked or human-modified objects/camera; conflicting changes are queued as a reviewable candidate in the 3D Stage panel.
+
+## 4. Exporting to @chengzhiyi/pi-video (OpenFilm)
+1. Ask the user to click **Export → Video** (or **HD PNG**) in the 3D Stage panel — this renders deterministic, zero-drop frames directly to \`scenes/<slug>.mp4\` (or \`.webm\` / \`.png\`).
+2. Call \`scene3d_video_handoff\` to get the exact workspace path and OpenFilm \`film.html\` snippet.
+3. Call \`video_open\`, copy/reference the exported 3D clip inside your film folder, add titles/captions/narration, and call \`video_render\`.`;

@@ -1,10 +1,14 @@
 # pi-extensions
 
-Pi 扩展与 pi-webapp 浏览器 UI 的 pnpm 工作区。首批包：
+Pi 扩展与 pi-webapp 浏览器 UI 的 pnpm 工作区。已包含的包：
 
 - [`@chengzhiyi/pi-web-protocol`](packages/protocol/README.md)：版本化清单、浏览器贡献声明、会话动作与等待用户决定的交互协议。
 - [`@chengzhiyi/pi-plan-mode`](packages/plan-mode/README.md)：Pi 只读计划模式，提供计划徽章、审批卡、交互式提问和文档预览。
 - [`@chengzhiyi/pi-excalidraw`](packages/excalidraw/README.md)：托管 v2 外置画布，独立 React iframe、broker 状态/CAS/文件保存、受控字体与资源清单。离线独立构建及 tgz 验证命令见包内 README；仍需 v2 宿主集成，不能用旧 v1 客户端加载器加载。
+- [`@chengzhiyi/pi-pencil`](packages/pencil/README.md)：托管 v2 OpenPencil UI 设计画布插件（`.fig` 画布操作、图层锁定与代码导出）。
+- [`@chengzhiyi/pi-video`](packages/video/README.md)：托管 v2 OpenFilm 编程视频工作区插件（时间轴、分镜微调与 MP4 渲染）。
+- [`@chengzhiyi/pi-sheets`](packages/sheets/README.md)：托管 v2 本地电子表格插件（基于 Apache-2.0 Univer Core，支持 `.xlsx`/`.csv`/`.pisheet`、实时公式与手改单元格锁）。
+- [`@chengzhiyi/pi-3d`](packages/3d/README.md)：托管 v2 本地 Web 3D 交互舞台插件（基于 MIT Three.js，支持空白画布自由共创、拖入 `.glb/.gltf/.obj/.stl`、GLB 内置动画与子部件操控、点击交互开关、人机防覆盖锁、抗共面闪烁，以及高清 PNG / 确定性 MP4 视频导出对接 `pi-video`）。
 
 要求 Node.js 22.19+、pnpm 10.18.1。联合开发使用相邻目录中的 `pi-webapp`。
 根项目保持私有；协议包和计划插件通过 GitHub Actions 独立发布到 npm。

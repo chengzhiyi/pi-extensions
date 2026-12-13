@@ -1,0 +1,1134 @@
+:root {
+  --bg: #151517;
+  --surface: rgba(35, 35, 36, 0.94);
+  --surface-strong: #2c2c2e;
+  --surface-subtle: rgba(255, 255, 255, 0.04);
+  --surface-hover: rgba(255, 255, 255, 0.08);
+  --border: rgba(255, 255, 255, 0.1);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --text: #f9fafb;
+  --text-muted: #cfd3d6;
+  --text-subtle: #979da6;
+  --accent: #679efe;
+  --accent-hover: #5686fe;
+  --accent-soft: rgba(103, 158, 254, 0.18);
+  --amber: #f59e0b;
+  --amber-soft: rgba(245, 158, 11, 0.18);
+  --danger: #f25a5a;
+  --danger-soft: rgba(242, 90, 90, 0.16);
+  --shadow-float: 0 10px 28px rgba(0, 0, 0, 0.36), 0 1px 2px rgba(0, 0, 0, 0.24);
+  --radius-pill: 12px;
+  --radius-panel: 14px;
+}
+
+body[data-theme='light'] {
+  --bg: #f9fafb;
+  --surface: #ffffff;
+  --surface-strong: #ffffff;
+  --surface-subtle: #f5f6f7;
+  --surface-hover: rgba(38, 49, 72, 0.06);
+  --border: #e9ecf2;
+  --border-strong: #dce1eb;
+  --text: #0f1115;
+  --text-muted: #61666b;
+  --text-subtle: #81858c;
+  --accent: #4176e6;
+  --accent-hover: #3566d6;
+  --accent-soft: #e4edfd;
+  --amber: #dd8629;
+  --amber-soft: #fef5e7;
+  --danger: #ec1313;
+  --danger-soft: #fef2f2;
+  --shadow-float: 0 6px 20px rgba(15, 17, 21, 0.08), 0 1px 2px rgba(15, 17, 21, 0.04);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Segoe UI', sans-serif;
+  font-size: 12px;
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+/* Full-bleed 3D canvas root */
+.pi3d-root {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  user-select: none;
+}
+
+.pi3d-viewport {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.pi3d-hidden-input {
+  display: none;
+}
+
+/* Shared floating glass pill / card */
+.pi3d-glass {
+  background: var(--surface);
+  backdrop-filter: blur(18px) saturate(150%);
+  -webkit-backdrop-filter: blur(18px) saturate(150%);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-float);
+}
+
+/* Top floating bar (3 independent pills like Spline/Figma) */
+.pi3d-top-chrome {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  right: 12px;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.pi3d-pill {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: var(--radius-pill);
+  min-height: 36px;
+}
+
+.pi3d-pill-center {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+@media (max-width: 900px) {
+  .pi3d-pill-center {
+    position: static;
+    transform: none;
+  }
+  .pi3d-top-chrome {
+    gap: 6px;
+  }
+  .pi3d-title-trigger {
+    max-width: 110px;
+  }
+}
+
+@media (max-width: 720px) {
+  .pi3d-btn-label {
+    display: none;
+  }
+  .pi3d-btn {
+    padding: 0 7px;
+  }
+  .pi3d-title-trigger {
+    max-width: 88px;
+  }
+  .pi3d-sep {
+    margin: 0 1px;
+  }
+}
+
+.pi3d-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--border);
+  margin: 0 3px;
+}
+
+/* Buttons */
+.pi3d-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.pi3d-btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+
+.pi3d-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.pi3d-btn-icon {
+  width: 28px;
+  padding: 0;
+}
+
+.pi3d-btn-active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: rgba(59, 130, 246, 0.35);
+}
+
+.pi3d-btn-locked {
+  background: var(--amber-soft);
+  color: var(--amber);
+  border-color: rgba(245, 158, 11, 0.38);
+}
+
+.pi3d-btn-primary {
+  background: var(--accent);
+  color: #ffffff;
+  border-color: transparent;
+}
+
+.pi3d-btn-primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+.pi3d-btn-subtle {
+  background: var(--surface-hover);
+  border-color: var(--border);
+}
+
+.pi3d-btn-danger:hover:not(:disabled) {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.pi3d-count-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--surface-hover);
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.pi3d-title-trigger {
+  max-width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Popover menus */
+.pi3d-popover-wrap {
+  position: relative;
+}
+
+.pi3d-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  min-width: 210px;
+  padding: 6px;
+  border-radius: var(--radius-panel);
+  background: var(--surface-strong);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-float);
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pi3d-popover-right {
+  left: auto;
+  right: 0;
+}
+
+.pi3d-popover-wide {
+  width: 286px;
+  padding: 10px;
+  gap: 10px;
+}
+
+.pi3d-menu-section {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-subtle);
+  padding: 6px 8px 3px;
+}
+
+.pi3d-menu-divider {
+  height: 1px;
+  background: var(--border);
+  margin: 4px 2px;
+}
+
+.pi3d-menu-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 9px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: background 110ms ease;
+}
+
+.pi3d-menu-item:hover {
+  background: var(--surface-hover);
+}
+
+.pi3d-menu-item-active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.pi3d-menu-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 4px;
+}
+
+.pi3d-menu-grid-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+}
+
+.pi3d-menu-grid-item:hover {
+  background: var(--surface-hover);
+  border-color: var(--border);
+}
+
+/* Floating Left Outliner */
+.pi3d-outliner {
+  position: absolute;
+  top: 58px;
+  left: 12px;
+  bottom: 16px;
+  width: 236px;
+  z-index: 16;
+  border-radius: var(--radius-panel);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* Floating Right Inspector */
+.pi3d-inspector {
+  position: absolute;
+  top: 58px;
+  right: 12px;
+  bottom: 62px;
+  width: 268px;
+  z-index: 16;
+  border-radius: var(--radius-panel);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.pi3d-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.pi3d-panel-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pi3d-panel-footer {
+  padding: 8px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  gap: 6px;
+}
+
+/* Outliner rows */
+.pi3d-tree-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: background 110ms ease, border-color 110ms ease;
+}
+
+.pi3d-tree-item:hover {
+  background: var(--surface-hover);
+}
+
+.pi3d-tree-item.selected {
+  background: var(--accent-soft);
+  border-color: rgba(59, 130, 246, 0.35);
+}
+
+.pi3d-tree-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+
+.pi3d-tree-type {
+  font-size: 10px;
+  color: var(--text-subtle);
+  text-transform: uppercase;
+}
+
+.pi3d-tree-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0.72;
+}
+
+.pi3d-tree-item:hover .pi3d-tree-actions,
+.pi3d-tree-item.selected .pi3d-tree-actions {
+  opacity: 1;
+}
+
+.pi3d-mini-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.pi3d-mini-btn:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.pi3d-mini-btn.locked {
+  color: var(--amber);
+}
+
+.pi3d-mini-btn.danger:hover {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.pi3d-tag {
+  padding: 1px 5px;
+  border-radius: 999px;
+  font-size: 9px;
+  font-weight: 600;
+}
+
+.pi3d-tag-lock {
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
+.pi3d-tag-human {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* Inspector sections */
+.pi3d-section {
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pi3d-section-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.pi3d-vec-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pi3d-field-label {
+  font-size: 11px;
+  color: var(--text-muted);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.pi3d-vec3 {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
+}
+
+.pi3d-num-field {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 0 6px;
+  height: 26px;
+}
+
+.pi3d-num-field:focus-within {
+  border-color: var(--accent);
+}
+
+.pi3d-axis-dot {
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.pi3d-axis-x { color: #f43f5e; }
+.pi3d-axis-y { color: #22c55e; }
+.pi3d-axis-z { color: #3b82f6; }
+
+.pi3d-num-field input {
+  width: 100%;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  outline: none;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pi3d-input {
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  outline: none;
+  font-size: 12px;
+}
+
+.pi3d-input:focus {
+  border-color: var(--accent);
+}
+
+.pi3d-swatches {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.pi3d-swatch {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  cursor: pointer;
+  padding: 0;
+}
+
+.pi3d-swatch:hover {
+  transform: scale(1.12);
+}
+
+.pi3d-color-input {
+  width: 24px;
+  height: 22px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+}
+
+.pi3d-slider-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.pi3d-slider-row input[type='range'] {
+  width: 100%;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.pi3d-preset-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.pi3d-chip {
+  padding: 4px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.pi3d-chip:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.pi3d-chip.active {
+  background: var(--accent-soft);
+  border-color: rgba(59, 130, 246, 0.4);
+  color: var(--accent);
+}
+
+.pi3d-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--text);
+  cursor: pointer;
+}
+
+/* 3D View Axis Gizmo (top-right, shifts when inspector open) */
+.pi3d-view-gizmo {
+  position: absolute;
+  top: 58px;
+  right: 12px;
+  z-index: 15;
+  border-radius: var(--radius-panel);
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  transition: right 160ms ease;
+}
+
+.pi3d-view-gizmo.shifted {
+  right: 290px;
+}
+
+.pi3d-gizmo-svg {
+  width: 64px;
+  height: 64px;
+  display: block;
+}
+
+.pi3d-gizmo-node {
+  cursor: pointer;
+}
+
+.pi3d-gizmo-views {
+  display: flex;
+  gap: 3px;
+}
+
+.pi3d-gizmo-view-btn {
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.pi3d-gizmo-view-btn:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+/* Collapsible bottom timeline */
+.pi3d-timeline-dock {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  z-index: 18;
+  border-radius: var(--radius-pill);
+  padding: 4px 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pi3d-timeline-expanded {
+  position: absolute;
+  left: 50%;
+  bottom: 12px;
+  transform: translateX(-50%);
+  z-index: 18;
+  width: min(640px, calc(100% - 28px));
+  border-radius: var(--radius-panel);
+  padding: 7px 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pi3d-timeline-slider {
+  flex: 1;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.pi3d-time-readout {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  color: var(--text-muted);
+  min-width: 72px;
+  text-align: right;
+}
+
+/* Candidate conflict banner */
+.pi3d-candidate-banner {
+  position: absolute;
+  top: 58px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 25;
+  max-width: min(560px, calc(100% - 32px));
+  border-radius: 14px;
+  padding: 10px 14px;
+  background: var(--surface-strong);
+  border: 1px solid rgba(245, 158, 11, 0.5);
+  box-shadow: var(--shadow-float);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.pi3d-candidate-info {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.pi3d-candidate-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--amber);
+}
+
+.pi3d-candidate-detail {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.pi3d-candidate-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* Export & Drag-Drop overlays */
+.pi3d-drop-overlay {
+  position: absolute;
+  inset: 14px;
+  z-index: 50;
+  border-radius: 18px;
+  border: 2px dashed var(--accent);
+  background: rgba(14, 17, 22, 0.72);
+  backdrop-filter: blur(8px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.pi3d-drop-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: #ffffff;
+}
+
+.pi3d-drop-sub {
+  font-size: 12px;
+  color: #cbd5e1;
+}
+
+.pi3d-export-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 55;
+  background: rgba(10, 14, 22, 0.62);
+  backdrop-filter: blur(8px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pi3d-export-card {
+  width: min(340px, calc(100% - 32px));
+  border-radius: 16px;
+  padding: 18px 20px;
+  background: var(--surface-strong);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-float);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pi3d-progress-bar {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--surface-hover);
+  overflow: hidden;
+}
+
+.pi3d-progress-fill {
+  height: 100%;
+  background: var(--accent);
+  transition: width 100ms linear;
+}
+
+/* Export popover items */
+.pi3d-export-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pi3d-export-options {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.pi3d-export-options label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+
+.pi3d-exports-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 140px;
+  overflow-y: auto;
+}
+
+.pi3d-export-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 7px;
+  border-radius: 7px;
+  background: rgba(128, 128, 128, 0.08);
+  font-size: 11px;
+}
+
+.pi3d-export-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+/* Bottom-left toast */
+.pi3d-toast {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  z-index: 30;
+  max-width: min(440px, calc(100% - 140px));
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--surface-strong);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-float);
+  font-size: 11px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pi3d-toast-error {
+  border-color: rgba(239, 68, 68, 0.55);
+  color: #fca5a5;
+}
+
+body[data-theme='light'] .pi3d-toast-error {
+  color: #b91c1c;
+}
+
+/* Open path dialog */
+.pi3d-modal-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 60;
+  background: rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pi3d-modal {
+  width: min(360px, calc(100% - 32px));
+  border-radius: 14px;
+  padding: 16px;
+  background: var(--surface-strong);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-float);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pi3d-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.pi3d-empty-outliner {
+  padding: 20px 10px;
+  text-align: center;
+  color: var(--text-subtle);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+/* Tree expand toggle & GLB sub-nodes */
+.pi3d-tree-expand {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-subtle);
+  cursor: pointer;
+  padding: 0;
+  flex-shrink: 0;
+  transition: transform 120ms ease, background 110ms ease;
+}
+
+.pi3d-tree-expand:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.pi3d-tree-expand.expanded {
+  transform: rotate(90deg);
+}
+
+.pi3d-tree-subnode {
+  font-size: 11px;
+  padding-top: 4px;
+  padding-bottom: 4px;
+  color: var(--text-muted);
+}
+
+.pi3d-tree-subnode.selected {
+  color: var(--accent);
+}
+
+/* Native select styled like input */
+.pi3d-select {
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--text);
+  font-size: 12px;
+  outline: none;
+  cursor: pointer;
+}
+
+.pi3d-select:focus {
+  border-color: var(--accent);
+}
+
+.pi3d-subnode-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  max-height: 126px;
+  overflow-y: auto;
+}
+
+.pi3d-breadcrumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--accent);
+  background: transparent;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  font-weight: 500;
+}
+
+.pi3d-breadcrumb:hover {
+  text-decoration: underline;
+}
+
+/* Bottom-left interactive triggers dock */
+.pi3d-interact-dock {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  z-index: 18;
+  max-width: min(560px, calc(100% - 210px));
+  padding: 5px;
+  border-radius: var(--radius-pill);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  transition: left 180ms ease;
+}
+
+.pi3d-interact-dock.shifted {
+  left: 256px;
+}
+
+.pi3d-interact-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.pi3d-interact-chip:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+}
+
+.pi3d-interact-chip.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: rgba(65, 118, 230, 0.45);
+}
+
+.pi3d-interact-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--text-subtle);
+  transition: background 120ms ease, transform 120ms ease;
+}
+
+.pi3d-interact-chip.active .pi3d-interact-dot {
+  background: var(--accent);
+  transform: scale(1.15);
+}
+
+/* Floating hover tooltip in Interact Mode */
+.pi3d-hover-tip {
+  position: fixed;
+  z-index: 45;
+  pointer-events: none;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: var(--surface-strong);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-float);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  transform: translate(12px, -32px);
+}
+
+/* Shift toast up when interaction dock is visible */
+.pi3d-toast.above-dock {
+  bottom: 58px;
+}
