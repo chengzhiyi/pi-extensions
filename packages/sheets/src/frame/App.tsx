@@ -127,6 +127,12 @@ const COPY = {
   },
 } as const;
 
+function extractEditorDocId(m: HostedViewMount | null | undefined): string | null {
+  if (!m || m.kind !== 'editor' || !m.contentId) return null;
+  const id = m.contentId.replace(/^sheet:/, '').trim();
+  return id || null;
+}
+
 function formatCellValue(v: { value: string | number | boolean | null; formula: string | null }): string {
   if (v.formula) {
     return v.value !== null && v.value !== '' ? `${v.formula} (${String(v.value)})` : v.formula;
@@ -182,7 +188,7 @@ export function App() {
   const [showOpenDialog, setShowOpenDialog] = useState(false);
   const [openPath, setOpenPath] = useState('');
 
-  const locale: 'zh' | 'en' = mount?.locale === 'zh' ? 'zh' : 'en';
+  const locale: 'zh' | 'en' = mount?.locale?.startsWith('zh') ? 'zh' : 'en';
   const theme: 'light' | 'dark' = mount?.theme === 'dark' ? 'dark' : 'light';
   const t = COPY[locale];
 
@@ -306,7 +312,7 @@ export function App() {
     try {
       const list = await invokeAction<WorkbookSummary[]>('list', {});
       setWorkbooks(list);
-      const requestedId = hostState.mount?.contentId?.replace(/^sheet:/, '');
+      const requestedId = extractEditorDocId(hostState.mount);
       const targetId = requestedId || docRef.current?.docId || list[0]?.docId;
       if (targetId && !dirtyRef.current && !syncingRef.current) {
         await loadDocument(targetId);
@@ -316,8 +322,11 @@ export function App() {
     }
   }, [loadDocument, pushError]);
 
-  // Mount Univer canvas once when container is ready
+  const shouldMountCanvas = !isHosted || (mount !== null && mount.kind !== 'controller');
+
+  // Mount Univer canvas once when container is ready (skip for headless controller mounts)
   useEffect(() => {
+    if (!shouldMountCanvas) return;
     if (!containerRef.current) return;
     if (bridgeRef.current) return;
 
@@ -352,9 +361,9 @@ export function App() {
       bridge.dispose();
       bridgeRef.current = null;
     };
-    // Initialize Univer once per frame mount; theme updates use setDarkMode dynamically
+    // Initialize Univer once per visible frame mount; theme updates use setDarkMode dynamically
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [shouldMountCanvas]);
 
   // Keep debug handle synced
   useEffect(() => {
@@ -379,11 +388,9 @@ export function App() {
 
     lifecycle.onMountChange = (nextMount) => {
       setMount({ ...nextMount });
-      if (nextMount.contentId) {
-        const target = nextMount.contentId.replace(/^sheet:/, '');
-        if (target && target !== docRef.current?.docId) {
-          void loadDocument(target, true);
-        }
+      const target = extractEditorDocId(nextMount);
+      if (target && target !== docRef.current?.docId) {
+        void loadDocument(target, true);
       }
     };
     lifecycle.flush = async () => {

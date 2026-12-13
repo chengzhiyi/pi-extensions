@@ -73,30 +73,8 @@ const broker = {
 const scope = { cwd: ROOT, workspaceId: 'csp-ws', sessionId: 'csp-session' };
 const runtime = await createRuntime({ pluginId: 'sheets', version: '0.1.0', generation: 1, broker });
 
-// Seed an initial formula workbook via Agent tool sheet_create
-const created = await runtime.invoke({
-  requestId: 'seed-1',
-  generation: 1,
-  scope,
-  kind: 'tool',
-  action: 'create_tool',
-  input: {
-    title: 'Invoice Reconciliation',
-    sheets: [
-      {
-        name: 'Invoices',
-        freezeHeaderRow: true,
-        rows: [
-          ['Item', 'Qty', 'Unit Price', 'Subtotal'],
-          ['Server Hosting', 2, 100, '=B2*C2'],
-          ['Domain Renewal', 1, 50, '=B3*C3'],
-          ['Total', '', '', '=SUM(D2:D3)'],
-        ],
-      },
-    ],
-  },
-});
-const docId = created.docId;
+// Start with an empty session so workspace mount (contentId="workspace") is verified before any workbook exists.
+let docId = null;
 
 const served = new Set();
 const server = createServer((req, res) => {
@@ -240,22 +218,59 @@ try {
   }
 
   const initRes = await rpc('initialize', {
-    kind: 'editor',
+    kind: 'workspace',
     sessionId: 'csp-session',
-    contentId: `sheet:${docId}`,
+    contentId: 'workspace',
     locale: 'en',
     theme: 'light',
     visible: true,
   });
-  assert.equal(initRes.ok, true, 'initialize RPC must succeed');
+  assert.equal(initRes.ok, true, 'initialize RPC for workspace mount must succeed');
 
   const frame = page.frames().find((f) => f.url().includes('/dist/frame.html'));
   assert.ok(frame, 'Hosted iframe must exist');
 
-  // Wait for Univer canvas to mount and load the seeded workbook
+  // Empty workspace mount must show the empty overlay without treating contentId="workspace" as a workbook docId
+  await frame.waitForFunction(() => !!globalThis.__piSheets?.ready, { timeout: 30_000 });
+  await frame.locator('.ps-empty-overlay').waitFor({ state: 'visible', timeout: 10_000 });
+  assert.equal(await frame.locator('.ps-error-bar').count(), 0, 'Empty workspace mount must not render an error bar');
+  assert.deepEqual(
+    await frame.evaluate(() => globalThis.__piSheets.errors),
+    [],
+    'Empty workspace mount must record zero errors',
+  );
+
+  // Seed an initial formula workbook via Agent tool sheet_create and refresh the workspace
+  const created = await runtime.invoke({
+    requestId: 'seed-1',
+    generation: 1,
+    scope,
+    kind: 'tool',
+    action: 'create_tool',
+    input: {
+      title: 'Invoice Reconciliation',
+      sheets: [
+        {
+          name: 'Invoices',
+          freezeHeaderRow: true,
+          rows: [
+            ['Item', 'Qty', 'Unit Price', 'Subtotal'],
+            ['Server Hosting', 2, 100, '=B2*C2'],
+            ['Domain Renewal', 1, 50, '=B3*C3'],
+            ['Total', '', '', '=SUM(D2:D3)'],
+          ],
+        },
+      ],
+    },
+  });
+  docId = created.docId;
+  await frame.evaluate(() => globalThis.__piSheets.refresh());
+
+  // Wait for Univer canvas to load the seeded workbook and hide the empty overlay
   await frame.waitForFunction(() => !!globalThis.__piSheets?.ready && globalThis.__piSheets.docId !== null, {
     timeout: 30_000,
   });
+  await frame.locator('.ps-empty-overlay').waitFor({ state: 'detached', timeout: 10_000 });
   await frame.locator('[data-testid="univer-canvas-host"] canvas').first().waitFor({ timeout: 20_000 });
   // Allow formula calculation cycle to settle
   await new Promise((r) => setTimeout(r, 800));
