@@ -1,0 +1,149 @@
+{
+  "name": "@chengzhiyi/pi-sheets",
+  "version": "0.1.0",
+  "description": "Self-contained hosted v2 spreadsheet plugin for pi-webapp, built on Univer Sheets",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/chengzhiyi/pi-extensions.git",
+    "directory": "packages/sheets"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "main": "./dist/runtime.js",
+  "files": [
+    "dist",
+    "LICENSE",
+    "NOTICE.txt",
+    "README.md"
+  ],
+  "piWebapp": {
+    "apiVersion": 2,
+    "hostRange": ">=0.1.0",
+    "runtimeProtocol": 1,
+    "backend": {
+      "entry": "./dist/runtime.js"
+    },
+    "frontend": {
+      "document": "./dist/frame.html",
+      "controller": "./dist/frame.html"
+    },
+    "resourcesManifest": "./dist/resources.json",
+    "dataSchemaVersion": 1,
+    "supportedDataSchemas": [
+      1
+    ],
+    "capabilities": [
+      "state",
+      "workspace",
+      "workspace.binary",
+      "panels",
+      "messages"
+    ],
+    "display": {
+      "name": "Sheets",
+      "description": {
+        "zh": "基于开源 Univer 内核的本地电子表格：AI 导入整理 CSV/XLSX 并编写公式，你在画布里自由手改，AI 后续增量合并绝不静默覆盖你的修改。",
+        "en": "Local spreadsheets powered by open-source Univer: the agent imports CSV/XLSX files and builds formula workbooks while you edit freely on canvas without your hand-edited cells ever being silently overwritten."
+      },
+      "icon": "./dist/icon.svg",
+      "iconMode": "mask",
+      "artwork": "./dist/artwork.svg"
+    },
+    "contribution": {
+      "entry": {
+        "label": "Sheets",
+        "description": {
+          "zh": "电子表格、公式计算与 CSV/XLSX 导入导出",
+          "en": "Spreadsheets, live formulas, and CSV/XLSX import/export"
+        },
+        "kind": "workspace",
+        "category": "workspace"
+      },
+      "panels": [
+        "workspace",
+        "editor"
+      ],
+      "artifactTools": [
+        "sheet_create",
+        "sheet_patch",
+        "sheet_import_csv",
+        "sheet_export"
+      ],
+      "toolViews": [],
+      "panelAlias": {
+        "prefix": "sheet:",
+        "kind": "editor",
+        "title": "Sheets"
+      }
+    },
+    "browser": {
+      "allow": [
+        "clipboard-read",
+        "clipboard-write"
+      ]
+    },
+    "workspace": {
+      "files": [
+        {
+          "extension": ".xlsx",
+          "binary": true,
+          "maxBytes": 67108864,
+          "createDirectory": "sheets"
+        },
+        {
+          "extension": ".csv",
+          "binary": false,
+          "maxBytes": 67108864,
+          "createDirectory": "sheets"
+        },
+        {
+          "extension": ".pisheet",
+          "binary": false,
+          "maxBytes": 67108864,
+          "createDirectory": "sheets"
+        }
+      ]
+    },
+    "downloads": {
+      "extensions": [
+        "xlsx",
+        "csv",
+        "pisheet",
+        "json"
+      ]
+    },
+    "recovery": {
+      "draftPrefix": "pi-sheet:",
+      "draftExtension": ".pisheet"
+    },
+    "runtime": {
+      "invokeTimeoutMs": 60000
+    }
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "check": "tsc --noEmit",
+    "test": "node --experimental-transform-types --test test/*.test.ts test/*.test.mjs",
+    "test:csp": "node test/csp.browser.mjs",
+    "demo": "node scripts/demo.mjs"
+  },
+  "devDependencies": {
+    "@chengzhiyi/pi-web-protocol": "workspace:*",
+    "@playwright/test": "1.63.0",
+    "@types/node": "22.19.19",
+    "@types/react": "18.3.1",
+    "@types/react-dom": "18.3.0",
+    "@univerjs/preset-sheets-core": "1.6.3",
+    "@univerjs/presets": "1.6.3",
+    "esbuild": "0.28.2",
+    "exceljs": "4.4.0",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "rxjs": "7.8.2",
+    "typescript": "7.0.2",
+    "vite": "8.3.6"
+  }
+}
