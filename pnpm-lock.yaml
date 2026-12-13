@@ -232,7 +232,19 @@ importers:
       '@types/react-dom':
         specifier: 18.3.0
         version: 18.3.0
+      '@univerjs/preset-sheets-conditional-formatting':
+        specifier: 1.6.3
+        version: 1.6.3(@types/react-dom@18.3.0)(@types/react@18.3.1)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(rxjs@7.8.2)
       '@univerjs/preset-sheets-core':
+        specifier: 1.6.3
+        version: 1.6.3(@types/react-dom@18.3.0)(@types/react@18.3.1)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/preset-sheets-data-validation':
+        specifier: 1.6.3
+        version: 1.6.3(@types/react-dom@18.3.0)(@types/react@18.3.1)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/preset-sheets-filter':
+        specifier: 1.6.3
+        version: 1.6.3(@types/react-dom@18.3.0)(@types/react@18.3.1)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/preset-sheets-hyper-link':
         specifier: 1.6.3
         version: 1.6.3(@types/react-dom@18.3.0)(@types/react@18.3.1)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(rxjs@7.8.2)
       '@univerjs/presets':
@@ -1571,6 +1583,9 @@ packages:
   '@smithy/core@3.35.0':
     resolution: {integrity: sha512-zRMhfkByhT2snNdr1si24vJitU6Cr9ix2MikUfWmkAgp4jrNP0GcKSP5YvwQ+TlI8AZXER5QOGJn3JsVtSD9/A==}
     engines: {node: '>=18.0.0'}
+    deprecated: |-
+      Deprecated due to a bug in custom logger data redaction. Upgrade to the latest version. If you used a custom logger with this
+        version, review your logs and rotate any credentials or other secrets. See https://github.com/aws/aws-sdk-js-v3/issues/8393.
 
   '@smithy/credential-provider-imds@4.5.2':
     resolution: {integrity: sha512-A9uSdn72ozbRUSit0eib0TW7nXuNPlaeM0zcGkJ+nE6tFcSDbnmtwoxbTCFBukVQcszDAyvsd7+rTduPTXpygg==}
@@ -1904,6 +1919,11 @@ packages:
     peerDependencies:
       rxjs: '>=7.0.0'
 
+  '@univerjs/data-validation@1.6.3':
+    resolution: {integrity: sha512-Xsq5x34m9YM7ACHFKJVwGjdm3ab4viCAFAEBlbBh2B/HsMsExhTb0f6lFqHPbut2RL6u/L9eKMFYimG+wiYKcQ==}
+    peerDependencies:
+      rxjs: '>=7.0.0'
+
   '@univerjs/design@1.6.3':
     resolution: {integrity: sha512-TLXskds6lqtjtNxu9HLa3r2eywd3o7Pj9dTSPbgnn16pCBHRulm2+I1UUbJbejS2kyN43p3RDHys3FAJZISCcw==}
     peerDependencies:
@@ -1950,8 +1970,36 @@ packages:
     peerDependencies:
       rxjs: '>=7.0.0'
 
+  '@univerjs/preset-sheets-conditional-formatting@1.6.3':
+    resolution: {integrity: sha512-8jvQ8m7+NUjasKHGTYQcCPGbM4G7wrTuJDbV+LTQ12VytAM4WFImYzHpHtgNnJ9Z2/tfygk7pLORSfnszyhuiw==}
+    peerDependencies:
+      react: ^16.9.0 || ^17.0.0 || ^18.0.0 || ^19.0.0 || ^19.0.0-rc
+      react-dom: ^16.9.0 || ^17.0.0 || ^18.0.0 || ^19.0.0 || ^19.0.0-rc
+      rxjs: '>=7.0.0'
+
   '@univerjs/preset-sheets-core@1.6.3':
     resolution: {integrity: sha512-sMzUOiekgNsaZtcBVcl6N9PhYCC0AjwSSGym1HGp7xr9EVq1auNnEQ426I7KumhoPn/zjZ/ScwLnQOcvtG5z/A==}
+    peerDependencies:
+      react: ^16.9.0 || ^17.0.0 || ^18.0.0 || ^19.0.0 || ^19.0.0-rc
+      react-dom: ^16.9.0 || ^17.0.0 || ^18.0.0 || ^19.0.0 || ^19.0.0-rc
+      rxjs: '>=7.0.0'
+
+  '@univerjs/preset-sheets-data-validation@1.6.3':
+    resolution: {integrity: sha512-fW2qF3mJOi+u3FiiJmBmKD0cQeuPd0Z696l2Wgp6J64+1B/VkHv/AHig5nCKzEluIolu0+yIFUztwFht55dWWQ==}
+    peerDependencies:
+      react: ^16.9.0 || ^17.0.0 || ^18.0.0 || ^19.0.0 || ^19.0.0-rc
+      react-dom: ^16.9.0 || ^17.0.0 || ^18.0.0 || ^19.0.0 || ^19.0.0-rc
+      rxjs: '>=7.0.0'
+
+  '@univerjs/preset-sheets-filter@1.6.3':
+    resolution: {integrity: sha512-Uv92H0sgsIyV9UD0n7dqUU0lj/VmfWCeCjoiXd+RC04g4KLaG3N3bnseT4LUbAqqPVG2spRo3HbufkA1394ndQ==}
+    peerDependencies:
+      react: ^16.9.0 || ^17.0.0 || ^18.0.0 || ^19.0.0 || ^19.0.0-rc
+      react-dom: ^16.9.0 || ^17.0.0 || ^18.0.0 || ^19.0.0 || ^19.0.0-rc
+      rxjs: '>=7.0.0'
+
+  '@univerjs/preset-sheets-hyper-link@1.6.3':
+    resolution: {integrity: sha512-GGiRB8lqYvxzuRuYHV8OmCYwRtbpOq3LZCqth641262esL7yor2vCTgXYu/EKqZgzNvObycmzf2F4BaTfncsVw==}
     peerDependencies:
       react: ^16.9.0 || ^17.0.0 || ^18.0.0 || ^19.0.0 || ^19.0.0-rc
       react-dom: ^16.9.0 || ^17.0.0 || ^18.0.0 || ^19.0.0 || ^19.0.0-rc
@@ -1968,6 +2016,39 @@ packages:
     peerDependencies:
       rxjs: '>=7.0.0'
 
+  '@univerjs/sheets-conditional-formatting-ui@1.6.3':
+    resolution: {integrity: sha512-AjmkYc+4vswZS4Pm9t57n+STEGzCI3/rowhpRwE/g6aui1nLAaKhVDgkwVpYyr1gzWzAk59gM6gEDRkIO2zgQQ==}
+    peerDependencies:
+      react: ^16.9.0 || ^17.0.0 || ^18.0.0 || ^19.0.0 || ^19.0.0-rc
+      rxjs: '>=7.0.0'
+
+  '@univerjs/sheets-conditional-formatting@1.6.3':
+    resolution: {integrity: sha512-DaOjleF6J7u13F0OJWlLjKLr+VrlSRv4hsUFiTaDcO21oiIJIMvwGcMg9+kyHj71wHU4c12xz4OV0aFzY5OEYQ==}
+    peerDependencies:
+      rxjs: '>=7.0.0'
+
+  '@univerjs/sheets-data-validation-ui@1.6.3':
+    resolution: {integrity: sha512-Sr+/ai4J6O22ShvZq22gIJqVgKi/JRRppjBVQWGsukzLHMfyhQGQygFSdvzybmCqrdMbGWCexp4yD+mArUu5SQ==}
+    peerDependencies:
+      react: ^16.9.0 || ^17.0.0 || ^18.0.0 || ^19.0.0 || ^19.0.0-rc
+      rxjs: '>=7.0.0'
+
+  '@univerjs/sheets-data-validation@1.6.3':
+    resolution: {integrity: sha512-1N/Cd6gIDZbD/UdIpWnOJqMuPAFBqKSKBQD4zYh3JQ2SpGZCnWah5tVSBHRQvWCAuBNyW2v0ImTxGxExh3jFLQ==}
+    peerDependencies:
+      rxjs: '>=7.0.0'
+
+  '@univerjs/sheets-filter-ui@1.6.3':
+    resolution: {integrity: sha512-ocmsonAQZC/IYabr16XpRiRcPsZ6pW8bHvyZPmxZilf4LHSnMkn+RyQe4dVbr1WeKtc51EIQleVVd/wqo1chYw==}
+    peerDependencies:
+      react: ^16.9.0 || ^17.0.0 || ^18.0.0 || ^19.0.0 || ^19.0.0-rc
+      rxjs: '>=7.0.0'
+
+  '@univerjs/sheets-filter@1.6.3':
+    resolution: {integrity: sha512-FUpVFn/3BcXgMSGXCoNebh7SQ9tKfrgdDeYQGM0RLMlJu2hwzg2mCp7iAtPkpsQsyUXY3Y4A0lpHj0gbLkVudg==}
+    peerDependencies:
+      rxjs: '>=7.0.0'
+
   '@univerjs/sheets-formula-ui@1.6.3':
     resolution: {integrity: sha512-oBLw0/orE1Xt3HIqJzeOvfkHvK/MGgp5ajKxvkApEDZ88fu+NIGKM4AIqwH2Na+jelLMqM7GUAG86bY14X84gg==}
     peerDependencies:
@@ -1977,6 +2058,17 @@ packages:
 
   '@univerjs/sheets-formula@1.6.3':
     resolution: {integrity: sha512-HnZbHxI86RyH+N42Him7bfGVOuYMYOpQ4djtbqfp7AQJt075mwsYRpM8lWMfU/It/eocUIj3IvK+XLJ5uH+F6Q==}
+    peerDependencies:
+      rxjs: '>=7.0.0'
+
+  '@univerjs/sheets-hyper-link-ui@1.6.3':
+    resolution: {integrity: sha512-CYtGXa41m6aa474tHoOTwsmRarwpJOr7E4yUKqIsSmbxohAwcMweUIqdHD/JAxZdlEjuG4eMRhale8xKEtx8KQ==}
+    peerDependencies:
+      react: ^16.9.0 || ^17.0.0 || ^18.0.0 || ^19.0.0 || ^19.0.0-rc
+      rxjs: '>=7.0.0'
+
+  '@univerjs/sheets-hyper-link@1.6.3':
+    resolution: {integrity: sha512-H4Ct0bmOJU5lYDEUKXLB2jHEf0uGgJaFNQQSDAHM8XAb+aL/ojtb3Jzf7xXXpBXRvbMCdJ+70OUZxXFVSRmCEw==}
     peerDependencies:
       rxjs: '>=7.0.0'
 
@@ -6318,6 +6410,13 @@ snapshots:
     transitivePeerDependencies:
       - react
 
+  '@univerjs/data-validation@1.6.3(react@18.3.1)(rxjs@7.8.2)':
+    dependencies:
+      '@univerjs/core': 1.6.3(react@18.3.1)(rxjs@7.8.2)
+      rxjs: 7.8.2
+    transitivePeerDependencies:
+      - react
+
   '@univerjs/design@1.6.3(@types/react-dom@18.3.0)(@types/react@18.3.1)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)':
     dependencies:
       '@radix-ui/react-dialog': 1.3.4(@types/react-dom@18.3.0)(@types/react@18.3.1)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
@@ -6406,6 +6505,17 @@ snapshots:
     transitivePeerDependencies:
       - react
 
+  '@univerjs/preset-sheets-conditional-formatting@1.6.3(@types/react-dom@18.3.0)(@types/react@18.3.1)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(rxjs@7.8.2)':
+    dependencies:
+      '@univerjs/sheets-conditional-formatting': 1.6.3(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/sheets-conditional-formatting-ui': 1.6.3(@types/react-dom@18.3.0)(@types/react@18.3.1)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(rxjs@7.8.2)
+      react: 18.3.1
+      react-dom: 18.3.1(react@18.3.1)
+      rxjs: 7.8.2
+    transitivePeerDependencies:
+      - '@types/react'
+      - '@types/react-dom'
+
   '@univerjs/preset-sheets-core@1.6.3(@types/react-dom@18.3.0)(@types/react@18.3.1)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(rxjs@7.8.2)':
     dependencies:
       '@univerjs/design': 1.6.3(@types/react-dom@18.3.0)(@types/react@18.3.1)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
@@ -6422,6 +6532,40 @@ snapshots:
       '@univerjs/sheets-numfmt-ui': 1.6.3(@types/react-dom@18.3.0)(@types/react@18.3.1)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(rxjs@7.8.2)
       '@univerjs/sheets-ui': 1.6.3(@types/react-dom@18.3.0)(@types/react@18.3.1)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(rxjs@7.8.2)
       '@univerjs/ui': 1.6.3(@types/react-dom@18.3.0)(@types/react@18.3.1)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(rxjs@7.8.2)
+      react: 18.3.1
+      react-dom: 18.3.1(react@18.3.1)
+      rxjs: 7.8.2
+    transitivePeerDependencies:
+      - '@types/react'
+      - '@types/react-dom'
+
+  '@univerjs/preset-sheets-data-validation@1.6.3(@types/react-dom@18.3.0)(@types/react@18.3.1)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(rxjs@7.8.2)':
+    dependencies:
+      '@univerjs/data-validation': 1.6.3(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/sheets-data-validation': 1.6.3(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/sheets-data-validation-ui': 1.6.3(@types/react-dom@18.3.0)(@types/react@18.3.1)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(rxjs@7.8.2)
+      react: 18.3.1
+      react-dom: 18.3.1(react@18.3.1)
+      rxjs: 7.8.2
+    transitivePeerDependencies:
+      - '@types/react'
+      - '@types/react-dom'
+
+  '@univerjs/preset-sheets-filter@1.6.3(@types/react-dom@18.3.0)(@types/react@18.3.1)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(rxjs@7.8.2)':
+    dependencies:
+      '@univerjs/sheets-filter': 1.6.3(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/sheets-filter-ui': 1.6.3(@types/react-dom@18.3.0)(@types/react@18.3.1)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(rxjs@7.8.2)
+      react: 18.3.1
+      react-dom: 18.3.1(react@18.3.1)
+      rxjs: 7.8.2
+    transitivePeerDependencies:
+      - '@types/react'
+      - '@types/react-dom'
+
+  '@univerjs/preset-sheets-hyper-link@1.6.3(@types/react-dom@18.3.0)(@types/react@18.3.1)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(rxjs@7.8.2)':
+    dependencies:
+      '@univerjs/sheets-hyper-link': 1.6.3(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/sheets-hyper-link-ui': 1.6.3(@types/react-dom@18.3.0)(@types/react@18.3.1)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(rxjs@7.8.2)
       react: 18.3.1
       react-dom: 18.3.1(react@18.3.1)
       rxjs: 7.8.2
@@ -6455,6 +6599,101 @@ snapshots:
     transitivePeerDependencies:
       - react
 
+  '@univerjs/sheets-conditional-formatting-ui@1.6.3(@types/react-dom@18.3.0)(@types/react@18.3.1)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(rxjs@7.8.2)':
+    dependencies:
+      '@univerjs/core': 1.6.3(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/design': 1.6.3(@types/react-dom@18.3.0)(@types/react@18.3.1)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
+      '@univerjs/engine-formula': 1.6.3(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/engine-render': 1.6.3(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/icons': 1.50.0(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
+      '@univerjs/sheets': 1.6.3(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/sheets-conditional-formatting': 1.6.3(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/sheets-formula': 1.6.3(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/sheets-formula-ui': 1.6.3(@types/react-dom@18.3.0)(@types/react@18.3.1)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/sheets-ui': 1.6.3(@types/react-dom@18.3.0)(@types/react@18.3.1)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/ui': 1.6.3(@types/react-dom@18.3.0)(@types/react@18.3.1)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(rxjs@7.8.2)
+      react: 18.3.1
+      rxjs: 7.8.2
+    transitivePeerDependencies:
+      - '@types/react'
+      - '@types/react-dom'
+      - react-dom
+
+  '@univerjs/sheets-conditional-formatting@1.6.3(react@18.3.1)(rxjs@7.8.2)':
+    dependencies:
+      '@univerjs/core': 1.6.3(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/engine-formula': 1.6.3(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/engine-render': 1.6.3(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/icons-svg': 1.50.0
+      '@univerjs/sheets': 1.6.3(react@18.3.1)(rxjs@7.8.2)
+      rxjs: 7.8.2
+    transitivePeerDependencies:
+      - react
+
+  '@univerjs/sheets-data-validation-ui@1.6.3(@types/react-dom@18.3.0)(@types/react@18.3.1)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(rxjs@7.8.2)':
+    dependencies:
+      '@univerjs/core': 1.6.3(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/data-validation': 1.6.3(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/design': 1.6.3(@types/react-dom@18.3.0)(@types/react@18.3.1)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
+      '@univerjs/engine-formula': 1.6.3(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/engine-render': 1.6.3(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/icons': 1.50.0(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
+      '@univerjs/icons-svg': 1.50.0
+      '@univerjs/sheets': 1.6.3(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/sheets-data-validation': 1.6.3(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/sheets-formula-ui': 1.6.3(@types/react-dom@18.3.0)(@types/react@18.3.1)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/sheets-numfmt': 1.6.3(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/sheets-ui': 1.6.3(@types/react-dom@18.3.0)(@types/react@18.3.1)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/ui': 1.6.3(@types/react-dom@18.3.0)(@types/react@18.3.1)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(rxjs@7.8.2)
+      react: 18.3.1
+      rxjs: 7.8.2
+    transitivePeerDependencies:
+      - '@types/react'
+      - '@types/react-dom'
+      - react-dom
+
+  '@univerjs/sheets-data-validation@1.6.3(react@18.3.1)(rxjs@7.8.2)':
+    dependencies:
+      '@univerjs/core': 1.6.3(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/data-validation': 1.6.3(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/engine-formula': 1.6.3(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/protocol': 1.6.3
+      '@univerjs/sheets': 1.6.3(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/sheets-formula': 1.6.3(react@18.3.1)(rxjs@7.8.2)
+      rxjs: 7.8.2
+    transitivePeerDependencies:
+      - react
+
+  '@univerjs/sheets-filter-ui@1.6.3(@types/react-dom@18.3.0)(@types/react@18.3.1)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(rxjs@7.8.2)':
+    dependencies:
+      '@univerjs/core': 1.6.3(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/design': 1.6.3(@types/react-dom@18.3.0)(@types/react@18.3.1)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
+      '@univerjs/engine-render': 1.6.3(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/icons': 1.50.0(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
+      '@univerjs/icons-svg': 1.50.0
+      '@univerjs/rpc': 1.6.3(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/sheets': 1.6.3(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/sheets-filter': 1.6.3(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/sheets-ui': 1.6.3(@types/react-dom@18.3.0)(@types/react@18.3.1)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/ui': 1.6.3(@types/react-dom@18.3.0)(@types/react@18.3.1)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(rxjs@7.8.2)
+      react: 18.3.1
+      rxjs: 7.8.2
+    transitivePeerDependencies:
+      - '@types/react'
+      - '@types/react-dom'
+      - react-dom
+
+  '@univerjs/sheets-filter@1.6.3(react@18.3.1)(rxjs@7.8.2)':
+    dependencies:
+      '@univerjs/core': 1.6.3(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/engine-formula': 1.6.3(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/engine-render': 1.6.3(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/rpc': 1.6.3(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/sheets': 1.6.3(react@18.3.1)(rxjs@7.8.2)
+      rxjs: 7.8.2
+    transitivePeerDependencies:
+      - react
+
   '@univerjs/sheets-formula-ui@1.6.3(@types/react-dom@18.3.0)(@types/react@18.3.1)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(rxjs@7.8.2)':
     dependencies:
       '@univerjs/core': 1.6.3(react@18.3.1)(rxjs@7.8.2)
@@ -6481,6 +6720,38 @@ snapshots:
       '@univerjs/docs': 1.6.3(react@18.3.1)(rxjs@7.8.2)
       '@univerjs/engine-formula': 1.6.3(react@18.3.1)(rxjs@7.8.2)
       '@univerjs/rpc': 1.6.3(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/sheets': 1.6.3(react@18.3.1)(rxjs@7.8.2)
+      rxjs: 7.8.2
+    transitivePeerDependencies:
+      - react
+
+  '@univerjs/sheets-hyper-link-ui@1.6.3(@types/react-dom@18.3.0)(@types/react@18.3.1)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(rxjs@7.8.2)':
+    dependencies:
+      '@univerjs/core': 1.6.3(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/design': 1.6.3(@types/react-dom@18.3.0)(@types/react@18.3.1)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
+      '@univerjs/docs': 1.6.3(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/docs-ui': 1.6.3(@types/react-dom@18.3.0)(@types/react@18.3.1)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/engine-formula': 1.6.3(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/engine-render': 1.6.3(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/icons': 1.50.0(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
+      '@univerjs/sheets': 1.6.3(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/sheets-data-validation': 1.6.3(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/sheets-formula-ui': 1.6.3(@types/react-dom@18.3.0)(@types/react@18.3.1)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/sheets-hyper-link': 1.6.3(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/sheets-ui': 1.6.3(@types/react-dom@18.3.0)(@types/react@18.3.1)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/ui': 1.6.3(@types/react-dom@18.3.0)(@types/react@18.3.1)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(rxjs@7.8.2)
+      react: 18.3.1
+      rxjs: 7.8.2
+    transitivePeerDependencies:
+      - '@types/react'
+      - '@types/react-dom'
+      - react-dom
+
+  '@univerjs/sheets-hyper-link@1.6.3(react@18.3.1)(rxjs@7.8.2)':
+    dependencies:
+      '@univerjs/core': 1.6.3(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/docs': 1.6.3(react@18.3.1)(rxjs@7.8.2)
+      '@univerjs/engine-formula': 1.6.3(react@18.3.1)(rxjs@7.8.2)
       '@univerjs/sheets': 1.6.3(react@18.3.1)(rxjs@7.8.2)
       rxjs: 7.8.2
     transitivePeerDependencies:

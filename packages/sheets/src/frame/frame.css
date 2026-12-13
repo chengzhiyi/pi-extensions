@@ -157,6 +157,19 @@ body,
   border-color: var(--ps-lock-text);
 }
 
+.ps-btn-view[data-active='true'] {
+  background: #0f172a;
+  color: #f8fafc;
+  border-color: #0f172a;
+}
+
+.ps-shell[data-app-view='true'] [data-u-comp='ribbon-header-menu'],
+.ps-shell[data-app-view='true'] [data-u-comp='ribbon-toolbar'],
+.ps-shell[data-app-view='true'] [data-u-comp='ribbon-grid-toolbar'],
+.ps-shell[data-app-view='true'] [data-u-comp='formula-bar'] {
+  display: none !important;
+}
+
 .ps-link-btn {
   border: 0;
   background: transparent;
