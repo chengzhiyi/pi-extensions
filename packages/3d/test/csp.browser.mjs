@@ -237,7 +237,7 @@ try {
     await page.waitForTimeout(100);
   }
 
-  // 4. Simulate Agent calling `scene3d_patch` on locked camera -> conflict banner appears
+  // 4. Simulate Agent calling `scene3d_patch` on locked camera + adding interactive door -> conflict banner & interact dock appear
   await runtime.invoke({
     requestId: 'agent-patch-1',
     generation: 1,
@@ -245,14 +245,33 @@ try {
     kind: 'tool',
     action: 'patch',
     input: {
-      note: 'Agent 尝试移动主相机',
+      note: 'Agent 尝试移动主相机并添加可开关车门',
       updateCamera: { position: [9, 9, 9] },
-      upsertObjects: [{ id: 'agent-cube', name: 'Agent Cube', type: 'box', position: [-2.2, 1, 1] }],
+      upsertObjects: [{ id: 'agent-door', name: '左前车门', type: 'box', position: [-2.2, 1, 1] }],
+      upsertInteractions: [
+        {
+          id: 'open-door-fl',
+          label: '左前车门',
+          triggerId: 'agent-door',
+          duration: 0.25,
+          actions: [{ targetId: 'agent-door', rotationDelta: [0, -1.1, 0] }],
+        },
+      ],
     },
   });
   await stage.locator('.pi3d-candidate-banner').waitFor({ state: 'visible', timeout: 8_000 });
   await stage.getByRole('button', { name: '保留手调' }).click();
   await stage.locator('.pi3d-candidate-banner').waitFor({ state: 'hidden', timeout: 5_000 });
+
+  // 4b. Verify interactive trigger dock & Interact mode toggle work seamlessly
+  await stage.locator('[data-interact-dock="true"]').waitFor({ state: 'visible', timeout: 5_000 });
+  const doorChip = stage.locator('[data-interaction-id="open-door-fl"]');
+  assert.equal(await doorChip.getAttribute('data-active'), 'false');
+  await doorChip.click();
+  await stage.locator('[data-interaction-id="open-door-fl"][data-active="true"]').waitFor({ state: 'attached', timeout: 5_000 });
+  await stage.locator('[data-action="toggle-interact-mode"]').click();
+  await page.waitForTimeout(350);
+  await stage.locator('[data-action="toggle-interact-mode"]').click();
 
   // 5. Open Export menu & click "导出高清 PNG" -> verify PNG download AND workspace `.png` commit!
   await stage.locator('[data-action="open-export-menu"]').click();

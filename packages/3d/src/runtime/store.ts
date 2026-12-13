@@ -8,6 +8,7 @@ import { SCENE3D_GUIDE_TEXT } from '../contract/tools.ts';
 import {
   createStarterScene,
   isRecord,
+  normalizeGlbMeta,
   normalizeScene,
   normalizeVec3,
   Scene3DError,
@@ -456,6 +457,8 @@ export class Scene3DStore {
         const position = normalizeVec3(input.position, [0, 0, 0]);
         const rotation = normalizeVec3(input.rotation, [0, 0, 0]);
         const scale = normalizeVec3(input.scale, [1, 1, 1]);
+        const glbMeta = normalizeGlbMeta(input.glbMeta);
+        const defaultClip = glbMeta?.animations?.[0]?.name;
 
         const addedObject: Scene3DObject = {
           id: objId,
@@ -466,6 +469,8 @@ export class Scene3DStore {
           position,
           rotation,
           scale,
+          ...(defaultClip ? { glbAnimation: { clip: defaultClip, speed: 1, loop: true, startOffset: 0, enabled: true } } : {}),
+          ...(glbMeta ? { glbMeta } : {}),
           castShadow: true,
           receiveShadow: true,
           visible: true,

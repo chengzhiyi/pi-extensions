@@ -54,7 +54,7 @@ export function scene3dTools(): HostedToolDescriptor[] {
           scene: {
             type: 'object',
             description:
-              'Declarative `.pi3d` scene object with `background`, `environment`, `camera`, `lights`, `objects`, and `timeline` (`tracks` / `ambientMotions`). Call `scene3d_guide` for full schema.',
+              'Declarative `.pi3d` scene object with `background`, `environment`, `camera`, `lights`, `objects` (including `glbAnimation` / `subNodeOverrides`), `timeline` (`tracks` / `ambientMotions`), and `interactions` (click-to-toggle part states such as opening doors). Call `scene3d_guide` for full schema.',
           },
           workspacePath: {
             type: 'string',
@@ -86,14 +86,30 @@ export function scene3dTools(): HostedToolDescriptor[] {
           upsertObjects: {
             type: 'array',
             items: { type: 'object' },
-            description: 'Objects to add or update (each MUST include `id`).',
+            description:
+              'Objects to add or update (each MUST include `id`). For `glb` objects, also supports `glbAnimation` (`{ clip, speed, loop, startOffset, enabled }`) and `subNodeOverrides` (`{ "<subNodeName>": { position, rotation, scale, visible, color } }`).',
           },
           removeObjectIds: { type: 'array', items: { type: 'string' } },
           setTimeline: { type: 'object', description: 'Partial `{ duration, fps, loop }`.' },
-          upsertTracks: { type: 'array', items: { type: 'object' } },
+          upsertTracks: {
+            type: 'array',
+            items: { type: 'object' },
+            description: 'Keyframe tracks. `targetId` can be an object id, `"__camera__"`, or a GLB sub-node `"<objectId>::<subNodeName>"`.',
+          },
           removeTrackIds: { type: 'array', items: { type: 'string' } },
-          upsertAmbientMotions: { type: 'array', items: { type: 'object' } },
+          upsertAmbientMotions: {
+            type: 'array',
+            items: { type: 'object' },
+            description: 'Looping ambient motions (`float`/`spin`/`orbit`/`pulse`). Supports `<objectId>` or `<objectId>::<subNodeName>`.',
+          },
           removeAmbientMotionIds: { type: 'array', items: { type: 'string' } },
+          upsertInteractions: {
+            type: 'array',
+            items: { type: 'object' },
+            description:
+              'Interactive click triggers / state toggles (`{ id, label, triggerId, duration?, easing?, active?, focusCamera?, actions: [{ targetId, rotationDelta?, positionDelta?, scaleMultiplier?, color?, emissive?, emissiveIntensity?, visible?, glbClip? }] }`).',
+          },
+          removeInteractionIds: { type: 'array', items: { type: 'string' } },
         },
       },
     },
@@ -148,12 +164,17 @@ export const SCENE3D_GUIDE_TEXT = `# @chengzhiyi/pi-3d Declarative Stage Guide
   - **Unit primitive defaults**: when \`geometry\` is omitted, primitives use standard 1-unit dimensions (\`box\`: \`1×1×1\`, \`plane\`: \`1×1\`, \`sphere\`/\`cylinder\`/\`cone\`: diameter \`1\`, height \`1\`), so \`scale: [w, h, d]\` equals exact world size. Prefer either \`geometry: { width, height, depth }\` with \`scale: [1,1,1]\` OR unit \`scale: [w,h,d]\` without mixing both.
   - **Avoid coplanar Z-fighting**: never place two flat surfaces (crosswalks/road markings on roads, windows on walls, rugs on floors) at the exact same plane coordinate; offset layered decals/markings outward by at least \`0.015–0.02\` units above the parent face.
   - \`badge\`: procedural 3D UI/title card (\`geometry: { width, height, text, subtext, accentColor, bgColor, textColor }\`)
-  - \`glb\`: workspace GLB model (\`geometry: { assetPath: "scenes/model.glb" }\`). Users can drag & drop \`.glb/.obj/.stl\` directly into the canvas — they are stored as \`.glb\` under \`scenes/\` and immediately appear in \`scene3d_read\`.
+  - \`glb\`: workspace GLB model (\`geometry: { assetPath: "scenes/model.glb" }\`). Users can drag & drop \`.glb/.gltf/.obj/.stl\` directly into the canvas — they are stored as \`.glb\` under \`scenes/\` and immediately appear in \`scene3d_read\` with discovered \`glbMeta: { animations: [{ name, duration }], subNodes: [{ name, parentName, isMesh }] }\`.
+    - **Embedded GLB Animation**: set \`glbAnimation: { clip: "<clipName>" | "*" | null, speed?: 1, loop?: true, startOffset?: 0, enabled?: true }\` on a \`glb\` object. Synced deterministically to the timeline and exported to video with zero dropped frames.
+    - **GLB Sub-node Control**: use \`subNodeOverrides: { "<subNodeName>": { position?: [dx,dy,dz], rotation?: [rx,ry,rz], scale?: [sx,sy,sz], visible?: boolean, color?: "#hex" } }\` to pose individual parts (e.g. \`Door_FL\`, \`Hood\`, \`Wheel_FL\`) relative to their rest pose.
   - \`position\`, \`rotation\` (radians), \`scale\`: \`[x, y, z]\`
   - \`material\`: \`{ color, metalness, roughness, emissive?, emissiveIntensity?, opacity?, wireframe? }\`
 - \`timeline\`: \`{ duration, fps, loop, tracks, ambientMotions }\`
-  - \`tracks\`: \`{ id, targetId: "<objId>"|"__camera__", property: "position"|"rotation"|"scale"|"opacity"|"cameraPosition"|"cameraTarget"|"cameraFov", easing: "linear"|"easeIn"|"easeOut"|"easeInOut", keyframes: [{ time, value }] }\`
-  - \`ambientMotions\`: \`{ id, targetId, kind: "float"|"spin"|"orbit"|"pulse", speed?, amplitude?, axis?: "x"|"y"|"z" }\`
+  - \`tracks\`: \`{ id, targetId: "<objId>"|"<objId>::<subNodeName>"|"__camera__", property: "position"|"rotation"|"scale"|"opacity"|"cameraPosition"|"cameraTarget"|"cameraFov", easing: "linear"|"easeIn"|"easeOut"|"easeInOut", keyframes: [{ time, value }] }\`
+  - \`ambientMotions\`: \`{ id, targetId: "<objId>"|"<objId>::<subNodeName>", kind: "float"|"spin"|"orbit"|"pulse", speed?, amplitude?, axis?: "x"|"y"|"z" }\`
+- \`interactions\`: array of click-to-toggle interactive states (works for BOTH built-from-primitives groups AND imported GLB sub-nodes):
+  - \`{ id, label, triggerId: "<objId>"|"<objId>::<subNodeName>", duration?: 0.55, easing?: "easeInOut", active?: false, focusCamera?: { position, target, fov? }, actions: [{ targetId, rotationDelta?: [rx,ry,rz], positionDelta?: [dx,dy,dz], scaleMultiplier?: [sx,sy,sz], color?, emissive?, emissiveIntensity?, opacity?, visible?, glbClip? }] }\`
+  - **Hinge best practice (doors / hoods / lids)**: place a \`type: "group"\` pivot at the physical hinge edge (e.g. front edge of a car door), attach the door panel/window/handle meshes as children (\`parentId: "door_fl_hinge"\`) offset by half the door width, and target \`triggerId: "door_fl_hinge"\` + \`rotationDelta: [0, -1.15, 0]\`. Clicking ANY child mesh of the door triggers the smooth swing open/close!
 
 ## 3. Human-Priority Lock Rules
 - Always call \`scene3d_read\` before patching an existing stage so you know which \`camera\` or \`objects\` are locked or manually adjusted by the user.

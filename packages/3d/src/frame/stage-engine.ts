@@ -14,8 +14,15 @@ import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import { Muxer as Mp4Muxer, ArrayBufferTarget as Mp4ArrayBufferTarget } from 'mp4-muxer';
 import { Muxer as WebmMuxer, ArrayBufferTarget as WebmArrayBufferTarget } from 'webm-muxer';
-import { evaluateSceneAt } from '../contract/timeline.ts';
-import type { Scene3DDocument, Scene3DObject, Vec3 } from '../contract/types.ts';
+import { applyEasing, evaluateSceneAt } from '../contract/timeline.ts';
+import type {
+  Scene3DDocument,
+  Scene3DGlbMeta,
+  Scene3DGlbSubNodeInfo,
+  Scene3DInteraction,
+  Scene3DObject,
+  Vec3,
+} from '../contract/types.ts';
 
 export type GizmoMode = 'translate' | 'rotate' | 'scale';
 export type CameraViewPreset = 'front' | 'top' | 'right' | 'iso' | 'reset';
@@ -33,13 +40,18 @@ export interface PreparedLocalModel {
   name: string;
   position: Vec3;
   scale: Vec3;
+  glbMeta?: Scene3DGlbMeta;
 }
 
 export interface StageEngineCallbacks {
-  onSelectObject?: (objectId: string | null) => void;
+  onSelectObject?: (targetId: string | null) => void;
   onCameraCommit?: (position: Vec3, target: Vec3, fov: number) => void;
   onCameraAxesChange?: (axes: CameraAxesProjection) => void;
   onObjectTransformCommit?: (objectId: string, position: Vec3, rotation: Vec3, scale: Vec3) => void;
+  onSubNodeTransformCommit?: (objectId: string, subNodeName: string, position: Vec3, rotation: Vec3, scale: Vec3) => void;
+  onGlbLoaded?: (objectId: string, meta: Scene3DGlbMeta) => void;
+  onInteractionToggle?: (interactionId: string, active: boolean) => void;
+  onHoverInteraction?: (interaction: { id: string; label: string; active: boolean } | null, clientX: number, clientY: number) => void;
   onDragStateChange?: (dragging: boolean) => void;
   loadWorkspaceGlb?: (assetPath: string) => Promise<ArrayBuffer>;
 }
@@ -71,6 +83,108 @@ const ENV_EXPOSURE: Record<string, number> = {
 
 function round3(n: number): number {
   return Math.round(n * 1000) / 1000;
+}
+
+interface SubNodeRest {
+  node: THREE.Object3D;
+  position: Vec3;
+  rotation: Vec3;
+  scale: Vec3;
+  visible: boolean;
+}
+
+interface GlbRuntime {
+  objectId: string;
+  root: THREE.Object3D;
+  mixer: THREE.AnimationMixer | null;
+  clips: THREE.AnimationClip[];
+  activeClipName: string | null;
+  activeAction: THREE.AnimationAction | null;
+  subNodes: Map<string, SubNodeRest>;
+  meta: Scene3DGlbMeta;
+}
+
+interface CameraTransition {
+  startPos: THREE.Vector3;
+  startTarget: THREE.Vector3;
+  startFov: number;
+  endPos: THREE.Vector3;
+  endTarget: THREE.Vector3;
+  endFov: number;
+  elapsed: number;
+  duration: number;
+}
+
+function splitTargetId(targetId: string): { objectId: string; subNodeName: string | null } {
+  const idx = targetId.indexOf('::');
+  if (idx <= 0) return { objectId: targetId, subNodeName: null };
+  return { objectId: targetId.slice(0, idx), subNodeName: targetId.slice(idx + 2) || null };
+}
+
+function indexGlbNodes(
+  root: THREE.Object3D,
+  clips: THREE.AnimationClip[],
+  objectId?: string,
+): { subNodes: Map<string, SubNodeRest>; meta: Scene3DGlbMeta } {
+  const subNodes = new Map<string, SubNodeRest>();
+  const subNodeInfos: Scene3DGlbSubNodeInfo[] = [];
+  const usedNames = new Map<string, number>();
+  const assignedNameByObj = new WeakMap<THREE.Object3D, string>();
+
+  const allocateName = (raw: string): string => {
+    const base = raw.trim().slice(0, 100);
+    const prev = usedNames.get(base) ?? 0;
+    usedNames.set(base, prev + 1);
+    return prev === 0 ? base : `${base}#${prev + 1}`;
+  };
+
+  root.traverse((child) => {
+    if (objectId) {
+      child.userData.sceneObjectId = objectId;
+    }
+    if (child === root) return;
+    const isMesh = Boolean((child as THREE.Mesh).isMesh);
+    const rawName = (child.name || '').trim();
+    if (!rawName && !isMesh) return;
+    const uniqueName = allocateName(rawName || `Mesh_${subNodeInfos.length + 1}`);
+    assignedNameByObj.set(child, uniqueName);
+    let parentName: string | null = null;
+    let p = child.parent;
+    while (p && p !== root) {
+      const pn = assignedNameByObj.get(p);
+      if (pn) {
+        parentName = pn;
+        break;
+      }
+      p = p.parent;
+    }
+
+    if (objectId) {
+      child.userData.subNodeName = uniqueName;
+      child.userData.subNodePath = `${objectId}::${uniqueName}`;
+    }
+
+    if (subNodeInfos.length < 120) {
+      subNodeInfos.push({ name: uniqueName, parentName, isMesh });
+    }
+    subNodes.set(uniqueName, {
+      node: child,
+      position: [child.position.x, child.position.y, child.position.z],
+      rotation: [child.rotation.x, child.rotation.y, child.rotation.z],
+      scale: [child.scale.x, child.scale.y, child.scale.z],
+      visible: child.visible,
+    });
+  });
+
+  const animations = clips.slice(0, 64).map((clip, i) => ({
+    name: (clip.name || '').trim() || `Animation_${i + 1}`,
+    duration: round3(Math.max(0, clip.duration || 0)),
+  }));
+
+  return {
+    subNodes,
+    meta: { animations, subNodes: subNodeInfos },
+  };
 }
 
 function createBadgeTexture(spec: Scene3DObject['geometry']): THREE.CanvasTexture {
@@ -175,16 +289,30 @@ export class Stage3DEngine {
   private readonly lightsGroup = new THREE.Group();
   private readonly helpersGroup = new THREE.Group();
   private readonly objectMap = new Map<string, THREE.Object3D>();
+  private readonly glbRuntimes = new Map<string, GlbRuntime>();
+  private readonly interactionProgress = new Map<string, number>();
+  private readonly interactionTargets = new Map<string, number>();
   private readonly gltfLoader = new GLTFLoader();
   private readonly glbCache = new Map<string, ArrayBuffer>();
   private readonly raycaster = new THREE.Raycaster();
   private readonly pointerDownPos = new THREE.Vector2();
+  private readonly tempColorA = new THREE.Color();
+  private readonly tempColorB = new THREE.Color();
 
   private gridHelper: THREE.Object3D | null = null;
   private floorMesh: THREE.Mesh | null = null;
   private currentDoc: Scene3DDocument | null = null;
+  private lastEnvKey = '';
+  private lastLightsKey = '';
+  private lastStructureKey = '';
   private selectedId: string | null = null;
   private gizmoMode: GizmoMode = 'translate';
+  private interactMode = false;
+  private hoveredInteractionId: string | null = null;
+  private lastHoverCheckMs = 0;
+  private lastClickMs = 0;
+  private lastClickPos = new THREE.Vector2();
+  private cameraTransition: CameraTransition | null = null;
   private playing = true;
   private currentTime = 0;
   private lastTickMs = 0;
@@ -242,6 +370,7 @@ export class Stage3DEngine {
     this.orbit.minDistance = 0.4;
     this.orbit.addEventListener('start', () => {
       this.isOrbiting = true;
+      this.cameraTransition = null;
       this.callbacks.onDragStateChange?.(true);
     });
     this.orbit.addEventListener('end', () => {
@@ -267,20 +396,45 @@ export class Stage3DEngine {
       this.orbit.enabled = !dragging;
       this.callbacks.onDragStateChange?.(dragging || this.isOrbiting);
       if (!dragging && this.selectedId) {
-        const obj3d = this.objectMap.get(this.selectedId);
-        if (obj3d) {
-          this.callbacks.onObjectTransformCommit?.(
-            this.selectedId,
-            [round3(obj3d.position.x), round3(obj3d.position.y), round3(obj3d.position.z)],
-            [round3(obj3d.rotation.x), round3(obj3d.rotation.y), round3(obj3d.rotation.z)],
-            [round3(obj3d.scale.x), round3(obj3d.scale.y), round3(obj3d.scale.z)],
-          );
+        const { objectId, subNodeName } = splitTargetId(this.selectedId);
+        if (subNodeName) {
+          const rest = this.glbRuntimes.get(objectId)?.subNodes.get(subNodeName);
+          if (rest) {
+            const node = rest.node;
+            const posDelta: Vec3 = [
+              round3(node.position.x - rest.position[0]),
+              round3(node.position.y - rest.position[1]),
+              round3(node.position.z - rest.position[2]),
+            ];
+            const rotDelta: Vec3 = [
+              round3(node.rotation.x - rest.rotation[0]),
+              round3(node.rotation.y - rest.rotation[1]),
+              round3(node.rotation.z - rest.rotation[2]),
+            ];
+            const scaleMult: Vec3 = [
+              round3(Math.abs(rest.scale[0]) > 1e-5 ? node.scale.x / rest.scale[0] : 1),
+              round3(Math.abs(rest.scale[1]) > 1e-5 ? node.scale.y / rest.scale[1] : 1),
+              round3(Math.abs(rest.scale[2]) > 1e-5 ? node.scale.z / rest.scale[2] : 1),
+            ];
+            this.callbacks.onSubNodeTransformCommit?.(objectId, subNodeName, posDelta, rotDelta, scaleMult);
+          }
+        } else {
+          const obj3d = this.objectMap.get(objectId);
+          if (obj3d) {
+            this.callbacks.onObjectTransformCommit?.(
+              objectId,
+              [round3(obj3d.position.x), round3(obj3d.position.y), round3(obj3d.position.z)],
+              [round3(obj3d.rotation.x), round3(obj3d.rotation.y), round3(obj3d.rotation.z)],
+              [round3(obj3d.scale.x), round3(obj3d.scale.y), round3(obj3d.scale.z)],
+            );
+          }
         }
       }
     });
 
     this.renderer.domElement.addEventListener('pointerdown', this.handlePointerDown);
     this.renderer.domElement.addEventListener('pointerup', this.handlePointerUp);
+    this.renderer.domElement.addEventListener('pointermove', this.handlePointerMove);
 
     this.resize();
     this.resizeObserver = new ResizeObserver(() => this.resize());
@@ -310,13 +464,76 @@ export class Stage3DEngine {
     this.transform.setMode(mode);
   }
 
-  selectObject(objectId: string | null) {
-    this.selectedId = objectId;
-    if (objectId && this.objectMap.has(objectId)) {
-      this.transform.attach(this.objectMap.get(objectId)!);
+  setInteractMode(enabled: boolean) {
+    this.interactMode = enabled;
+    if (enabled) {
+      this.transform.detach();
+    } else {
+      this.renderer.domElement.style.cursor = '';
+      if (this.hoveredInteractionId) {
+        this.hoveredInteractionId = null;
+        this.callbacks.onHoverInteraction?.(null, 0, 0);
+      }
+      if (this.selectedId) {
+        const target = this.resolveTargetObject3D(this.selectedId);
+        if (target) this.transform.attach(target);
+      }
+    }
+  }
+
+  private resolveTargetObject3D(targetId: string | null): THREE.Object3D | null {
+    if (!targetId) return null;
+    const { objectId, subNodeName } = splitTargetId(targetId);
+    if (subNodeName) {
+      return this.glbRuntimes.get(objectId)?.subNodes.get(subNodeName)?.node ?? null;
+    }
+    return this.objectMap.get(objectId) ?? null;
+  }
+
+  selectObject(targetId: string | null) {
+    this.selectedId = targetId;
+    if (this.interactMode) {
+      this.transform.detach();
+      return;
+    }
+    const target = this.resolveTargetObject3D(targetId);
+    if (target) {
+      this.transform.attach(target);
     } else {
       this.transform.detach();
     }
+  }
+
+  triggerInteraction(interactionId: string, forceActive?: boolean) {
+    const doc = this.currentDoc;
+    if (!doc) return;
+    const interaction = doc.interactions.find((it) => it.id === interactionId);
+    if (!interaction) return;
+    const currentTarget = this.interactionTargets.get(interactionId) ?? (interaction.active ? 1 : 0);
+    const nextActive = typeof forceActive === 'boolean' ? forceActive : currentTarget < 0.5;
+    this.interactionTargets.set(interactionId, nextActive ? 1 : 0);
+    if (!this.interactionProgress.has(interactionId)) {
+      this.interactionProgress.set(interactionId, currentTarget);
+    }
+
+    if (nextActive && interaction.focusCamera && !doc.camera.locked && !doc.humanEdits.cameraLocked) {
+      this.cameraTransition = {
+        startPos: this.camera.position.clone(),
+        startTarget: this.orbit.target.clone(),
+        startFov: this.camera.fov,
+        endPos: new THREE.Vector3(...interaction.focusCamera.position),
+        endTarget: new THREE.Vector3(...interaction.focusCamera.target),
+        endFov: interaction.focusCamera.fov ?? this.camera.fov,
+        elapsed: 0,
+        duration: Math.max(0.3, Math.min(1.5, interaction.duration ?? 0.6)),
+      };
+    }
+
+    this.callbacks.onInteractionToggle?.(interactionId, nextActive);
+  }
+
+  getGlbMeta(objectId: string): Scene3DGlbMeta | null {
+    return this.glbRuntimes.get(objectId)?.meta ?? null;
   }
 
   getCameraPose(): { position: Vec3; target: Vec3; fov: number } {
@@ -357,8 +574,8 @@ export class Stage3DEngine {
     );
   }
 
-  focusObject(objectId: string | null) {
-    const targetObj = objectId ? this.objectMap.get(objectId) ?? null : this.contentGroup;
+  focusObject(targetId: string | null) {
+    const targetObj = targetId ? this.resolveTargetObject3D(targetId) : this.contentGroup;
     const box = new THREE.Box3();
     if (targetObj) {
       box.setFromObject(targetObj);
@@ -406,10 +623,11 @@ export class Stage3DEngine {
     };
 
     if (lower.endsWith('.glb')) {
-      const gltf = await new Promise<{ scene: THREE.Group }>((resolve, reject) => {
+      const gltf = await new Promise<{ scene: THREE.Group; animations: THREE.AnimationClip[] }>((resolve, reject) => {
         this.gltfLoader.parse(rawBuffer.slice(0), '', resolve, reject);
       });
       const placement = computePlacement(gltf.scene);
+      const { meta } = indexGlbNodes(gltf.scene, gltf.animations ?? []);
       return {
         blob: new Blob([rawBuffer], { type: 'model/gltf-binary' }),
         arrayBuffer: rawBuffer,
@@ -417,16 +635,19 @@ export class Stage3DEngine {
         name: cleanName,
         position: placement.position,
         scale: placement.scale,
+        glbMeta: meta.animations.length > 0 || meta.subNodes.length > 0 ? meta : undefined,
       };
     }
 
     let rootToExport: THREE.Object3D;
+    let importedAnimations: THREE.AnimationClip[] = [];
     if (lower.endsWith('.gltf')) {
       const text = new TextDecoder().decode(rawBuffer);
-      const gltf = await new Promise<{ scene: THREE.Group }>((resolve, reject) => {
+      const gltf = await new Promise<{ scene: THREE.Group; animations: THREE.AnimationClip[] }>((resolve, reject) => {
         this.gltfLoader.parse(text, '', resolve, reject);
       });
       rootToExport = gltf.scene;
+      importedAnimations = gltf.animations ?? [];
     } else if (lower.endsWith('.obj')) {
       const text = new TextDecoder().decode(rawBuffer);
       const obj = new OBJLoader().parse(text);
@@ -463,10 +684,14 @@ export class Stage3DEngine {
     wrapper.add(rootToExport);
 
     const exporter = new GLTFExporter();
-    const glbBuffer = await exporter.parseAsync(wrapper, { binary: true });
+    const glbBuffer = await exporter.parseAsync(wrapper, {
+      binary: true,
+      ...(importedAnimations.length > 0 ? { animations: importedAnimations } : {}),
+    });
     if (!(glbBuffer instanceof ArrayBuffer)) {
       throw new Error('转换模型为 .glb 失败');
     }
+    const { meta } = indexGlbNodes(wrapper, importedAnimations);
     return {
       blob: new Blob([glbBuffer], { type: 'model/gltf-binary' }),
       arrayBuffer: glbBuffer,
@@ -474,6 +699,7 @@ export class Stage3DEngine {
       name: cleanName,
       position: [0, 0, 0],
       scale: [1, 1, 1],
+      glbMeta: meta.animations.length > 0 || meta.subNodes.length > 0 ? meta : undefined,
     };
   }
 
@@ -588,76 +814,126 @@ export class Stage3DEngine {
 
   applyDocument(doc: Scene3DDocument, preserveCamera = false) {
     this.currentDoc = doc;
-    this.applyBackgroundAndHelpers(doc);
 
-    // Lights
-    this.clearGroup(this.lightsGroup);
-    for (const lightSpec of doc.lights) {
-      let light: THREE.Light;
-      if (lightSpec.type === 'ambient') {
-        light = new THREE.AmbientLight(lightSpec.color, lightSpec.intensity);
-      } else if (lightSpec.type === 'hemisphere') {
-        light = new THREE.HemisphereLight(lightSpec.color, lightSpec.groundColor || '#1e293b', lightSpec.intensity);
-      } else if (lightSpec.type === 'point') {
-        const pl = new THREE.PointLight(lightSpec.color, lightSpec.intensity * 10, 40, 1.5);
-        if (lightSpec.position) pl.position.set(...lightSpec.position);
-        pl.castShadow = Boolean(lightSpec.castShadow);
-        if (pl.castShadow) {
-          pl.shadow.bias = -0.0005;
-          pl.shadow.normalBias = 0.02;
-        }
-        light = pl;
-      } else if (lightSpec.type === 'spot') {
-        const sl = new THREE.SpotLight(lightSpec.color, lightSpec.intensity * 12, 50, Math.PI / 5, 0.35);
-        if (lightSpec.position) sl.position.set(...lightSpec.position);
-        sl.castShadow = Boolean(lightSpec.castShadow);
-        if (sl.castShadow) {
-          sl.shadow.bias = -0.0005;
-          sl.shadow.normalBias = 0.02;
-        }
-        light = sl;
-      } else {
-        const dl = new THREE.DirectionalLight(lightSpec.color, lightSpec.intensity);
-        if (lightSpec.position) dl.position.set(...lightSpec.position);
-        dl.castShadow = Boolean(lightSpec.castShadow);
-        if (dl.castShadow) {
-          dl.shadow.mapSize.set(2048, 2048);
-          dl.shadow.camera.near = 0.5;
-          dl.shadow.camera.far = 60;
-          dl.shadow.camera.left = -16;
-          dl.shadow.camera.right = 16;
-          dl.shadow.camera.top = 16;
-          dl.shadow.camera.bottom = -16;
-          dl.shadow.bias = -0.0003;
-          dl.shadow.normalBias = 0.025;
-        }
-        light = dl;
+    // Sync interaction targets without resetting in-flight smooth transition progress
+    const activeInteractionIds = new Set<string>();
+    for (const it of doc.interactions) {
+      activeInteractionIds.add(it.id);
+      const target = it.active ? 1 : 0;
+      if (!this.interactionProgress.has(it.id)) {
+        this.interactionProgress.set(it.id, target);
       }
-      this.lightsGroup.add(light);
+      this.interactionTargets.set(it.id, target);
+    }
+    for (const id of [...this.interactionProgress.keys()]) {
+      if (!activeInteractionIds.has(id)) {
+        this.interactionProgress.delete(id);
+        this.interactionTargets.delete(id);
+      }
     }
 
-    // Objects
-    this.transform.detach();
-    this.clearGroup(this.contentGroup);
-    this.objectMap.clear();
-
-    for (const objSpec of doc.objects) {
-      const node = this.createObjectNode(objSpec);
-      node.userData.sceneObjectId = objSpec.id;
-      node.visible = objSpec.visible !== false;
-      this.objectMap.set(objSpec.id, node);
+    const envKey = JSON.stringify({ bg: doc.background, env: doc.environment, theme: this.hostTheme });
+    if (envKey !== this.lastEnvKey) {
+      this.lastEnvKey = envKey;
+      this.applyBackgroundAndHelpers(doc);
     }
 
-    for (const objSpec of doc.objects) {
-      const node = this.objectMap.get(objSpec.id)!;
-      if (objSpec.parentId && this.objectMap.has(objSpec.parentId)) {
-        this.objectMap.get(objSpec.parentId)!.add(node);
-      } else {
-        this.contentGroup.add(node);
+    const lightsKey = JSON.stringify(doc.lights);
+    if (lightsKey !== this.lastLightsKey) {
+      this.lastLightsKey = lightsKey;
+      this.clearGroup(this.lightsGroup);
+      for (const lightSpec of doc.lights) {
+        let light: THREE.Light;
+        if (lightSpec.type === 'ambient') {
+          light = new THREE.AmbientLight(lightSpec.color, lightSpec.intensity);
+        } else if (lightSpec.type === 'hemisphere') {
+          light = new THREE.HemisphereLight(lightSpec.color, lightSpec.groundColor || '#1e293b', lightSpec.intensity);
+        } else if (lightSpec.type === 'point') {
+          const pl = new THREE.PointLight(lightSpec.color, lightSpec.intensity * 10, 40, 1.5);
+          if (lightSpec.position) pl.position.set(...lightSpec.position);
+          pl.castShadow = Boolean(lightSpec.castShadow);
+          if (pl.castShadow) {
+            pl.shadow.bias = -0.0005;
+            pl.shadow.normalBias = 0.02;
+          }
+          light = pl;
+        } else if (lightSpec.type === 'spot') {
+          const sl = new THREE.SpotLight(lightSpec.color, lightSpec.intensity * 12, 50, Math.PI / 5, 0.35);
+          if (lightSpec.position) sl.position.set(...lightSpec.position);
+          sl.castShadow = Boolean(lightSpec.castShadow);
+          if (sl.castShadow) {
+            sl.shadow.bias = -0.0005;
+            sl.shadow.normalBias = 0.02;
+          }
+          light = sl;
+        } else {
+          const dl = new THREE.DirectionalLight(lightSpec.color, lightSpec.intensity);
+          if (lightSpec.position) dl.position.set(...lightSpec.position);
+          dl.castShadow = Boolean(lightSpec.castShadow);
+          if (dl.castShadow) {
+            dl.shadow.mapSize.set(2048, 2048);
+            dl.shadow.camera.near = 0.5;
+            dl.shadow.camera.far = 60;
+            dl.shadow.camera.left = -16;
+            dl.shadow.camera.right = 16;
+            dl.shadow.camera.top = 16;
+            dl.shadow.camera.bottom = -16;
+            dl.shadow.bias = -0.0003;
+            dl.shadow.normalBias = 0.025;
+          }
+          light = dl;
+        }
+        this.lightsGroup.add(light);
+      }
+    }
+
+    const structureKey = JSON.stringify(
+      doc.objects.map((o) => ({
+        id: o.id,
+        type: o.type,
+        parentId: o.parentId ?? null,
+        geometry: o.geometry ?? null,
+        material: o.material ?? null,
+        castShadow: o.castShadow ?? null,
+        receiveShadow: o.receiveShadow ?? null,
+      })),
+    );
+    const rebuiltObjects = structureKey !== this.lastStructureKey;
+
+    if (rebuiltObjects) {
+      this.lastStructureKey = structureKey;
+      this.transform.detach();
+      this.clearGroup(this.contentGroup);
+      this.objectMap.clear();
+      for (const rt of this.glbRuntimes.values()) {
+        rt.mixer?.stopAllAction();
+      }
+      this.glbRuntimes.clear();
+
+      for (const objSpec of doc.objects) {
+        const node = this.createObjectNode(objSpec);
+        node.userData.sceneObjectId = objSpec.id;
+        node.visible = objSpec.visible !== false;
+        this.objectMap.set(objSpec.id, node);
+      }
+
+      for (const objSpec of doc.objects) {
+        const node = this.objectMap.get(objSpec.id)!;
+        if (objSpec.parentId && this.objectMap.has(objSpec.parentId)) {
+          this.objectMap.get(objSpec.parentId)!.add(node);
+        } else {
+          this.contentGroup.add(node);
+        }
+      }
+    } else {
+      for (const objSpec of doc.objects) {
+        const node = this.objectMap.get(objSpec.id);
+        if (node) node.visible = objSpec.visible !== false;
       }
     }
 
     if (!preserveCamera) {
+      this.cameraTransition = null;
       this.camera.position.set(...doc.camera.position);
       this.orbit.target.set(...doc.camera.target);
       this.camera.fov = doc.camera.fov;
@@ -665,14 +941,20 @@ export class Stage3DEngine {
       this.orbit.update();
     }
 
-    if (this.selectedId && this.objectMap.has(this.selectedId)) {
-      this.transform.attach(this.objectMap.get(this.selectedId)!);
-    } else {
-      this.selectedId = null;
+    if (this.selectedId) {
+      const target = this.resolveTargetObject3D(this.selectedId);
+      if (target) {
+        if (!this.interactMode) this.transform.attach(target);
+      } else if (!this.selectedId.includes('::')) {
+        this.selectedId = null;
+        this.transform.detach();
+      }
     }
 
     this.applyFrame(this.currentTime, false);
-    this.resolveCoplanarDepthOffsets(doc);
+    if (rebuiltObjects) {
+      this.resolveCoplanarDepthOffsets(doc);
+    }
   }
 
   /**
@@ -878,16 +1160,46 @@ export class Stage3DEngine {
         buffer.slice(0),
         '',
         (gltf) => {
-          if (this.disposed) return;
+          if (this.disposed || this.objectMap.get(objectId) !== holder) return;
           holder.remove(placeholder);
+          const clips = gltf.animations ?? [];
+          const { subNodes, meta } = indexGlbNodes(gltf.scene, clips, objectId);
           gltf.scene.traverse((child) => {
             child.userData.sceneObjectId = objectId;
             if ((child as THREE.Mesh).isMesh) {
-              child.castShadow = true;
-              child.receiveShadow = true;
+              const mesh = child as THREE.Mesh;
+              mesh.castShadow = true;
+              mesh.receiveShadow = true;
+              const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+              for (const mat of mats) {
+                if (mat && 'color' in mat && (mat as THREE.MeshStandardMaterial).color) {
+                  mat.userData.baseColorHex = (mat as THREE.MeshStandardMaterial).color.getHex();
+                }
+                if (mat && 'emissive' in mat && (mat as THREE.MeshStandardMaterial).emissive) {
+                  mat.userData.baseEmissiveHex = (mat as THREE.MeshStandardMaterial).emissive.getHex();
+                  mat.userData.baseEmissiveIntensity = (mat as THREE.MeshStandardMaterial).emissiveIntensity ?? 0;
+                }
+              }
             }
           });
           holder.add(gltf.scene);
+          const runtime: GlbRuntime = {
+            objectId,
+            root: gltf.scene,
+            mixer: clips.length > 0 ? new THREE.AnimationMixer(gltf.scene) : null,
+            clips,
+            activeClipName: null,
+            activeAction: null,
+            subNodes,
+            meta,
+          };
+          this.glbRuntimes.set(objectId, runtime);
+          this.callbacks.onGlbLoaded?.(objectId, meta);
+          if (this.selectedId && !this.interactMode && this.selectedId.startsWith(`${objectId}::`)) {
+            const target = this.resolveTargetObject3D(this.selectedId);
+            if (target) this.transform.attach(target);
+          }
+          this.applyFrame(this.currentTime, false);
         },
         () => {
           // Keep wireframe placeholder if GLB fails to parse
@@ -898,32 +1210,250 @@ export class Stage3DEngine {
     }
   }
 
+  private resolveGlbClip(runtime: GlbRuntime, clipSelector: string | null | undefined): THREE.AnimationClip | null {
+    if (!clipSelector || runtime.clips.length === 0) return null;
+    if (clipSelector === '*') return runtime.clips[0] ?? null;
+    const byName = runtime.clips.find((c, i) => ((c.name || '').trim() || `Animation_${i + 1}`) === clipSelector);
+    return byName ?? null;
+  }
+
+  private setNodeTintColor(node: THREE.Object3D, hex: string | null, blend = 1) {
+    node.traverse((child) => {
+      if (!(child as THREE.Mesh).isMesh) return;
+      const mesh = child as THREE.Mesh;
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const mat of mats) {
+        if (!mat || !('color' in mat)) continue;
+        const std = mat as THREE.MeshStandardMaterial;
+        const baseHex = typeof std.userData.baseColorHex === 'number' ? std.userData.baseColorHex : std.color.getHex();
+        if (hex && blend > 0.001) {
+          this.tempColorA.setHex(baseHex);
+          this.tempColorB.set(hex);
+          std.color.copy(this.tempColorA).lerp(this.tempColorB, Math.min(1, Math.max(0, blend)));
+        } else {
+          std.color.setHex(baseHex);
+        }
+      }
+    });
+  }
+
   private applyFrame(timeSeconds: number, allowCameraTrack: boolean) {
     if (!this.currentDoc) return;
-    const frame = evaluateSceneAt(this.currentDoc, timeSeconds);
+    const doc = this.currentDoc;
+    const frame = evaluateSceneAt(doc, timeSeconds);
+    const objSpecMap = new Map<string, Scene3DObject>();
+    for (const o of doc.objects) objSpecMap.set(o.id, o);
 
+    // 1. Apply evaluated base + timeline transforms & reset base materials for regular objects
     for (const [id, tr] of Object.entries(frame.objects)) {
       if (this.isDraggingGizmo && id === this.selectedId) continue;
       const obj3d = this.objectMap.get(id);
       if (!obj3d) continue;
+      const spec = objSpecMap.get(id);
       obj3d.position.set(...tr.position);
       obj3d.rotation.set(...tr.rotation);
       obj3d.scale.set(...tr.scale);
-      if ((obj3d as THREE.Mesh).isMesh) {
+      if (spec) obj3d.visible = spec.visible !== false;
+
+      if ((obj3d as THREE.Mesh).isMesh && spec && spec.type !== 'badge' && spec.type !== 'glb') {
         const mats = Array.isArray((obj3d as THREE.Mesh).material)
           ? ((obj3d as THREE.Mesh).material as THREE.Material[])
           : [(obj3d as THREE.Mesh).material as THREE.Material];
+        const baseMat = spec.material ?? {};
         for (const mat of mats) {
-          if ('opacity' in mat) {
-            (mat as THREE.MeshStandardMaterial).opacity = tr.opacity;
-            (mat as THREE.MeshStandardMaterial).transparent = tr.opacity < 1;
+          if (!mat) continue;
+          const std = mat as THREE.MeshStandardMaterial;
+          if ('color' in std && std.color) std.color.set(baseMat.color ?? '#6366f1');
+          if ('emissive' in std && std.emissive) {
+            std.emissive.set(baseMat.emissive ?? '#000000');
+            std.emissiveIntensity = baseMat.emissiveIntensity ?? 0;
+          }
+          if ('opacity' in std) {
+            std.opacity = tr.opacity;
+            std.transparent = tr.opacity < 1;
           }
         }
       }
     }
 
-    const hasCameraTrack = this.currentDoc.timeline.tracks.some((t) => t.targetId === '__camera__');
-    if (allowCameraTrack && hasCameraTrack && !this.isOrbiting && !this.currentDoc.camera.locked && !this.currentDoc.humanEdits.cameraLocked) {
+    // 2. Collect interaction-driven GLB clip overrides
+    const interactionGlbClips = new Map<string, string | null>();
+    for (const it of doc.interactions) {
+      const p = this.interactionProgress.get(it.id) ?? (it.active ? 1 : 0);
+      if (p < 0.05) continue;
+      for (const act of it.actions) {
+        if (act.glbClip !== undefined) {
+          const { objectId } = splitTargetId(act.targetId);
+          interactionGlbClips.set(objectId, act.glbClip);
+        }
+      }
+    }
+
+    // 3. Evaluate GLB AnimationMixers deterministically & apply sub-node overrides / tracks
+    for (const [objectId, runtime] of this.glbRuntimes) {
+      const spec = objSpecMap.get(objectId);
+      const glbAnim = spec?.glbAnimation;
+      const overrideClip = interactionGlbClips.has(objectId) ? interactionGlbClips.get(objectId) : undefined;
+      const clipSelector = overrideClip !== undefined
+        ? overrideClip
+        : glbAnim && glbAnim.enabled !== false
+          ? glbAnim.clip
+          : null;
+      const clip = this.resolveGlbClip(runtime, clipSelector);
+
+      let mixerActive = false;
+      if (runtime.mixer && clip) {
+        mixerActive = true;
+        const resolvedName = (clip.name || '').trim() || clipSelector || 'clip';
+        if (runtime.activeClipName !== resolvedName || !runtime.activeAction) {
+          runtime.mixer.stopAllAction();
+          const action = runtime.mixer.clipAction(clip);
+          const loop = glbAnim?.loop !== false;
+          action.setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce, Infinity);
+          action.clampWhenFinished = !loop;
+          action.reset().play();
+          runtime.activeAction = action;
+          runtime.activeClipName = resolvedName;
+        }
+        const speed = glbAnim?.speed ?? 1;
+        const startOffset = glbAnim?.startOffset ?? 0;
+        const loop = glbAnim?.loop !== false;
+        const rawT = Math.max(0, (timeSeconds + startOffset) * speed);
+        const clipTime = clip.duration > 0 ? (loop ? rawT % clip.duration : Math.min(clip.duration, rawT)) : 0;
+        runtime.mixer.setTime(clipTime);
+      } else if (runtime.mixer && runtime.activeAction) {
+        runtime.mixer.stopAllAction();
+        runtime.activeAction = null;
+        runtime.activeClipName = null;
+      }
+
+      for (const [subName, rest] of runtime.subNodes) {
+        const subKey = `${objectId}::${subName}`;
+        if (this.isDraggingGizmo && this.selectedId === subKey) continue;
+        const ov = spec?.subNodeOverrides?.[subName];
+        const evaluated = frame.subNodes[subKey];
+
+        if (!mixerActive) {
+          rest.node.position.set(...rest.position);
+          rest.node.rotation.set(...rest.rotation);
+          rest.node.scale.set(...rest.scale);
+        }
+        rest.node.visible = ov?.visible !== undefined ? ov.visible : rest.visible;
+
+        if (evaluated) {
+          rest.node.position.x += evaluated.position[0];
+          rest.node.position.y += evaluated.position[1];
+          rest.node.position.z += evaluated.position[2];
+          rest.node.rotation.x += evaluated.rotation[0];
+          rest.node.rotation.y += evaluated.rotation[1];
+          rest.node.rotation.z += evaluated.rotation[2];
+          rest.node.scale.x *= evaluated.scale[0];
+          rest.node.scale.y *= evaluated.scale[1];
+          rest.node.scale.z *= evaluated.scale[2];
+        }
+
+        this.setNodeTintColor(rest.node, ov?.color ?? null, ov?.color ? 1 : 0);
+      }
+    }
+
+    // 4. Apply smooth interactive state transitions (doors, hoods, headlights, toggles)
+    for (const it of doc.interactions) {
+      const rawP = this.interactionProgress.get(it.id) ?? (it.active ? 1 : 0);
+      if (rawP <= 1e-4) continue;
+      const k = applyEasing(rawP, it.easing ?? 'easeInOut');
+
+      for (const act of it.actions) {
+        if (this.isDraggingGizmo && this.selectedId === act.targetId) continue;
+        const { objectId, subNodeName } = splitTargetId(act.targetId);
+
+        if (subNodeName) {
+          const rest = this.glbRuntimes.get(objectId)?.subNodes.get(subNodeName);
+          if (!rest) continue;
+          const node = rest.node;
+          const posD = act.positionDelta ?? act.position;
+          const rotD = act.rotationDelta ?? act.rotation;
+          if (posD) {
+            node.position.x += posD[0] * k;
+            node.position.y += posD[1] * k;
+            node.position.z += posD[2] * k;
+          }
+          if (rotD) {
+            node.rotation.x += rotD[0] * k;
+            node.rotation.y += rotD[1] * k;
+            node.rotation.z += rotD[2] * k;
+          }
+          if (act.scaleMultiplier) {
+            node.scale.x *= 1 + (act.scaleMultiplier[0] - 1) * k;
+            node.scale.y *= 1 + (act.scaleMultiplier[1] - 1) * k;
+            node.scale.z *= 1 + (act.scaleMultiplier[2] - 1) * k;
+          }
+          if (act.visible !== undefined && k > 0.5) {
+            node.visible = act.visible;
+          }
+          if (act.color) {
+            this.setNodeTintColor(node, act.color, k);
+          }
+          continue;
+        }
+
+        const obj3d = this.objectMap.get(objectId);
+        if (!obj3d) continue;
+        if (act.positionDelta) {
+          obj3d.position.x += act.positionDelta[0] * k;
+          obj3d.position.y += act.positionDelta[1] * k;
+          obj3d.position.z += act.positionDelta[2] * k;
+        } else if (act.position) {
+          obj3d.position.x += (act.position[0] - obj3d.position.x) * k;
+          obj3d.position.y += (act.position[1] - obj3d.position.y) * k;
+          obj3d.position.z += (act.position[2] - obj3d.position.z) * k;
+        }
+        if (act.rotationDelta) {
+          obj3d.rotation.x += act.rotationDelta[0] * k;
+          obj3d.rotation.y += act.rotationDelta[1] * k;
+          obj3d.rotation.z += act.rotationDelta[2] * k;
+        } else if (act.rotation) {
+          obj3d.rotation.x += (act.rotation[0] - obj3d.rotation.x) * k;
+          obj3d.rotation.y += (act.rotation[1] - obj3d.rotation.y) * k;
+          obj3d.rotation.z += (act.rotation[2] - obj3d.rotation.z) * k;
+        }
+        if (act.scaleMultiplier) {
+          obj3d.scale.x *= 1 + (act.scaleMultiplier[0] - 1) * k;
+          obj3d.scale.y *= 1 + (act.scaleMultiplier[1] - 1) * k;
+          obj3d.scale.z *= 1 + (act.scaleMultiplier[2] - 1) * k;
+        }
+        if (act.visible !== undefined && k > 0.5) {
+          obj3d.visible = act.visible;
+        }
+
+        if ((obj3d as THREE.Mesh).isMesh && (act.color || act.emissive || act.emissiveIntensity !== undefined || act.opacity !== undefined)) {
+          const mats = Array.isArray((obj3d as THREE.Mesh).material)
+            ? ((obj3d as THREE.Mesh).material as THREE.Material[])
+            : [(obj3d as THREE.Mesh).material as THREE.Material];
+          for (const mat of mats) {
+            if (!mat) continue;
+            const std = mat as THREE.MeshStandardMaterial;
+            if (act.color && 'color' in std && std.color) {
+              this.tempColorB.set(act.color);
+              std.color.lerp(this.tempColorB, k);
+            }
+            if (act.emissive && 'emissive' in std && std.emissive) {
+              this.tempColorB.set(act.emissive);
+              std.emissive.lerp(this.tempColorB, k);
+            }
+            if (act.emissiveIntensity !== undefined && 'emissiveIntensity' in std) {
+              std.emissiveIntensity = std.emissiveIntensity + (act.emissiveIntensity - std.emissiveIntensity) * k;
+            }
+            if (act.opacity !== undefined && 'opacity' in std) {
+              std.opacity = std.opacity + (act.opacity - std.opacity) * k;
+              std.transparent = std.opacity < 1;
+            }
+          }
+        }
+      }
+    }
+
+    const hasCameraTrack = doc.timeline.tracks.some((t) => t.targetId === '__camera__');
+    if (allowCameraTrack && hasCameraTrack && !this.isOrbiting && !this.cameraTransition && !doc.camera.locked && !doc.humanEdits.cameraLocked) {
       this.camera.position.set(...frame.camera.position);
       this.orbit.target.set(...frame.camera.target);
       if (Math.abs(this.camera.fov - frame.camera.fov) > 0.01) {
@@ -1203,6 +1733,66 @@ export class Stage3DEngine {
     return new Blob([arrayBuffer], { type: 'model/gltf-binary' });
   }
 
+  private findInteractionForHit(hitObject: THREE.Object3D): Scene3DInteraction | null {
+    const doc = this.currentDoc;
+    if (!doc || doc.interactions.length === 0) return null;
+    const byTrigger = new Map<string, Scene3DInteraction>();
+    for (const it of doc.interactions) {
+      byTrigger.set(it.triggerId, it);
+    }
+    let cur: THREE.Object3D | null = hitObject;
+    while (cur && cur !== this.contentGroup) {
+      if (typeof cur.userData.subNodePath === 'string' && byTrigger.has(cur.userData.subNodePath)) {
+        return byTrigger.get(cur.userData.subNodePath)!;
+      }
+      if (typeof cur.userData.sceneObjectId === 'string' && byTrigger.has(cur.userData.sceneObjectId)) {
+        return byTrigger.get(cur.userData.sceneObjectId)!;
+      }
+      cur = cur.parent;
+    }
+    return null;
+  }
+
+  private raycastPointer(clientX: number, clientY: number): THREE.Intersection[] {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const ndc = new THREE.Vector2(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    this.raycaster.setFromCamera(ndc, this.camera);
+    return this.raycaster.intersectObjects(this.contentGroup.children, true);
+  }
+
+  private handlePointerMove = (event: PointerEvent) => {
+    if (!this.interactMode || this.isOrbiting || this.exporting || !this.currentDoc) return;
+    const now = performance.now();
+    if (now - this.lastHoverCheckMs < 40) return;
+    this.lastHoverCheckMs = now;
+
+    const hits = this.raycastPointer(event.clientX, event.clientY);
+    let matched: Scene3DInteraction | null = null;
+    for (const hit of hits) {
+      matched = this.findInteractionForHit(hit.object);
+      if (matched) break;
+    }
+    this.renderer.domElement.style.cursor = matched ? 'pointer' : '';
+    const nextId = matched?.id ?? null;
+    if (nextId !== this.hoveredInteractionId || matched) {
+      this.hoveredInteractionId = nextId;
+      this.callbacks.onHoverInteraction?.(
+        matched
+          ? {
+              id: matched.id,
+              label: matched.label,
+              active: (this.interactionTargets.get(matched.id) ?? (matched.active ? 1 : 0)) >= 0.5,
+            }
+          : null,
+        event.clientX,
+        event.clientY,
+      );
+    }
+  };
+
   private handlePointerDown = (event: PointerEvent) => {
     this.pointerDownPos.set(event.clientX, event.clientY);
   };
@@ -1210,17 +1800,34 @@ export class Stage3DEngine {
   private handlePointerUp = (event: PointerEvent) => {
     if (this.isDraggingGizmo || this.exporting) return;
     if (Math.hypot(event.clientX - this.pointerDownPos.x, event.clientY - this.pointerDownPos.y) > 5) return;
-    const rect = this.renderer.domElement.getBoundingClientRect();
-    const ndc = new THREE.Vector2(
-      ((event.clientX - rect.left) / rect.width) * 2 - 1,
-      -((event.clientY - rect.top) / rect.height) * 2 + 1,
-    );
-    this.raycaster.setFromCamera(ndc, this.camera);
-    const hits = this.raycaster.intersectObjects(this.contentGroup.children, true);
+    const hits = this.raycastPointer(event.clientX, event.clientY);
+
+    if (this.interactMode) {
+      for (const hit of hits) {
+        const matched = this.findInteractionForHit(hit.object);
+        if (matched) {
+          this.triggerInteraction(matched.id);
+          return;
+        }
+      }
+      return;
+    }
+
+    const now = performance.now();
+    const isDoubleClick =
+      now - this.lastClickMs < 360 &&
+      Math.hypot(event.clientX - this.lastClickPos.x, event.clientY - this.lastClickPos.y) < 12;
+    this.lastClickMs = now;
+    this.lastClickPos.set(event.clientX, event.clientY);
+
     let foundId: string | null = null;
+    let foundSubPath: string | null = null;
     for (const hit of hits) {
       let cur: THREE.Object3D | null = hit.object;
       while (cur && cur !== this.contentGroup) {
+        if (!foundSubPath && typeof cur.userData.subNodePath === 'string') {
+          foundSubPath = cur.userData.subNodePath;
+        }
         if (typeof cur.userData.sceneObjectId === 'string') {
           foundId = cur.userData.sceneObjectId;
           break;
@@ -1229,8 +1836,11 @@ export class Stage3DEngine {
       }
       if (foundId) break;
     }
-    this.selectObject(foundId);
-    this.callbacks.onSelectObject?.(foundId);
+
+    // Double-clicking a GLB mesh selects the specific named sub-node directly
+    const nextSelected = isDoubleClick && foundSubPath ? foundSubPath : foundId;
+    this.selectObject(nextSelected);
+    this.callbacks.onSelectObject?.(nextSelected);
   };
 
   private resize() {
@@ -1250,6 +1860,35 @@ export class Stage3DEngine {
     const dt = Math.min(0.1, Math.max(0, (now - this.lastTickMs) / 1000));
     this.lastTickMs = now;
 
+    // Advance smooth interactive state transitions even when timeline playback is paused
+    let interactionMoved = false;
+    if (this.currentDoc && this.currentDoc.interactions.length > 0) {
+      for (const it of this.currentDoc.interactions) {
+        const target = this.interactionTargets.get(it.id) ?? (it.active ? 1 : 0);
+        const cur = this.interactionProgress.get(it.id) ?? target;
+        if (Math.abs(target - cur) > 1e-4) {
+          const step = dt / Math.max(0.05, it.duration ?? 0.55);
+          const next = target > cur ? Math.min(target, cur + step) : Math.max(target, cur - step);
+          this.interactionProgress.set(it.id, next);
+          interactionMoved = true;
+        }
+      }
+    }
+
+    if (this.cameraTransition && !this.isOrbiting) {
+      const tr = this.cameraTransition;
+      tr.elapsed += dt;
+      const u = Math.min(1, tr.elapsed / tr.duration);
+      const k = applyEasing(u, 'easeInOut');
+      this.camera.position.lerpVectors(tr.startPos, tr.endPos, k);
+      this.orbit.target.lerpVectors(tr.startTarget, tr.endTarget, k);
+      this.camera.fov = tr.startFov + (tr.endFov - tr.startFov) * k;
+      this.camera.updateProjectionMatrix();
+      if (u >= 1) {
+        this.cameraTransition = null;
+      }
+    }
+
     if (this.currentDoc && this.playing) {
       const dur = Math.max(0.5, this.currentDoc.timeline.duration || 6);
       this.currentTime += dt;
@@ -1264,6 +1903,8 @@ export class Stage3DEngine {
         this.lastTimeEmitMs = now;
         this.onTimeUpdate?.(this.currentTime);
       }
+    } else if (interactionMoved) {
+      this.applyFrame(this.currentTime, false);
     }
 
     this.orbit.update();
@@ -1297,6 +1938,11 @@ export class Stage3DEngine {
     this.resizeObserver.disconnect();
     this.renderer.domElement.removeEventListener('pointerdown', this.handlePointerDown);
     this.renderer.domElement.removeEventListener('pointerup', this.handlePointerUp);
+    this.renderer.domElement.removeEventListener('pointermove', this.handlePointerMove);
+    for (const rt of this.glbRuntimes.values()) {
+      rt.mixer?.stopAllAction();
+    }
+    this.glbRuntimes.clear();
     this.transform.detach();
     this.transform.dispose();
     this.orbit.dispose();

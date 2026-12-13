@@ -6,6 +6,7 @@
 import {
   normalizeAmbientMotion,
   normalizeCamera,
+  normalizeInteraction,
   normalizeLight,
   normalizeObject,
   normalizeScene,
@@ -41,12 +42,31 @@ function isCameraProtected(scene: Scene3DDocument): 'locked' | 'human_modified' 
 }
 
 function mergeObject(existing: Scene3DObject, patch: Partial<Scene3DObject> & { id: string }, index: number): Scene3DObject {
+  let mergedSubNodes = existing.subNodeOverrides;
+  if (patch.subNodeOverrides) {
+    const nextMap: Record<string, unknown> = { ...(existing.subNodeOverrides ?? {}) };
+    for (const [k, v] of Object.entries(patch.subNodeOverrides)) {
+      if (v === null) {
+        delete nextMap[k];
+      } else {
+        nextMap[k] = {
+          ...(existing.subNodeOverrides?.[k] ?? {}),
+          ...v,
+        };
+      }
+    }
+    mergedSubNodes = nextMap as Scene3DObject['subNodeOverrides'];
+  }
+
   return normalizeObject(
     {
       ...existing,
       ...patch,
       geometry: patch.geometry ? { ...(existing.geometry ?? {}), ...patch.geometry } : existing.geometry,
       material: patch.material ? { ...(existing.material ?? {}), ...patch.material } : existing.material,
+      glbAnimation: patch.glbAnimation ? { ...(existing.glbAnimation ?? {}), ...patch.glbAnimation } : existing.glbAnimation,
+      subNodeOverrides: mergedSubNodes,
+      glbMeta: patch.glbMeta ?? existing.glbMeta,
       // Agent patches cannot silently unlock a human-locked object
       locked: existing.locked,
     },
@@ -275,6 +295,28 @@ export function applyScenePatch(base: Scene3DDocument, patch: Scene3DPatchInput)
     applied.timeline.ambientMotions = applied.timeline.ambientMotions.filter((m) => !set.has(m.id));
     proposed.timeline.ambientMotions = proposed.timeline.ambientMotions.filter((m) => !set.has(m.id));
     appliedSummary.push(`removed ambient motions (${patch.removeAmbientMotionIds.join(', ')})`);
+  }
+
+  if (Array.isArray(patch.upsertInteractions)) {
+    for (let i = 0; i < patch.upsertInteractions.length; i++) {
+      const norm = normalizeInteraction(patch.upsertInteractions[i], applied.interactions.length + i);
+      if (!norm) continue;
+      const upsertInto = (target: Scene3DDocument) => {
+        const idx = target.interactions.findIndex((it) => it.id === norm.id);
+        if (idx >= 0) target.interactions[idx] = JSON.parse(JSON.stringify(norm));
+        else target.interactions.push(JSON.parse(JSON.stringify(norm)));
+      };
+      upsertInto(applied);
+      upsertInto(proposed);
+      appliedSummary.push(`upserted interaction ${norm.id}`);
+    }
+  }
+
+  if (Array.isArray(patch.removeInteractionIds)) {
+    const set = new Set(patch.removeInteractionIds);
+    applied.interactions = applied.interactions.filter((it) => !set.has(it.id));
+    proposed.interactions = proposed.interactions.filter((it) => !set.has(it.id));
+    appliedSummary.push(`removed interactions (${patch.removeInteractionIds.join(', ')})`);
   }
 
   return {

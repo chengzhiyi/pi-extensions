@@ -151,7 +151,7 @@ test('hosted v2 runtime end-to-end: create, human lock, conflict-safe patch, chu
   assert.equal(kept.pendingCandidate, null);
   assert.deepEqual(kept.scene.camera.position, [3.3, 2.2, 4.4]);
 
-  // 4b. Import a `.glb` model into the stage via UI action `import_glb`
+  // 4b. Import a `.glb` model with embedded animations & sub-nodes via UI action `import_glb`
   const imported = (await runtime.invoke({
     requestId: 'r6b',
     generation: 1,
@@ -160,16 +160,35 @@ test('hosted v2 runtime end-to-end: create, human lock, conflict-safe patch, chu
     action: 'import_glb',
     input: {
       sceneId,
-      fileName: 'Chair.glb',
-      name: 'Studio Chair',
+      fileName: 'SportsCar.glb',
+      name: 'Sports Car',
       base64: Buffer.from('glTF-fake-binary-bytes').toString('base64'),
       position: [0, 0, 0],
       scale: [1, 1, 1],
+      glbMeta: {
+        animations: [{ name: 'OpenDoors', duration: 1.8 }],
+        subNodes: [
+          { name: 'Door_FL', parentName: null, isMesh: true },
+          { name: 'Wheel_FL', parentName: null, isMesh: true },
+        ],
+      },
     },
-  })) as { object: { id: string; type: string; geometry: { assetPath: string } }; path: string };
+  })) as {
+    object: {
+      id: string;
+      type: string;
+      geometry: { assetPath: string };
+      glbAnimation?: { clip?: string | null; enabled?: boolean };
+      glbMeta?: { animations: Array<{ name: string }>; subNodes: Array<{ name: string }> };
+    };
+    path: string;
+  };
   assert.equal(imported.object.type, 'glb');
-  assert.match(imported.path, /^scenes\/chair-.*\.glb$/);
+  assert.match(imported.path, /^scenes\/sportscar-.*\.glb$/);
   assert.equal(imported.object.geometry.assetPath, imported.path);
+  assert.equal(imported.object.glbAnimation?.clip, 'OpenDoors');
+  assert.equal(imported.object.glbAnimation?.enabled, true);
+  assert.equal(imported.object.glbMeta?.subNodes[0]?.name, 'Door_FL');
   assert.ok(files.has(imported.path));
 
   // 5. Commit chunked MP4 export to workspace and verify `scene3d_video_handoff`

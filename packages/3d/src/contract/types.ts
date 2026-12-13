@@ -52,6 +52,43 @@ export interface Scene3DMaterial {
   wireframe?: boolean;
 }
 
+export interface Scene3DGlbAnimation {
+  /** Exact AnimationClip name inside the `.glb`, `"*"` for the first clip, or `null` to stop. */
+  clip?: string | null;
+  /** Playback speed multiplier (default `1`). */
+  speed?: number;
+  /** Whether the clip loops (default `true`). */
+  loop?: boolean;
+  /** Start time offset in seconds (default `0`). */
+  startOffset?: number;
+  /** Toggle embedded clip playback (default `true` when `clip` is set). */
+  enabled?: boolean;
+}
+
+export interface Scene3DSubNodeOverride {
+  /** Local position offset added to the sub-node's rest position. */
+  position?: Vec3;
+  /** Local Euler rotation offset (radians) added to the sub-node's rest rotation. */
+  rotation?: Vec3;
+  /** Local scale multiplier applied to the sub-node's rest scale (default `[1, 1, 1]`). */
+  scale?: Vec3;
+  /** Override visibility of this GLB sub-node. */
+  visible?: boolean;
+  /** Optional tint color override for meshes inside this sub-node. */
+  color?: string;
+}
+
+export interface Scene3DGlbSubNodeInfo {
+  name: string;
+  parentName?: string | null;
+  isMesh?: boolean;
+}
+
+export interface Scene3DGlbMeta {
+  animations: Array<{ name: string; duration: number }>;
+  subNodes: Scene3DGlbSubNodeInfo[];
+}
+
 export interface Scene3DObject {
   id: string;
   name?: string;
@@ -62,6 +99,12 @@ export interface Scene3DObject {
   rotation: Vec3;
   scale: Vec3;
   material?: Scene3DMaterial;
+  /** Embedded AnimationClip playback settings for `glb` objects. */
+  glbAnimation?: Scene3DGlbAnimation;
+  /** Per-sub-node transform/visibility/color overrides for `glb` objects, keyed by sub-node name. */
+  subNodeOverrides?: Record<string, Scene3DSubNodeOverride>;
+  /** Discovered embedded animations & named sub-nodes for `glb` objects (populated on import/load). */
+  glbMeta?: Scene3DGlbMeta;
   castShadow?: boolean;
   receiveShadow?: boolean;
   visible?: boolean;
@@ -151,6 +194,51 @@ export interface Scene3DTimeline {
   ambientMotions: Scene3DAmbientMotion[];
 }
 
+export interface Scene3DInteractionAction {
+  /** Target node id (`"door_fl_hinge"`) or GLB sub-node (`"car::Door_FL"`). */
+  targetId: string;
+  /** Smooth local position offset added when active (works for both scene objects and GLB sub-nodes). */
+  positionDelta?: Vec3;
+  /** Smooth local rotation offset in radians added when active (e.g. `[0, -1.15, 0]` to swing a door open). */
+  rotationDelta?: Vec3;
+  /** Smooth local scale multiplier when active (default `[1, 1, 1]`). */
+  scaleMultiplier?: Vec3;
+  /** Optional absolute position target when active (for regular scene objects; treated as delta on GLB sub-nodes). */
+  position?: Vec3;
+  /** Optional absolute rotation target in radians when active (for regular scene objects; treated as delta on GLB sub-nodes). */
+  rotation?: Vec3;
+  /** Optional visibility state when active. */
+  visible?: boolean;
+  /** Optional material color when active. */
+  color?: string;
+  /** Optional emissive color when active (e.g. headlights turning on). */
+  emissive?: string;
+  /** Optional emissive intensity when active. */
+  emissiveIntensity?: number;
+  /** Optional opacity when active. */
+  opacity?: number;
+  /** For `glb` targets: embedded AnimationClip name to play when active (or `null` to stop). */
+  glbClip?: string | null;
+}
+
+export interface Scene3DInteraction {
+  id: string;
+  /** Human-readable label shown in the interactive action bar & hover hint, e.g. `"左前车门"`. */
+  label: string;
+  /** Clickable node id (`"door_fl"`) or GLB sub-node (`"car::Door_FL"`). Clicking any descendant also triggers it. */
+  triggerId: string;
+  /** Transition duration in seconds (default `0.55`). */
+  duration?: number;
+  /** Easing curve (default `"easeInOut"`). */
+  easing?: TrackEasing;
+  /** Current toggled state (`false` = rest/closed, `true` = active/open). */
+  active?: boolean;
+  /** Optional camera pose to smoothly move toward when activated (respects camera lock). */
+  focusCamera?: { position: Vec3; target: Vec3; fov?: number } | null;
+  /** Actions smoothly interpolated between rest (`0`) and active (`1`). */
+  actions: Scene3DInteractionAction[];
+}
+
 export interface Scene3DHumanEdits {
   cameraLocked: boolean;
   modifiedCamera: boolean;
@@ -168,6 +256,7 @@ export interface Scene3DDocument {
   lights: Scene3DLight[];
   objects: Scene3DObject[];
   timeline: Scene3DTimeline;
+  interactions: Scene3DInteraction[];
   humanEdits: Scene3DHumanEdits;
 }
 
@@ -241,6 +330,8 @@ export interface Scene3DPatchInput {
   removeTrackIds?: string[];
   upsertAmbientMotions?: Scene3DAmbientMotion[];
   removeAmbientMotionIds?: string[];
+  upsertInteractions?: Scene3DInteraction[];
+  removeInteractionIds?: string[];
 }
 
 export class Scene3DError extends Error {
@@ -314,8 +405,167 @@ function normalizeColor(value: unknown, fallback: string): string {
 
 export function normalizeId(value: unknown, fallback: string): string {
   if (typeof value !== 'string') return fallback;
-  const clean = value.trim().slice(0, 80);
+  const clean = value.trim().slice(0, 160);
   return clean || fallback;
+}
+
+export function normalizeGlbAnimation(raw: unknown): Scene3DGlbAnimation | undefined {
+  if (!isRecord(raw)) return undefined;
+  const clip =
+    raw.clip === null
+      ? null
+      : typeof raw.clip === 'string' && raw.clip.trim()
+        ? raw.clip.trim().slice(0, 120)
+        : undefined;
+  const speed = typeof raw.speed === 'number' && Number.isFinite(raw.speed) ? finiteNumber(raw.speed, 1, -10, 10) : 1;
+  const loop = typeof raw.loop === 'boolean' ? raw.loop : true;
+  const startOffset =
+    typeof raw.startOffset === 'number' && Number.isFinite(raw.startOffset)
+      ? finiteNumber(raw.startOffset, 0, -600, 600)
+      : 0;
+  const enabled = typeof raw.enabled === 'boolean' ? raw.enabled : clip !== null && clip !== undefined;
+  return {
+    ...(clip !== undefined ? { clip } : {}),
+    speed,
+    loop,
+    startOffset,
+    enabled,
+  };
+}
+
+export function normalizeSubNodeOverride(raw: unknown): Scene3DSubNodeOverride | null {
+  if (!isRecord(raw)) return null;
+  const out: Scene3DSubNodeOverride = {};
+  if (Array.isArray(raw.position) && raw.position.length >= 3) out.position = normalizeVec3(raw.position, [0, 0, 0]);
+  if (Array.isArray(raw.rotation) && raw.rotation.length >= 3) out.rotation = normalizeVec3(raw.rotation, [0, 0, 0]);
+  if (Array.isArray(raw.scale) && raw.scale.length >= 3) out.scale = normalizeVec3(raw.scale, [1, 1, 1]);
+  if (typeof raw.visible === 'boolean') out.visible = raw.visible;
+  if (typeof raw.color === 'string') {
+    const c = normalizeColor(raw.color, '');
+    if (c && c !== 'auto' && c !== 'transparent') out.color = c;
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+export function normalizeSubNodeOverrides(raw: unknown): Record<string, Scene3DSubNodeOverride> | undefined {
+  if (!isRecord(raw)) return undefined;
+  const out: Record<string, Scene3DSubNodeOverride> = {};
+  const entries = Object.entries(raw).slice(0, 120);
+  for (const [key, val] of entries) {
+    const cleanKey = key.trim().slice(0, 120);
+    if (!cleanKey) continue;
+    const norm = normalizeSubNodeOverride(val);
+    if (norm) out[cleanKey] = norm;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+export function normalizeGlbMeta(raw: unknown): Scene3DGlbMeta | undefined {
+  if (!isRecord(raw)) return undefined;
+  const animations: Array<{ name: string; duration: number }> = [];
+  if (Array.isArray(raw.animations)) {
+    for (const item of raw.animations.slice(0, 64)) {
+      if (!isRecord(item) || typeof item.name !== 'string' || !item.name.trim()) continue;
+      animations.push({
+        name: item.name.trim().slice(0, 120),
+        duration: finiteNumber(item.duration, 1, 0, 3600),
+      });
+    }
+  }
+  const subNodes: Scene3DGlbSubNodeInfo[] = [];
+  if (Array.isArray(raw.subNodes)) {
+    for (const item of raw.subNodes.slice(0, 120)) {
+      if (!isRecord(item) || typeof item.name !== 'string' || !item.name.trim()) continue;
+      subNodes.push({
+        name: item.name.trim().slice(0, 120),
+        ...(typeof item.parentName === 'string' && item.parentName.trim()
+          ? { parentName: item.parentName.trim().slice(0, 120) }
+          : { parentName: null }),
+        ...(typeof item.isMesh === 'boolean' ? { isMesh: item.isMesh } : {}),
+      });
+    }
+  }
+  if (animations.length === 0 && subNodes.length === 0) return undefined;
+  return { animations, subNodes };
+}
+
+export function normalizeInteractionAction(raw: unknown): Scene3DInteractionAction | null {
+  if (!isRecord(raw)) return null;
+  const targetId = normalizeId(raw.targetId, '');
+  if (!targetId) return null;
+  const out: Scene3DInteractionAction = { targetId };
+  if (Array.isArray(raw.positionDelta) && raw.positionDelta.length >= 3) {
+    out.positionDelta = normalizeVec3(raw.positionDelta, [0, 0, 0]);
+  }
+  if (Array.isArray(raw.rotationDelta) && raw.rotationDelta.length >= 3) {
+    out.rotationDelta = normalizeVec3(raw.rotationDelta, [0, 0, 0]);
+  }
+  if (Array.isArray(raw.scaleMultiplier) && raw.scaleMultiplier.length >= 3) {
+    out.scaleMultiplier = normalizeVec3(raw.scaleMultiplier, [1, 1, 1]);
+  }
+  if (Array.isArray(raw.position) && raw.position.length >= 3) {
+    out.position = normalizeVec3(raw.position, [0, 0, 0]);
+  }
+  if (Array.isArray(raw.rotation) && raw.rotation.length >= 3) {
+    out.rotation = normalizeVec3(raw.rotation, [0, 0, 0]);
+  }
+  if (typeof raw.visible === 'boolean') out.visible = raw.visible;
+  if (typeof raw.color === 'string') {
+    const c = normalizeColor(raw.color, '');
+    if (c && c !== 'auto' && c !== 'transparent') out.color = c;
+  }
+  if (typeof raw.emissive === 'string') {
+    const c = normalizeColor(raw.emissive, '');
+    if (c && c !== 'auto' && c !== 'transparent') out.emissive = c;
+  }
+  if (typeof raw.emissiveIntensity === 'number' && Number.isFinite(raw.emissiveIntensity)) {
+    out.emissiveIntensity = finiteNumber(raw.emissiveIntensity, 0, 0, 10);
+  }
+  if (typeof raw.opacity === 'number' && Number.isFinite(raw.opacity)) {
+    out.opacity = finiteNumber(raw.opacity, 1, 0, 1);
+  }
+  if (raw.glbClip === null) {
+    out.glbClip = null;
+  } else if (typeof raw.glbClip === 'string' && raw.glbClip.trim()) {
+    out.glbClip = raw.glbClip.trim().slice(0, 120);
+  }
+  return out;
+}
+
+export function normalizeInteraction(raw: unknown, index: number): Scene3DInteraction | null {
+  if (!isRecord(raw)) return null;
+  const triggerId = normalizeId(raw.triggerId, '');
+  if (!triggerId) return null;
+  const rawActions = Array.isArray(raw.actions) ? raw.actions : [];
+  const actions: Scene3DInteractionAction[] = [];
+  for (const act of rawActions.slice(0, 32)) {
+    const norm = normalizeInteractionAction(act);
+    if (norm) actions.push(norm);
+  }
+  if (actions.length === 0) return null;
+  const easing = typeof raw.easing === 'string' && VALID_EASINGS.has(raw.easing as TrackEasing)
+    ? (raw.easing as TrackEasing)
+    : 'easeInOut';
+  let focusCamera: { position: Vec3; target: Vec3; fov?: number } | null | undefined;
+  if (raw.focusCamera === null) {
+    focusCamera = null;
+  } else if (isRecord(raw.focusCamera) && Array.isArray(raw.focusCamera.position) && Array.isArray(raw.focusCamera.target)) {
+    focusCamera = {
+      position: normalizeVec3(raw.focusCamera.position, [5, 3, 6]),
+      target: normalizeVec3(raw.focusCamera.target, [0, 0.8, 0]),
+      ...(typeof raw.focusCamera.fov === 'number' ? { fov: finiteNumber(raw.focusCamera.fov, 42, 15, 110) } : {}),
+    };
+  }
+  return {
+    id: normalizeId(raw.id, `interaction-${index + 1}`),
+    label: typeof raw.label === 'string' && raw.label.trim() ? raw.label.trim().slice(0, 60) : `动作 ${index + 1}`,
+    triggerId,
+    duration: finiteNumber(raw.duration, 0.55, 0.05, 10),
+    easing,
+    active: Boolean(raw.active),
+    ...(focusCamera !== undefined ? { focusCamera } : {}),
+    actions,
+  };
 }
 
 export function normalizeCamera(raw: unknown, fallback?: Scene3DCamera): Scene3DCamera {
@@ -381,6 +631,10 @@ export function normalizeObject(raw: unknown, index: number): Scene3DObject {
     };
   }
 
+  const glbAnimation = normalizeGlbAnimation(obj.glbAnimation);
+  const subNodeOverrides = normalizeSubNodeOverrides(obj.subNodeOverrides);
+  const glbMeta = normalizeGlbMeta(obj.glbMeta);
+
   return {
     id: normalizeId(obj.id, `obj-${index + 1}`),
     ...(typeof obj.name === 'string' && obj.name.trim() ? { name: obj.name.trim().slice(0, 80) } : {}),
@@ -391,6 +645,9 @@ export function normalizeObject(raw: unknown, index: number): Scene3DObject {
     rotation: normalizeVec3(obj.rotation, [0, 0, 0]),
     scale: normalizeVec3(obj.scale, [1, 1, 1]),
     ...(material ? { material } : {}),
+    ...(glbAnimation ? { glbAnimation } : {}),
+    ...(subNodeOverrides ? { subNodeOverrides } : {}),
+    ...(glbMeta ? { glbMeta } : {}),
     castShadow: typeof obj.castShadow === 'boolean' ? obj.castShadow : true,
     receiveShadow: typeof obj.receiveShadow === 'boolean' ? obj.receiveShadow : true,
     visible: typeof obj.visible === 'boolean' ? obj.visible : true,
@@ -508,6 +765,20 @@ export function normalizeScene(raw: unknown): Scene3DDocument {
     }
   }
 
+  const interactions: Scene3DInteraction[] = [];
+  const seenInteractionIds = new Set<string>();
+  if (Array.isArray(input.interactions)) {
+    for (let i = 0; i < Math.min(input.interactions.length, 64); i++) {
+      const it = normalizeInteraction(input.interactions[i], i);
+      if (!it) continue;
+      let uniqueId = it.id;
+      let suffix = 2;
+      while (seenInteractionIds.has(uniqueId)) uniqueId = `${it.id}-${suffix++}`;
+      seenInteractionIds.add(uniqueId);
+      interactions.push({ ...it, id: uniqueId });
+    }
+  }
+
   const heRaw = isRecord(input.humanEdits) ? input.humanEdits : {};
   const lockedObjectIds = new Set<string>(
     Array.isArray(heRaw.lockedObjectIds) ? heRaw.lockedObjectIds.filter((s): s is string => typeof s === 'string') : [],
@@ -562,6 +833,7 @@ export function normalizeScene(raw: unknown): Scene3DDocument {
       tracks,
       ambientMotions,
     },
+    interactions,
     humanEdits: {
       cameraLocked,
       modifiedCamera: Boolean(heRaw.modifiedCamera),

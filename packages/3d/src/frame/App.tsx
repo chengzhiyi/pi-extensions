@@ -12,9 +12,11 @@ import {
   createStarterScene,
   type EnvironmentPreset,
   type Scene3DDocument,
+  type Scene3DGlbMeta,
   type Scene3DObject,
   type Scene3DObjectType,
   type Scene3DRecord,
+  type Scene3DSubNodeOverride,
   type Scene3DSummary,
   type StarterPresetId,
   type Vec3,
@@ -54,6 +56,25 @@ const COPY = {
     move: '移动 (W)',
     rotate: '旋转 (E)',
     scale: '缩放 (R)',
+    interactMode: '交互 (I)',
+    interactModeTip: '交互体验模式：直接点击 3D 部件触发开关门等动画',
+    interactClickHint: '点击切换：',
+    interactOn: '已开启',
+    interactOff: '已关闭',
+    glbAnimTitle: '模型内置动画',
+    glbAnimNone: '停止 / 无动画',
+    glbAnimSpeed: '播放倍速',
+    glbAnimLoop: '循环播放',
+    glbSubNodesTitle: '模型子部件',
+    glbSubNodeHint: '点击子部件或在画布双击网格，可直接旋转/开关部件',
+    subNodeSettings: '子部件属性',
+    backToModel: '返回整个模型',
+    subNodePosOffset: '位置偏移 Offset',
+    subNodeRotOffset: '旋转偏移 Rotation',
+    subNodeScaleMult: '缩放倍率 Scale',
+    subNodeVisible: '显示此部件',
+    subNodeReset: '重置部件姿态',
+    interactionsSection: '部件交互触发',
     add: '添加',
     importModel: '导入模型',
     importingModel: '正在解析并导入 3D 模型...',
@@ -147,6 +168,25 @@ const COPY = {
     move: 'Move (W)',
     rotate: 'Rotate (E)',
     scale: 'Scale (R)',
+    interactMode: 'Interact (I)',
+    interactModeTip: 'Interact mode: click 3D parts directly to trigger doors/switches',
+    interactClickHint: 'Click to toggle: ',
+    interactOn: 'On',
+    interactOff: 'Off',
+    glbAnimTitle: 'Embedded Animations',
+    glbAnimNone: 'None / Stopped',
+    glbAnimSpeed: 'Speed',
+    glbAnimLoop: 'Loop',
+    glbSubNodesTitle: 'Model Sub-parts',
+    glbSubNodeHint: 'Click a sub-part or double-click a mesh on canvas to pose it',
+    subNodeSettings: 'Sub-part',
+    backToModel: 'Back to Model',
+    subNodePosOffset: 'Position Offset',
+    subNodeRotOffset: 'Rotation Offset',
+    subNodeScaleMult: 'Scale Multiplier',
+    subNodeVisible: 'Visible',
+    subNodeReset: 'Reset Part Pose',
+    interactionsSection: 'Interactive Triggers',
     add: 'Add',
     importModel: 'Import 3D',
     importingModel: 'Parsing & importing 3D model...',
@@ -424,6 +464,18 @@ function Icon({ name, size = 14 }: { name: string; size?: number }) {
           <path d="m6 9 6 6 6-6" />
         </svg>
       );
+    case 'chevron-right':
+      return (
+        <svg {...props}>
+          <path d="m9 6 6 6-6 6" />
+        </svg>
+      );
+    case 'pointer':
+      return (
+        <svg {...props}>
+          <path d="M5 3l14 9-6 1.5L10.5 19 5 3Z" />
+        </svg>
+      );
     case 'cube':
       return (
         <svg {...props}>
@@ -455,6 +507,10 @@ export function App() {
   const [record, setRecord] = useState<Scene3DRecord | null>(() => (isHosted ? null : createStandaloneRecord('blank')));
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [gizmoMode, setGizmoMode] = useState<GizmoMode>('translate');
+  const [interactMode, setInteractMode] = useState(false);
+  const [hoverTip, setHoverTip] = useState<{ label: string; active: boolean; x: number; y: number } | null>(null);
+  const [glbMetaMap, setGlbMetaMap] = useState<Record<string, Scene3DGlbMeta>>({});
+  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const [playing, setPlaying] = useState(true);
   const [currentTime, setCurrentTime] = useState(0);
   const [outlinerOpen, setOutlinerOpen] = useState(false);
@@ -702,6 +758,61 @@ export function App() {
         };
         void syncSceneToBackend(nextScene, true);
       },
+      onSubNodeTransformCommit: (objectId, subNodeName, position, rotation, scale) => {
+        const cur = recordRef.current;
+        if (!cur) return;
+        const nextObjects = cur.scene.objects.map((o) => {
+          if (o.id !== objectId) return o;
+          const prevOv = o.subNodeOverrides?.[subNodeName] ?? {};
+          return {
+            ...o,
+            subNodeOverrides: {
+              ...(o.subNodeOverrides ?? {}),
+              [subNodeName]: { ...prevOv, position, rotation, scale },
+            },
+          };
+        });
+        const modSet = new Set(cur.scene.humanEdits.modifiedObjectIds);
+        modSet.add(objectId);
+        const nextScene: Scene3DDocument = {
+          ...cur.scene,
+          objects: nextObjects,
+          humanEdits: { ...cur.scene.humanEdits, modifiedObjectIds: Array.from(modSet) },
+        };
+        void syncSceneToBackend(nextScene, true);
+      },
+      onGlbLoaded: (objectId, meta) => {
+        setGlbMetaMap((prev) => ({ ...prev, [objectId]: meta }));
+        const cur = recordRef.current;
+        if (!cur || draggingRef.current || syncingRef.current) return;
+        const obj = cur.scene.objects.find((o) => o.id === objectId);
+        if (!obj) return;
+        const prevMetaKey = JSON.stringify(obj.glbMeta ?? null);
+        const nextMetaKey = JSON.stringify(meta);
+        if (prevMetaKey !== nextMetaKey && (meta.animations.length > 0 || meta.subNodes.length > 0)) {
+          const nextScene: Scene3DDocument = {
+            ...cur.scene,
+            objects: cur.scene.objects.map((o) => (o.id === objectId ? { ...o, glbMeta: meta } : o)),
+          };
+          void syncSceneToBackend(nextScene, true);
+        }
+      },
+      onInteractionToggle: (interactionId, active) => {
+        const cur = recordRef.current;
+        if (!cur) return;
+        const nextScene: Scene3DDocument = {
+          ...cur.scene,
+          interactions: cur.scene.interactions.map((it) => (it.id === interactionId ? { ...it, active } : it)),
+        };
+        void syncSceneToBackend(nextScene, true);
+      },
+      onHoverInteraction: (info, clientX, clientY) => {
+        if (!info) {
+          setHoverTip(null);
+          return;
+        }
+        setHoverTip({ label: info.label, active: info.active, x: clientX, y: clientY });
+      },
       loadWorkspaceGlb: async (assetPath) => {
         const res = await invokeAction<{ base64: string }>('read_glb', { path: assetPath });
         return base64ToArrayBuffer(res.base64);
@@ -741,21 +852,55 @@ export function App() {
     [selectedId, syncSceneToBackend],
   );
 
-  // Keyboard shortcuts: W/E/R Gizmo, F Focus, Space Play/Pause, Delete remove, Escape clear
+  const handleResetSubNode = useCallback(
+    (objectId: string, subNodeName: string) => {
+      const cur = recordRef.current;
+      if (!cur) return;
+      const nextScene: Scene3DDocument = {
+        ...cur.scene,
+        objects: cur.scene.objects.map((o) => {
+          if (o.id !== objectId || !o.subNodeOverrides) return o;
+          const nextOverrides = { ...o.subNodeOverrides };
+          delete nextOverrides[subNodeName];
+          return {
+            ...o,
+            subNodeOverrides: Object.keys(nextOverrides).length > 0 ? nextOverrides : undefined,
+          };
+        }),
+      };
+      void syncSceneToBackend(nextScene, true);
+    },
+    [syncSceneToBackend],
+  );
+
+  // Keyboard shortcuts: W/E/R Gizmo, I Interact mode, F Focus, Space Play/Pause, Delete remove, Escape clear
   useEffect(() => {
     if (!shouldMountCanvas) return;
     const onKeyDown = (ev: KeyboardEvent) => {
       const target = ev.target as HTMLElement | null;
       if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
       if (ev.key === 'w' || ev.key === 'W') {
+        setInteractMode(false);
+        engineRef.current?.setInteractMode(false);
         setGizmoMode('translate');
         engineRef.current?.setGizmoMode('translate');
       } else if (ev.key === 'e' || ev.key === 'E') {
+        setInteractMode(false);
+        engineRef.current?.setInteractMode(false);
         setGizmoMode('rotate');
         engineRef.current?.setGizmoMode('rotate');
       } else if (ev.key === 'r' || ev.key === 'R') {
+        setInteractMode(false);
+        engineRef.current?.setInteractMode(false);
         setGizmoMode('scale');
         engineRef.current?.setGizmoMode('scale');
+      } else if (ev.key === 'i' || ev.key === 'I') {
+        setInteractMode((prev) => {
+          const next = !prev;
+          engineRef.current?.setInteractMode(next);
+          if (!next) setHoverTip(null);
+          return next;
+        });
       } else if (ev.key === 'f' || ev.key === 'F') {
         ev.preventDefault();
         engineRef.current?.focusObject(selectedId);
@@ -768,7 +913,12 @@ export function App() {
         });
       } else if ((ev.key === 'Delete' || ev.key === 'Backspace') && selectedId) {
         ev.preventDefault();
-        handleDeleteObject(selectedId);
+        const sep = selectedId.indexOf('::');
+        if (sep > 0) {
+          handleResetSubNode(selectedId.slice(0, sep), selectedId.slice(sep + 2));
+        } else {
+          handleDeleteObject(selectedId);
+        }
       } else if (ev.key === 'Escape') {
         setOpenMenu(null);
         setSelectedId(null);
@@ -777,17 +927,45 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleDeleteObject, selectedId, shouldMountCanvas]);
+  }, [handleDeleteObject, handleResetSubNode, selectedId, shouldMountCanvas]);
+
+  const parsedSelection = useMemo(() => {
+    if (!selectedId) return { objectId: null as string | null, subNodeName: null as string | null };
+    const sep = selectedId.indexOf('::');
+    if (sep <= 0) return { objectId: selectedId, subNodeName: null as string | null };
+    return { objectId: selectedId.slice(0, sep), subNodeName: selectedId.slice(sep + 2) || null };
+  }, [selectedId]);
 
   const selectedObject = useMemo(
-    () => record?.scene.objects.find((o) => o.id === selectedId) ?? null,
-    [record, selectedId],
+    () => (parsedSelection.objectId ? record?.scene.objects.find((o) => o.id === parsedSelection.objectId) ?? null : null),
+    [record, parsedSelection.objectId],
   );
 
+  const selectedSubNodeName = parsedSelection.subNodeName;
+
+  const selectedGlbMeta = useMemo<Scene3DGlbMeta | null>(() => {
+    if (!selectedObject || selectedObject.type !== 'glb') return null;
+    return glbMetaMap[selectedObject.id] ?? selectedObject.glbMeta ?? null;
+  }, [glbMetaMap, selectedObject]);
+
   const handleSelectObject = (id: string | null) => {
+    if (id && interactMode) {
+      setInteractMode(false);
+      engineRef.current?.setInteractMode(false);
+      setHoverTip(null);
+    }
     setSelectedId(id);
     engineRef.current?.selectObject(id);
     if (id) setInspectorOpen(true);
+  };
+
+  const handleToggleInteractMode = () => {
+    setInteractMode((prev) => {
+      const next = !prev;
+      engineRef.current?.setInteractMode(next);
+      if (!next) setHoverTip(null);
+      return next;
+    });
   };
 
   const handleCreatePreset = async (preset: StarterPresetId) => {
@@ -868,6 +1046,7 @@ export function App() {
         const localAssetPath = `local://${prepared.fileName}`;
         engine.primeGlbCache(localAssetPath, prepared.arrayBuffer);
         const objId = `glb-${Date.now().toString(36).slice(-4)}`;
+        const firstClip = prepared.glbMeta?.animations?.[0]?.name;
         const added: Scene3DObject = {
           id: objId,
           name: prepared.name,
@@ -877,6 +1056,8 @@ export function App() {
           position: prepared.position,
           rotation: [0, 0, 0],
           scale: prepared.scale,
+          ...(firstClip ? { glbAnimation: { clip: firstClip, speed: 1, loop: true, startOffset: 0, enabled: true } } : {}),
+          ...(prepared.glbMeta ? { glbMeta: prepared.glbMeta } : {}),
           castShadow: true,
           receiveShadow: true,
           visible: true,
@@ -887,6 +1068,9 @@ export function App() {
           objects: [...cur.scene.objects, added],
         };
         await syncSceneToBackend(nextScene, true);
+        if (prepared.glbMeta) {
+          setGlbMetaMap((prev) => ({ ...prev, [objId]: prepared.glbMeta! }));
+        }
         setSelectedId(objId);
         setInspectorOpen(true);
         setTimeout(() => engine.selectObject(objId), 50);
@@ -903,8 +1087,12 @@ export function App() {
         position: prepared.position,
         rotation: [0, 0, 0],
         scale: prepared.scale,
+        ...(prepared.glbMeta ? { glbMeta: prepared.glbMeta } : {}),
       });
       engine.primeGlbCache(res.path, prepared.arrayBuffer);
+      if (prepared.glbMeta) {
+        setGlbMetaMap((prev) => ({ ...prev, [res.object.id]: prepared.glbMeta! }));
+      }
       setRecord(res.record);
       recordRef.current = res.record;
       engine.applyDocument(res.record.scene, true);
@@ -954,15 +1142,31 @@ export function App() {
 
   const handleUpdateSelectedObject = (updater: (obj: Scene3DObject) => Scene3DObject) => {
     const cur = recordRef.current;
-    if (!cur || !selectedId) return;
+    const targetObjId = parsedSelection.objectId;
+    if (!cur || !targetObjId) return;
     const modSet = new Set(cur.scene.humanEdits.modifiedObjectIds);
-    modSet.add(selectedId);
+    modSet.add(targetObjId);
     const nextScene: Scene3DDocument = {
       ...cur.scene,
-      objects: cur.scene.objects.map((o) => (o.id === selectedId ? updater(o) : o)),
+      objects: cur.scene.objects.map((o) => (o.id === targetObjId ? updater(o) : o)),
       humanEdits: { ...cur.scene.humanEdits, modifiedObjectIds: Array.from(modSet) },
     };
     void syncSceneToBackend(nextScene, true);
+  };
+
+  const handleUpdateSelectedSubNode = (updater: (prev: Scene3DSubNodeOverride) => Scene3DSubNodeOverride) => {
+    const subName = parsedSelection.subNodeName;
+    if (!subName) return;
+    handleUpdateSelectedObject((o) => {
+      const prevOv = o.subNodeOverrides?.[subName] ?? {};
+      return {
+        ...o,
+        subNodeOverrides: {
+          ...(o.subNodeOverrides ?? {}),
+          [subName]: updater(prevOv),
+        },
+      };
+    });
   };
 
   const handleUpdateStage = (updater: (scene: Scene3DDocument) => Scene3DDocument) => {
@@ -1137,6 +1341,43 @@ export function App() {
     return items.sort((a, b) => a.vec[2] - b.vec[2]);
   }, [cameraAxes]);
 
+  // Flatten scene objects in parent->child order for indented Outliner rendering
+  const outlinerRows = useMemo(() => {
+    const objs = record?.scene.objects ?? [];
+    if (objs.length === 0) return [] as Array<{ obj: Scene3DObject; depth: number; hasChildren: boolean }>;
+    const idSet = new Set(objs.map((o) => o.id));
+    const childrenByParent = new Map<string | null, Scene3DObject[]>();
+    for (const o of objs) {
+      const pid = o.parentId && idSet.has(o.parentId) && o.parentId !== o.id ? o.parentId : null;
+      const list = childrenByParent.get(pid) ?? [];
+      list.push(o);
+      childrenByParent.set(pid, list);
+    }
+    const rows: Array<{ obj: Scene3DObject; depth: number; hasChildren: boolean }> = [];
+    const visited = new Set<string>();
+    const walk = (parentId: string | null, depth: number) => {
+      const children = childrenByParent.get(parentId) ?? [];
+      for (const child of children) {
+        if (visited.has(child.id)) continue;
+        visited.add(child.id);
+        const subChildren = childrenByParent.get(child.id) ?? [];
+        const glbSubs = child.type === 'glb' ? (glbMetaMap[child.id] ?? child.glbMeta)?.subNodes ?? [] : [];
+        const hasChildren = subChildren.length > 0 || glbSubs.length > 0;
+        rows.push({ obj: child, depth, hasChildren });
+        if (subChildren.length > 0 && expandedIds[child.id] !== false) {
+          walk(child.id, depth + 1);
+        }
+      }
+    };
+    walk(null, 0);
+    for (const o of objs) {
+      if (!visited.has(o.id)) {
+        rows.push({ obj: o, depth: 0, hasChildren: false });
+      }
+    }
+    return rows;
+  }, [expandedIds, glbMetaMap, record?.scene.objects]);
+
   if (!shouldMountCanvas) {
     return null;
   }
@@ -1144,6 +1385,18 @@ export function App() {
   const scene = record?.scene ?? null;
   const cameraLocked = Boolean(scene?.humanEdits.cameraLocked);
   const duration = scene?.timeline.duration ?? 6;
+  const interactions = scene?.interactions ?? [];
+  const selectedSubOverride: Scene3DSubNodeOverride | null =
+    selectedObject && selectedSubNodeName ? selectedObject.subNodeOverrides?.[selectedSubNodeName] ?? {} : null;
+  const relatedInteractions =
+    selectedId && interactions.length > 0
+      ? interactions.filter(
+          (it) =>
+            it.triggerId === selectedId ||
+            (selectedObject && it.triggerId === selectedObject.id) ||
+            it.actions.some((a) => a.targetId === selectedId || (selectedObject && a.targetId === selectedObject.id)),
+        )
+      : [];
 
   return (
     <div
@@ -1274,8 +1527,11 @@ export function App() {
         {/* Center Floating Creation Pill */}
         <div className="pi3d-pill pi3d-pill-center pi3d-glass">
           <button
-            className={`pi3d-btn pi3d-btn-icon ${gizmoMode === 'translate' ? 'pi3d-btn-active' : ''}`}
+            className={`pi3d-btn pi3d-btn-icon ${!interactMode && gizmoMode === 'translate' ? 'pi3d-btn-active' : ''}`}
             onClick={() => {
+              setInteractMode(false);
+              engineRef.current?.setInteractMode(false);
+              setHoverTip(null);
               setGizmoMode('translate');
               engineRef.current?.setGizmoMode('translate');
             }}
@@ -1285,8 +1541,11 @@ export function App() {
             <Icon name="move" />
           </button>
           <button
-            className={`pi3d-btn pi3d-btn-icon ${gizmoMode === 'rotate' ? 'pi3d-btn-active' : ''}`}
+            className={`pi3d-btn pi3d-btn-icon ${!interactMode && gizmoMode === 'rotate' ? 'pi3d-btn-active' : ''}`}
             onClick={() => {
+              setInteractMode(false);
+              engineRef.current?.setInteractMode(false);
+              setHoverTip(null);
               setGizmoMode('rotate');
               engineRef.current?.setGizmoMode('rotate');
             }}
@@ -1296,8 +1555,11 @@ export function App() {
             <Icon name="rotate" />
           </button>
           <button
-            className={`pi3d-btn pi3d-btn-icon ${gizmoMode === 'scale' ? 'pi3d-btn-active' : ''}`}
+            className={`pi3d-btn pi3d-btn-icon ${!interactMode && gizmoMode === 'scale' ? 'pi3d-btn-active' : ''}`}
             onClick={() => {
+              setInteractMode(false);
+              engineRef.current?.setInteractMode(false);
+              setHoverTip(null);
               setGizmoMode('scale');
               engineRef.current?.setGizmoMode('scale');
             }}
@@ -1305,6 +1567,16 @@ export function App() {
             aria-label={t.scale}
           >
             <Icon name="scale" />
+          </button>
+          <button
+            className={`pi3d-btn ${interactMode ? 'pi3d-btn-active' : ''}`}
+            onClick={handleToggleInteractMode}
+            title={t.interactModeTip}
+            data-action="toggle-interact-mode"
+          >
+            <Icon name="pointer" />
+            <span className="pi3d-btn-label">{t.interactMode}</span>
+            {interactions.length > 0 && <span className="pi3d-count-badge">{interactions.length}</span>}
           </button>
 
           <span className="pi3d-sep" />
@@ -1535,42 +1807,83 @@ export function App() {
             {scene.objects.length === 0 ? (
               <div className="pi3d-empty-outliner">{t.emptyOutliner}</div>
             ) : (
-              scene.objects.map((obj) => {
+              outlinerRows.map(({ obj, depth, hasChildren }) => {
                 const isSelected = obj.id === selectedId;
                 const isLocked = scene.humanEdits.lockedObjectIds.includes(obj.id);
                 const isModified = scene.humanEdits.modifiedObjectIds.includes(obj.id);
                 const isHidden = obj.visible === false;
+                const glbMeta = obj.type === 'glb' ? glbMetaMap[obj.id] ?? obj.glbMeta ?? null : null;
+                const glbSubNodes = glbMeta?.subNodes ?? [];
+                const isGlbExpanded = obj.type === 'glb' ? Boolean(expandedIds[obj.id]) : expandedIds[obj.id] !== false;
                 return (
-                  <div
-                    key={obj.id}
-                    className={`pi3d-tree-item ${isSelected ? 'selected' : ''}`}
-                    onClick={() => handleSelectObject(obj.id)}
-                  >
-                    <Icon name="cube" size={13} />
-                    <span className="pi3d-tree-name" style={{ opacity: isHidden ? 0.45 : 1 }}>
-                      {obj.name || obj.id}
-                    </span>
-                    {isLocked && <span className="pi3d-tag pi3d-tag-lock">{t.lockedBadge}</span>}
-                    {!isLocked && isModified && <span className="pi3d-tag pi3d-tag-human">{t.humanBadge}</span>}
-                    <div className="pi3d-tree-actions" onClick={(e) => e.stopPropagation()}>
-                      <button className="pi3d-mini-btn" onClick={() => handleToggleObjectVisible(obj.id)} title="Visibility">
-                        <Icon name={isHidden ? 'eye-off' : 'eye'} size={12} />
-                      </button>
-                      <button
-                        className={`pi3d-mini-btn ${isLocked ? 'locked' : ''}`}
-                        onClick={() => handleToggleObjectLock(obj.id)}
-                        title={isLocked ? t.unlockObject : t.lockObject}
-                      >
-                        <Icon name={isLocked ? 'lock' : 'unlock'} size={12} />
-                      </button>
-                      <button
-                        className="pi3d-mini-btn danger"
-                        onClick={() => handleDeleteObject(obj.id)}
-                        title={t.deleteObject}
-                      >
-                        <Icon name="trash" size={12} />
-                      </button>
+                  <div key={obj.id}>
+                    <div
+                      className={`pi3d-tree-item ${isSelected ? 'selected' : ''}`}
+                      style={{ paddingLeft: 6 + depth * 14 }}
+                      onClick={() => handleSelectObject(obj.id)}
+                    >
+                      {hasChildren ? (
+                        <button
+                          className={`pi3d-tree-expand ${isGlbExpanded ? 'expanded' : ''}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setExpandedIds((prev) => ({ ...prev, [obj.id]: !isGlbExpanded }));
+                          }}
+                          aria-label="Toggle children"
+                        >
+                          <Icon name="chevron-right" size={11} />
+                        </button>
+                      ) : (
+                        <span style={{ width: 16, flexShrink: 0 }} />
+                      )}
+                      <Icon name="cube" size={13} />
+                      <span className="pi3d-tree-name" style={{ opacity: isHidden ? 0.45 : 1 }}>
+                        {obj.name || obj.id}
+                      </span>
+                      {isLocked && <span className="pi3d-tag pi3d-tag-lock">{t.lockedBadge}</span>}
+                      {!isLocked && isModified && <span className="pi3d-tag pi3d-tag-human">{t.humanBadge}</span>}
+                      <div className="pi3d-tree-actions" onClick={(e) => e.stopPropagation()}>
+                        <button className="pi3d-mini-btn" onClick={() => handleToggleObjectVisible(obj.id)} title="Visibility">
+                          <Icon name={isHidden ? 'eye-off' : 'eye'} size={12} />
+                        </button>
+                        <button
+                          className={`pi3d-mini-btn ${isLocked ? 'locked' : ''}`}
+                          onClick={() => handleToggleObjectLock(obj.id)}
+                          title={isLocked ? t.unlockObject : t.lockObject}
+                        >
+                          <Icon name={isLocked ? 'lock' : 'unlock'} size={12} />
+                        </button>
+                        <button
+                          className="pi3d-mini-btn danger"
+                          onClick={() => handleDeleteObject(obj.id)}
+                          title={t.deleteObject}
+                        >
+                          <Icon name="trash" size={12} />
+                        </button>
+                      </div>
                     </div>
+                    {obj.type === 'glb' && isGlbExpanded && glbSubNodes.length > 0 && (
+                      <div>
+                        {glbSubNodes.map((sub) => {
+                          const subPath = `${obj.id}::${sub.name}`;
+                          const subSelected = selectedId === subPath;
+                          const subHidden = obj.subNodeOverrides?.[sub.name]?.visible === false;
+                          return (
+                            <div
+                              key={subPath}
+                              className={`pi3d-tree-item pi3d-tree-subnode ${subSelected ? 'selected' : ''}`}
+                              style={{ paddingLeft: 26 + depth * 14 }}
+                              onClick={() => handleSelectObject(subPath)}
+                            >
+                              <span className="pi3d-tree-name" style={{ opacity: subHidden ? 0.45 : 1 }}>
+                                {sub.name}
+                              </span>
+                              <span className="pi3d-tree-type">{sub.isMesh ? 'mesh' : 'node'}</span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 );
               })
@@ -1593,14 +1906,139 @@ export function App() {
       {inspectorOpen && scene && (
         <aside className="pi3d-inspector pi3d-glass">
           <div className="pi3d-panel-header">
-            <span>{selectedObject ? t.objectSettings : t.stageSettings}</span>
+            <span>
+              {selectedObject && selectedSubNodeName
+                ? t.subNodeSettings
+                : selectedObject
+                  ? t.objectSettings
+                  : t.stageSettings}
+            </span>
             <button className="pi3d-mini-btn" onClick={() => setInspectorOpen(false)} aria-label="Close">
               <Icon name="x" size={13} />
             </button>
           </div>
 
           <div className="pi3d-panel-body">
-            {selectedObject ? (
+            {selectedObject && selectedSubNodeName && selectedSubOverride ? (
+              <>
+                <div className="pi3d-section">
+                  <button className="pi3d-breadcrumb" onClick={() => handleSelectObject(selectedObject.id)}>
+                    ← {t.backToModel} ({selectedObject.name || selectedObject.id})
+                  </button>
+                  <div className="pi3d-field-label">
+                    <span style={{ fontWeight: 600, color: 'var(--text)' }}>{selectedSubNodeName}</span>
+                    <span className="pi3d-tree-type">GLB PART</span>
+                  </div>
+                  <label className="pi3d-toggle-row">
+                    <span>{t.subNodeVisible}</span>
+                    <input
+                      type="checkbox"
+                      checked={selectedSubOverride.visible !== false}
+                      onChange={(e) =>
+                        handleUpdateSelectedSubNode((prev) => ({ ...prev, visible: e.target.checked }))
+                      }
+                    />
+                  </label>
+                </div>
+
+                {/* Sub-node local delta XYZ */}
+                <div className="pi3d-section">
+                  {(
+                    [
+                      ['position', t.subNodePosOffset, 0.1, [0, 0, 0] as Vec3],
+                      ['rotation', t.subNodeRotOffset, 0.1, [0, 0, 0] as Vec3],
+                      ['scale', t.subNodeScaleMult, 0.1, [1, 1, 1] as Vec3],
+                    ] as const
+                  ).map(([prop, label, step, fallback]) => {
+                    const curVec = selectedSubOverride[prop] ?? fallback;
+                    return (
+                      <div key={prop} className="pi3d-vec-row">
+                        <span className="pi3d-field-label">{label}</span>
+                        <div className="pi3d-vec3">
+                          {(['X', 'Y', 'Z'] as const).map((axis, idx) => (
+                            <label key={axis} className="pi3d-num-field">
+                              <span className={`pi3d-axis-dot pi3d-axis-${axis.toLowerCase()}`}>{axis}</span>
+                              <input
+                                type="number"
+                                step={step}
+                                value={formatNum(curVec[idx]!)}
+                                onChange={(e) => {
+                                  const val = Number(e.target.value);
+                                  if (!Number.isFinite(val)) return;
+                                  handleUpdateSelectedSubNode((prev) => {
+                                    const next: Vec3 = [...(prev[prop] ?? fallback)] as Vec3;
+                                    next[idx] = val;
+                                    return { ...prev, [prop]: next };
+                                  });
+                                }}
+                              />
+                            </label>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="pi3d-section">
+                  <span className="pi3d-field-label">{t.color}</span>
+                  <div className="pi3d-swatches">
+                    <input
+                      type="color"
+                      className="pi3d-color-input"
+                      value={selectedSubOverride.color ?? '#ffffff'}
+                      onChange={(e) =>
+                        handleUpdateSelectedSubNode((prev) => ({ ...prev, color: e.target.value }))
+                      }
+                    />
+                    {COLOR_SWATCHES.map((hex) => (
+                      <button
+                        key={hex}
+                        className="pi3d-swatch"
+                        style={{ background: hex }}
+                        onClick={() => handleUpdateSelectedSubNode((prev) => ({ ...prev, color: hex }))}
+                        aria-label={hex}
+                      />
+                    ))}
+                  </div>
+                </div>
+
+                {relatedInteractions.length > 0 && (
+                  <div className="pi3d-section">
+                    <span className="pi3d-field-label">{t.interactionsSection}</span>
+                    <div className="pi3d-subnode-chips">
+                      {relatedInteractions.map((it) => (
+                        <button
+                          key={it.id}
+                          className={`pi3d-interact-chip ${it.active ? 'active' : ''}`}
+                          onClick={() => engineRef.current?.triggerInteraction(it.id)}
+                        >
+                          <span className="pi3d-interact-dot" />
+                          <span>{it.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button
+                    className="pi3d-btn pi3d-btn-subtle"
+                    style={{ flex: 1 }}
+                    onClick={() => engineRef.current?.focusObject(`${selectedObject.id}::${selectedSubNodeName}`)}
+                  >
+                    <span>{t.focusObject}</span>
+                  </button>
+                  <button
+                    className="pi3d-btn pi3d-btn-subtle"
+                    style={{ flex: 1 }}
+                    onClick={() => handleResetSubNode(selectedObject.id, selectedSubNodeName)}
+                  >
+                    <span>{t.subNodeReset}</span>
+                  </button>
+                </div>
+              </>
+            ) : selectedObject ? (
               <>
                 <div className="pi3d-section">
                   <div className="pi3d-field-label">
@@ -1660,11 +2098,136 @@ export function App() {
                   ))}
                 </div>
 
-                {/* GLB path info */}
+                {/* GLB path, embedded animations & sub-parts */}
                 {selectedObject.type === 'glb' && (
+                  <>
+                    <div className="pi3d-section">
+                      <span className="pi3d-field-label">{t.modelAsset}</span>
+                      <div className="pi3d-export-path">{selectedObject.geometry?.assetPath || '—'}</div>
+                    </div>
+
+                    {selectedGlbMeta && selectedGlbMeta.animations.length > 0 && (
+                      <div className="pi3d-section">
+                        <div className="pi3d-section-title">
+                          <span>{t.glbAnimTitle}</span>
+                          <span>{selectedGlbMeta.animations.length}</span>
+                        </div>
+                        <select
+                          className="pi3d-select"
+                          value={
+                            selectedObject.glbAnimation?.enabled === false
+                              ? ''
+                              : selectedObject.glbAnimation?.clip ?? ''
+                          }
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            handleUpdateSelectedObject((o) => ({
+                              ...o,
+                              glbAnimation: val
+                                ? {
+                                    clip: val,
+                                    speed: o.glbAnimation?.speed ?? 1,
+                                    loop: o.glbAnimation?.loop ?? true,
+                                    startOffset: o.glbAnimation?.startOffset ?? 0,
+                                    enabled: true,
+                                  }
+                                : { ...(o.glbAnimation ?? {}), clip: null, enabled: false },
+                            }));
+                          }}
+                        >
+                          <option value="">{t.glbAnimNone}</option>
+                          {selectedGlbMeta.animations.map((a) => (
+                            <option key={a.name} value={a.name}>
+                              {a.name} ({a.duration.toFixed(1)}s)
+                            </option>
+                          ))}
+                        </select>
+
+                        {selectedObject.glbAnimation?.clip && selectedObject.glbAnimation.enabled !== false && (
+                          <>
+                            <div className="pi3d-slider-row">
+                              <span className="pi3d-field-label">
+                                <span>{t.glbAnimSpeed}</span>
+                                <span>{formatNum(selectedObject.glbAnimation.speed ?? 1)}x</span>
+                              </span>
+                              <input
+                                type="range"
+                                min={0.2}
+                                max={3}
+                                step={0.1}
+                                value={selectedObject.glbAnimation.speed ?? 1}
+                                onChange={(e) =>
+                                  handleUpdateSelectedObject((o) => ({
+                                    ...o,
+                                    glbAnimation: {
+                                      ...(o.glbAnimation ?? { clip: '*', enabled: true }),
+                                      speed: Number(e.target.value),
+                                    },
+                                  }))
+                                }
+                              />
+                            </div>
+                            <label className="pi3d-toggle-row">
+                              <span>{t.glbAnimLoop}</span>
+                              <input
+                                type="checkbox"
+                                checked={selectedObject.glbAnimation.loop !== false}
+                                onChange={(e) =>
+                                  handleUpdateSelectedObject((o) => ({
+                                    ...o,
+                                    glbAnimation: {
+                                      ...(o.glbAnimation ?? { clip: '*', enabled: true }),
+                                      loop: e.target.checked,
+                                    },
+                                  }))
+                                }
+                              />
+                            </label>
+                          </>
+                        )}
+                      </div>
+                    )}
+
+                    {selectedGlbMeta && selectedGlbMeta.subNodes.length > 0 && (
+                      <div className="pi3d-section">
+                        <div className="pi3d-section-title">
+                          <span>{t.glbSubNodesTitle}</span>
+                          <span>{selectedGlbMeta.subNodes.length}</span>
+                        </div>
+                        <div style={{ fontSize: 10, color: 'var(--text-subtle)', lineHeight: 1.4 }}>
+                          {t.glbSubNodeHint}
+                        </div>
+                        <div className="pi3d-subnode-chips">
+                          {selectedGlbMeta.subNodes.slice(0, 28).map((sub) => (
+                            <button
+                              key={sub.name}
+                              className="pi3d-chip"
+                              onClick={() => handleSelectObject(`${selectedObject.id}::${sub.name}`)}
+                            >
+                              {sub.name}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )}
+
+                {relatedInteractions.length > 0 && (
                   <div className="pi3d-section">
-                    <span className="pi3d-field-label">{t.modelAsset}</span>
-                    <div className="pi3d-export-path">{selectedObject.geometry?.assetPath || '—'}</div>
+                    <span className="pi3d-field-label">{t.interactionsSection}</span>
+                    <div className="pi3d-subnode-chips">
+                      {relatedInteractions.map((it) => (
+                        <button
+                          key={it.id}
+                          className={`pi3d-interact-chip ${it.active ? 'active' : ''}`}
+                          onClick={() => engineRef.current?.triggerInteraction(it.id)}
+                        >
+                          <span className="pi3d-interact-dot" />
+                          <span>{it.label}</span>
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 )}
 
@@ -2013,9 +2576,38 @@ export function App() {
         </div>
       )}
 
+      {/* Interactive Triggers Dock (shown whenever the scene defines interactions) */}
+      {interactions.length > 0 && (
+        <div
+          className={`pi3d-interact-dock pi3d-glass ${outlinerOpen ? 'shifted' : ''}`}
+          data-interact-dock="true"
+        >
+          {interactions.map((it) => (
+            <button
+              key={it.id}
+              className={`pi3d-interact-chip ${it.active ? 'active' : ''}`}
+              onClick={() => engineRef.current?.triggerInteraction(it.id)}
+              data-interaction-id={it.id}
+              data-active={it.active ? 'true' : 'false'}
+            >
+              <span className="pi3d-interact-dot" />
+              <span>{it.label}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Hover Tooltip in Interact Mode */}
+      {interactMode && hoverTip && (
+        <div className="pi3d-hover-tip" style={{ left: hoverTip.x, top: hoverTip.y }}>
+          {t.interactClickHint}
+          {hoverTip.label} ({hoverTip.active ? t.interactOn : t.interactOff})
+        </div>
+      )}
+
       {/* Toast Notification */}
       {(statusMessage || errorMessage) && (
-        <div className={`pi3d-toast ${errorMessage ? 'pi3d-toast-error' : ''}`}>
+        <div className={`pi3d-toast ${errorMessage ? 'pi3d-toast-error' : ''} ${interactions.length > 0 ? 'above-dock' : ''}`}>
           <span>{errorMessage || statusMessage}</span>
           <button
             className="pi3d-mini-btn"

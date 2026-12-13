@@ -102,3 +102,94 @@ test('applyScenePatch protects human-locked camera and objects while applying no
   assert.ok(outcome.conflicts.some((c) => c.kind === 'object' && c.targetId === 'hero-sculpture'));
   assert.deepEqual(outcome.proposedScene.camera.position, [12, 12, 12]);
 });
+
+test('GLB sub-node keyframes, ambient motions, subNodeOverrides, and interactive triggers evaluate & patch cleanly', () => {
+  const base = normalizeScene({
+    title: 'Interactive Car',
+    objects: [
+      {
+        id: 'car',
+        type: 'glb',
+        geometry: { assetPath: 'scenes/car.glb' },
+        position: [0, 0, 0],
+        glbAnimation: { clip: 'Idle', speed: 1.5, loop: true, enabled: true },
+        subNodeOverrides: {
+          Door_FL: { rotation: [0, 0.2, 0] },
+        },
+        glbMeta: {
+          animations: [{ name: 'Idle', duration: 2 }],
+          subNodes: [{ name: 'Door_FL', parentName: null, isMesh: true }, { name: 'Wheel_FL', parentName: null, isMesh: true }],
+        },
+      },
+    ],
+    timeline: {
+      duration: 4,
+      fps: 30,
+      loop: true,
+      tracks: [
+        {
+          id: 'open-door',
+          targetId: 'car::Door_FL',
+          property: 'rotation',
+          easing: 'linear',
+          keyframes: [
+            { time: 0, value: [0, 0, 0] },
+            { time: 2, value: [0, -1.2, 0] },
+          ],
+        },
+      ],
+      ambientMotions: [
+        { id: 'spin-wheel', targetId: 'car::Wheel_FL', kind: 'spin', speed: 3, axis: 'x' },
+      ],
+    },
+    interactions: [
+      {
+        id: 'toggle-door-fl',
+        label: '左前车门',
+        triggerId: 'car::Door_FL',
+        duration: 0.6,
+        actions: [{ targetId: 'car::Door_FL', rotationDelta: [0, -1.1, 0] }],
+      },
+    ],
+  });
+
+  assert.equal(base.objects[0]!.glbAnimation?.clip, 'Idle');
+  assert.equal(base.objects[0]!.glbMeta?.subNodes.length, 2);
+  assert.equal(base.interactions.length, 1);
+
+  const mid = evaluateSceneAt(base, 1);
+  assert.deepEqual(mid.subNodes['car::Door_FL']!.rotation, [0, -0.6, 0]);
+  assert.equal(mid.subNodes['car::Wheel_FL']!.rotation[0], 3);
+
+  // Patching subNodeOverrides merges keys and supports upsertInteractions / removeInteractionIds
+  const patched = applyScenePatch(base, {
+    upsertObjects: [
+      {
+        id: 'car',
+        glbAnimation: { clip: 'Drive', speed: 2 },
+        subNodeOverrides: {
+          Hood: { rotation: [-0.8, 0, 0] },
+        },
+      },
+    ],
+    upsertInteractions: [
+      {
+        id: 'toggle-hood',
+        label: '引擎盖',
+        triggerId: 'car::Hood',
+        actions: [{ targetId: 'car::Hood', rotationDelta: [-0.8, 0, 0] }],
+      },
+    ],
+    removeInteractionIds: ['toggle-door-fl'],
+  });
+
+  const car = patched.appliedScene.objects[0]!;
+  assert.equal(car.glbAnimation?.clip, 'Drive');
+  assert.equal(car.glbAnimation?.speed, 2);
+  assert.deepEqual(car.subNodeOverrides?.Door_FL?.rotation, [0, 0.2, 0]);
+  assert.deepEqual(car.subNodeOverrides?.Hood?.rotation, [-0.8, 0, 0]);
+  assert.deepEqual(
+    patched.appliedScene.interactions.map((it) => it.id),
+    ['toggle-hood'],
+  );
+});

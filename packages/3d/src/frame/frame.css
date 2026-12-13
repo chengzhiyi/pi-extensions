@@ -970,3 +970,165 @@ body[data-theme='light'] .pi3d-toast-error {
   font-size: 11px;
   line-height: 1.5;
 }
+
+/* Tree expand toggle & GLB sub-nodes */
+.pi3d-tree-expand {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-subtle);
+  cursor: pointer;
+  padding: 0;
+  flex-shrink: 0;
+  transition: transform 120ms ease, background 110ms ease;
+}
+
+.pi3d-tree-expand:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.pi3d-tree-expand.expanded {
+  transform: rotate(90deg);
+}
+
+.pi3d-tree-subnode {
+  font-size: 11px;
+  padding-top: 4px;
+  padding-bottom: 4px;
+  color: var(--text-muted);
+}
+
+.pi3d-tree-subnode.selected {
+  color: var(--accent);
+}
+
+/* Native select styled like input */
+.pi3d-select {
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--text);
+  font-size: 12px;
+  outline: none;
+  cursor: pointer;
+}
+
+.pi3d-select:focus {
+  border-color: var(--accent);
+}
+
+.pi3d-subnode-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  max-height: 126px;
+  overflow-y: auto;
+}
+
+.pi3d-breadcrumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--accent);
+  background: transparent;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  font-weight: 500;
+}
+
+.pi3d-breadcrumb:hover {
+  text-decoration: underline;
+}
+
+/* Bottom-left interactive triggers dock */
+.pi3d-interact-dock {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  z-index: 18;
+  max-width: min(560px, calc(100% - 210px));
+  padding: 5px;
+  border-radius: var(--radius-pill);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  transition: left 180ms ease;
+}
+
+.pi3d-interact-dock.shifted {
+  left: 256px;
+}
+
+.pi3d-interact-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.pi3d-interact-chip:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+}
+
+.pi3d-interact-chip.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: rgba(65, 118, 230, 0.45);
+}
+
+.pi3d-interact-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--text-subtle);
+  transition: background 120ms ease, transform 120ms ease;
+}
+
+.pi3d-interact-chip.active .pi3d-interact-dot {
+  background: var(--accent);
+  transform: scale(1.15);
+}
+
+/* Floating hover tooltip in Interact Mode */
+.pi3d-hover-tip {
+  position: fixed;
+  z-index: 45;
+  pointer-events: none;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: var(--surface-strong);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-float);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  transform: translate(12px, -32px);
+}
+
+/* Shift toast up when interaction dock is visible */
+.pi3d-toast.above-dock {
+  bottom: 58px;
+}

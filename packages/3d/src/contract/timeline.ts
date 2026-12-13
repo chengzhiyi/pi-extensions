@@ -26,9 +26,11 @@ export interface EvaluatedSceneFrame {
   time: number;
   camera: EvaluatedCameraState;
   objects: Record<string, EvaluatedObjectTransform>;
+  /** Evaluated local offsets for GLB sub-nodes, keyed by `"<objectId>::<subNodeName>"`. */
+  subNodes: Record<string, EvaluatedObjectTransform>;
 }
 
-function applyEasing(u: number, easing: TrackEasing = 'easeInOut'): number {
+export function applyEasing(u: number, easing: TrackEasing = 'easeInOut'): number {
   const t = Math.max(0, Math.min(1, u));
   switch (easing) {
     case 'linear':
@@ -87,6 +89,7 @@ export function evaluateSceneAt(scene: Scene3DDocument, rawTime: number): Evalua
   };
 
   const objects: Record<string, EvaluatedObjectTransform> = {};
+  const subNodes: Record<string, EvaluatedObjectTransform> = {};
   for (const obj of scene.objects) {
     objects[obj.id] = {
       position: [...obj.position],
@@ -94,7 +97,33 @@ export function evaluateSceneAt(scene: Scene3DDocument, rawTime: number): Evalua
       scale: [...obj.scale],
       opacity: obj.material?.opacity ?? 1,
     };
+    if (obj.subNodeOverrides) {
+      for (const [subName, ov] of Object.entries(obj.subNodeOverrides)) {
+        subNodes[`${obj.id}::${subName}`] = {
+          position: ov.position ? [...ov.position] : [0, 0, 0],
+          rotation: ov.rotation ? [...ov.rotation] : [0, 0, 0],
+          scale: ov.scale ? [...ov.scale] : [1, 1, 1],
+          opacity: 1,
+        };
+      }
+    }
   }
+
+  const ensureSubNodeTarget = (targetId: string): EvaluatedObjectTransform | null => {
+    const sep = targetId.indexOf('::');
+    if (sep <= 0) return null;
+    const objId = targetId.slice(0, sep);
+    if (!objects[objId]) return null;
+    if (!subNodes[targetId]) {
+      subNodes[targetId] = {
+        position: [0, 0, 0],
+        rotation: [0, 0, 0],
+        scale: [1, 1, 1],
+        opacity: 1,
+      };
+    }
+    return subNodes[targetId]!;
+  };
 
   // Apply keyframe tracks (respecting camera lock: if human locked camera, camera tracks yield to human camera)
   for (const track of scene.timeline.tracks) {
@@ -107,7 +136,7 @@ export function evaluateSceneAt(scene: Scene3DDocument, rawTime: number): Evalua
       else if (track.property === 'cameraFov' && typeof sampled === 'number') camera.fov = sampled;
       continue;
     }
-    const target = objects[track.targetId];
+    const target = objects[track.targetId] ?? ensureSubNodeTarget(track.targetId);
     if (!target) continue;
     if (track.property === 'position' && Array.isArray(sampled)) target.position = sampled;
     else if (track.property === 'rotation' && Array.isArray(sampled)) target.rotation = sampled;
@@ -117,7 +146,7 @@ export function evaluateSceneAt(scene: Scene3DDocument, rawTime: number): Evalua
 
   // Apply declarative ambient motions (sinusoidal / steady spin)
   for (const motion of scene.timeline.ambientMotions) {
-    const target = objects[motion.targetId];
+    const target = objects[motion.targetId] ?? ensureSubNodeTarget(motion.targetId);
     if (!target) continue;
     const speed = motion.speed ?? 1;
     const amp = motion.amplitude ?? (motion.kind === 'pulse' ? 0.08 : 0.25);
@@ -139,5 +168,5 @@ export function evaluateSceneAt(scene: Scene3DDocument, rawTime: number): Evalua
     }
   }
 
-  return { time, camera, objects };
+  return { time, camera, objects, subNodes };
 }
