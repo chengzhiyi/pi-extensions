@@ -503,7 +503,7 @@ export class Stage3DEngine {
 
   private resolveEffectiveBackground(doc: Scene3DDocument): string {
     if (doc.background === 'auto') {
-      return this.hostTheme === 'light' ? '#f4f6fa' : '#0e1116';
+      return this.hostTheme === 'light' ? '#f9fafb' : '#151517';
     }
     return doc.background;
   }

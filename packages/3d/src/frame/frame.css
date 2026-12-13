@@ -1,41 +1,45 @@
 :root {
-  --bg: #0e1116;
-  --surface: rgba(20, 24, 32, 0.78);
-  --surface-strong: rgba(24, 29, 39, 0.94);
+  --bg: #151517;
+  --surface: rgba(35, 35, 36, 0.94);
+  --surface-strong: #2c2c2e;
+  --surface-subtle: rgba(255, 255, 255, 0.04);
   --surface-hover: rgba(255, 255, 255, 0.08);
   --border: rgba(255, 255, 255, 0.1);
-  --border-strong: rgba(255, 255, 255, 0.18);
-  --text: #f3f6fb;
-  --text-muted: #9aa4b5;
-  --text-subtle: #6b7688;
-  --accent: #3b82f6;
-  --accent-soft: rgba(59, 130, 246, 0.18);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --text: #f9fafb;
+  --text-muted: #cfd3d6;
+  --text-subtle: #979da6;
+  --accent: #679efe;
+  --accent-hover: #5686fe;
+  --accent-soft: rgba(103, 158, 254, 0.18);
   --amber: #f59e0b;
   --amber-soft: rgba(245, 158, 11, 0.18);
-  --danger: #ef4444;
-  --danger-soft: rgba(239, 68, 68, 0.16);
-  --shadow-float: 0 12px 32px rgba(0, 0, 0, 0.42), 0 1px 2px rgba(0, 0, 0, 0.25);
+  --danger: #f25a5a;
+  --danger-soft: rgba(242, 90, 90, 0.16);
+  --shadow-float: 0 10px 28px rgba(0, 0, 0, 0.36), 0 1px 2px rgba(0, 0, 0, 0.24);
   --radius-pill: 12px;
   --radius-panel: 14px;
 }
 
 body[data-theme='light'] {
-  --bg: #f1f5f9;
-  --surface: rgba(255, 255, 255, 0.82);
-  --surface-strong: rgba(255, 255, 255, 0.96);
-  --surface-hover: rgba(15, 23, 42, 0.06);
-  --border: rgba(15, 23, 42, 0.1);
-  --border-strong: rgba(15, 23, 42, 0.18);
-  --text: #0f172a;
-  --text-muted: #475569;
-  --text-subtle: #64748b;
-  --accent: #2563eb;
-  --accent-soft: rgba(37, 99, 235, 0.12);
-  --amber: #d97706;
-  --amber-soft: rgba(217, 119, 6, 0.14);
-  --danger: #dc2626;
-  --danger-soft: rgba(220, 38, 38, 0.12);
-  --shadow-float: 0 10px 28px rgba(15, 23, 42, 0.12), 0 1px 2px rgba(15, 23, 42, 0.06);
+  --bg: #f9fafb;
+  --surface: #ffffff;
+  --surface-strong: #ffffff;
+  --surface-subtle: #f5f6f7;
+  --surface-hover: rgba(38, 49, 72, 0.06);
+  --border: #e9ecf2;
+  --border-strong: #dce1eb;
+  --text: #0f1115;
+  --text-muted: #61666b;
+  --text-subtle: #81858c;
+  --accent: #4176e6;
+  --accent-hover: #3566d6;
+  --accent-soft: #e4edfd;
+  --amber: #dd8629;
+  --amber-soft: #fef5e7;
+  --danger: #ec1313;
+  --danger-soft: #fef2f2;
+  --shadow-float: 0 6px 20px rgba(15, 17, 21, 0.08), 0 1px 2px rgba(15, 17, 21, 0.04);
 }
 
 * {
@@ -210,7 +214,7 @@ select {
 }
 
 .pi3d-btn-primary:hover:not(:disabled) {
-  background: #2563eb;
+  background: var(--accent-hover);
 }
 
 .pi3d-btn-subtle {
@@ -490,7 +494,7 @@ select {
 
 /* Inspector sections */
 .pi3d-section {
-  background: rgba(128, 128, 128, 0.05);
+  background: var(--surface-subtle);
   border: 1px solid var(--border);
   border-radius: 10px;
   padding: 9px 10px;
@@ -532,7 +536,7 @@ select {
   display: flex;
   align-items: center;
   gap: 4px;
-  background: rgba(128, 128, 128, 0.08);
+  background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 7px;
   padding: 0 6px;
@@ -568,7 +572,7 @@ select {
   padding: 0 8px;
   border-radius: 7px;
   border: 1px solid var(--border);
-  background: rgba(128, 128, 128, 0.08);
+  background: var(--surface);
   outline: none;
   font-size: 12px;
 }

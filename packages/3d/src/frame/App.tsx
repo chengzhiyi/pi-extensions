@@ -227,7 +227,7 @@ const COPY = {
 } as const;
 
 const COLOR_SWATCHES = ['#e2e8f0', '#6366f1', '#38bdf8', '#10b981', '#f59e0b', '#f43f5e', '#1e293b'];
-const BG_SWATCHES = ['#0e1116', '#161b26', '#0a0a0f', '#e2e8f0', '#f8fafc'];
+const BG_SWATCHES = ['#f9fafb', '#ffffff', '#e9ecf2', '#151517', '#232324'];
 
 const PRIMITIVE_DEFAULTS: Record<
   Exclude<Scene3DObjectType, 'glb' | 'group' | 'ring' | 'torusKnot'>,
@@ -1852,8 +1852,8 @@ export function App() {
                       value={
                         scene.background === 'transparent' || scene.background === 'auto'
                           ? theme === 'light'
-                            ? '#f4f6fa'
-                            : '#0e1116'
+                            ? '#f9fafb'
+                            : '#151517'
                           : scene.background
                       }
                       onChange={(e) =>
