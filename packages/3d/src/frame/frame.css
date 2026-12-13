@@ -1,0 +1,589 @@
+:root {
+  --bg: #0b1120;
+  --surface: #111827;
+  --surface-2: #1e293b;
+  --border: #263244;
+  --text: #f1f5f9;
+  --muted: #94a3b8;
+  --primary: #38bdf8;
+  --accent: #818cf8;
+  --warn-bg: #451a03;
+  --warn-border: #d97706;
+  --warn-text: #fde68a;
+  --lock-bg: #172554;
+  --lock-border: #3b82f6;
+}
+
+body[data-theme="light"] {
+  --bg: #f8fafc;
+  --surface: #ffffff;
+  --surface-2: #f1f5f9;
+  --border: #cbd5e1;
+  --text: #0f172a;
+  --muted: #475569;
+  --primary: #0284c7;
+  --accent: #4f46e5;
+  --warn-bg: #fffbeb;
+  --warn-border: #d97706;
+  --warn-text: #92400e;
+  --lock-bg: #eff6ff;
+  --lock-border: #2563eb;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+  font-size: 13px;
+}
+
+.pi3d-root {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+}
+
+.pi3d-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+  z-index: 10;
+}
+
+.pi3d-toolbar-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pi3d-brand {
+  font-weight: 700;
+  font-size: 13px;
+  letter-spacing: 0.02em;
+  color: var(--primary);
+  margin-right: 4px;
+}
+
+.pi3d-btn,
+.pi3d-select,
+.pi3d-seg-btn,
+.pi3d-mini-btn {
+  background: var(--surface-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 5px 10px;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.pi3d-btn:hover,
+.pi3d-mini-btn:hover {
+  border-color: var(--primary);
+}
+
+.pi3d-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.pi3d-btn-primary {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #0b1120;
+  font-weight: 600;
+}
+
+.pi3d-btn-accent {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.pi3d-btn-locked,
+.pi3d-mini-btn.locked {
+  background: var(--lock-bg);
+  border-color: var(--lock-border);
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.pi3d-segmented {
+  display: inline-flex;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+}
+
+.pi3d-seg-btn {
+  border: none;
+  border-radius: 0;
+  padding: 5px 9px;
+}
+
+.pi3d-seg-btn.active {
+  background: var(--primary);
+  color: #0b1120;
+  font-weight: 600;
+}
+
+.pi3d-dropdown {
+  position: relative;
+}
+
+.pi3d-menu {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  margin-top: 4px;
+  min-width: 170px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+  z-index: 30;
+}
+
+.pi3d-menu button {
+  background: transparent;
+  color: var(--text);
+  border: none;
+  border-radius: 5px;
+  text-align: left;
+  padding: 6px 10px;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.pi3d-menu button:hover {
+  background: var(--surface-2);
+}
+
+.pi3d-candidate-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  background: var(--warn-bg);
+  border-bottom: 1px solid var(--warn-border);
+  color: var(--warn-text);
+  font-size: 12px;
+}
+
+.pi3d-candidate-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pi3d-candidate-details {
+  opacity: 0.9;
+}
+
+.pi3d-candidate-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.pi3d-toast {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 12px;
+  font-size: 12px;
+  background: var(--lock-bg);
+  border-bottom: 1px solid var(--lock-border);
+}
+
+.pi3d-toast.error {
+  background: #450a0a;
+  border-bottom-color: #dc2626;
+  color: #fecaca;
+}
+
+.pi3d-toast-close {
+  background: transparent;
+  border: none;
+  color: inherit;
+  font-size: 16px;
+  cursor: pointer;
+}
+
+.pi3d-workspace {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  position: relative;
+}
+
+.pi3d-viewport-wrap {
+  flex: 1;
+  min-width: 0;
+  position: relative;
+  overflow: hidden;
+}
+
+.pi3d-viewport {
+  width: 100%;
+  height: 100%;
+}
+
+.pi3d-hud-top {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  display: flex;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.pi3d-pill {
+  background: rgba(15, 23, 42, 0.78);
+  color: #e2e8f0;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 11px;
+}
+
+.pi3d-pill-lock {
+  border-color: rgba(56, 189, 248, 0.65);
+  color: #7dd3fc;
+}
+
+.pi3d-hud-bottom {
+  position: absolute;
+  bottom: 10px;
+  left: 10px;
+  background: rgba(15, 23, 42, 0.72);
+  color: #cbd5e1;
+  padding: 4px 10px;
+  border-radius: 6px;
+  font-size: 11px;
+  pointer-events: none;
+}
+
+.pi3d-export-overlay {
+  position: absolute;
+  inset: 0;
+  background: rgba(2, 6, 23, 0.65);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 20;
+}
+
+.pi3d-export-card {
+  width: 320px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pi3d-progress-track {
+  width: 100%;
+  height: 8px;
+  background: var(--surface-2);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.pi3d-progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, var(--primary), var(--accent));
+  transition: width 100ms linear;
+}
+
+.pi3d-inspector {
+  width: 280px;
+  flex-shrink: 0;
+  background: var(--surface);
+  border-left: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.pi3d-tabs {
+  display: flex;
+  border-bottom: 1px solid var(--border);
+}
+
+.pi3d-tabs button {
+  flex: 1;
+  padding: 8px 6px;
+  background: transparent;
+  color: var(--muted);
+  border: none;
+  border-bottom: 2px solid transparent;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.pi3d-tabs button.active {
+  color: var(--primary);
+  border-bottom-color: var(--primary);
+}
+
+.pi3d-panel-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pi3d-section {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pi3d-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 600;
+  font-size: 12px;
+}
+
+.pi3d-mini-btn {
+  padding: 3px 7px;
+  font-size: 11px;
+}
+
+.pi3d-coords {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.pi3d-object-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+.pi3d-object-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 7px;
+  border-radius: 6px;
+  cursor: pointer;
+  border: 1px solid transparent;
+}
+
+.pi3d-object-row:hover {
+  background: rgba(148, 163, 184, 0.1);
+}
+
+.pi3d-object-row.selected {
+  border-color: var(--primary);
+  background: var(--lock-bg);
+}
+
+.pi3d-object-name {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pi3d-object-type {
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.pi3d-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.pi3d-tag-edited {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(217, 119, 6, 0.2);
+  color: #fbbf24;
+}
+
+.pi3d-icon-btn {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  cursor: pointer;
+  padding: 2px 4px;
+  font-size: 12px;
+}
+
+.pi3d-icon-btn.locked {
+  border-color: var(--lock-border);
+  background: var(--lock-bg);
+}
+
+.pi3d-field-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pi3d-field-group label,
+.pi3d-field-row label {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.pi3d-field-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pi3d-vec3 {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+}
+
+.pi3d-vec3 input,
+.pi3d-field-group input[type="text"],
+.pi3d-input {
+  width: 100%;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 4px 6px;
+  font-size: 12px;
+}
+
+.pi3d-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.pi3d-exports-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pi3d-export-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.pi3d-export-path {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  word-break: break-all;
+}
+
+.pi3d-export-meta,
+.pi3d-muted {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.pi3d-timeline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+}
+
+.pi3d-scrubber {
+  flex: 1;
+}
+
+.pi3d-time-readout {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  color: var(--muted);
+  min-width: 140px;
+  text-align: right;
+}
+
+.pi3d-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(2, 6, 23, 0.7);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 50;
+}
+
+.pi3d-modal {
+  width: 360px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pi3d-modal h3 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.pi3d-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}

@@ -1,0 +1,308 @@
+/**
+ * Human-priority merge & lock-protection engine for `@chengzhiyi/pi-3d`.
+ * Guarantees: Agent patches NEVER silently overwrite human-locked or human-modified
+ * camera poses or object transforms; conflicts are surfaced as a reviewable candidate.
+ */
+import {
+  normalizeAmbientMotion,
+  normalizeCamera,
+  normalizeLight,
+  normalizeObject,
+  normalizeScene,
+  normalizeTrack,
+  type Scene3DConflict,
+  type Scene3DDocument,
+  type Scene3DObject,
+  type Scene3DPatchInput,
+} from './types.ts';
+
+export interface ScenePatchOutcome {
+  appliedScene: Scene3DDocument;
+  proposedScene: Scene3DDocument;
+  conflicts: Scene3DConflict[];
+  appliedSummary: string[];
+}
+
+function cloneScene(scene: Scene3DDocument): Scene3DDocument {
+  return JSON.parse(JSON.stringify(scene)) as Scene3DDocument;
+}
+
+function isObjectProtected(scene: Scene3DDocument, objectId: string): 'locked' | 'human_modified' | null {
+  const existing = scene.objects.find((o) => o.id === objectId);
+  if (existing?.locked || scene.humanEdits.lockedObjectIds.includes(objectId)) return 'locked';
+  if (scene.humanEdits.modifiedObjectIds.includes(objectId)) return 'human_modified';
+  return null;
+}
+
+function isCameraProtected(scene: Scene3DDocument): 'locked' | 'human_modified' | null {
+  if (scene.camera.locked || scene.humanEdits.cameraLocked) return 'locked';
+  if (scene.humanEdits.modifiedCamera) return 'human_modified';
+  return null;
+}
+
+function mergeObject(existing: Scene3DObject, patch: Partial<Scene3DObject> & { id: string }, index: number): Scene3DObject {
+  return normalizeObject(
+    {
+      ...existing,
+      ...patch,
+      geometry: patch.geometry ? { ...(existing.geometry ?? {}), ...patch.geometry } : existing.geometry,
+      material: patch.material ? { ...(existing.material ?? {}), ...patch.material } : existing.material,
+      // Agent patches cannot silently unlock a human-locked object
+      locked: existing.locked,
+    },
+    index,
+  );
+}
+
+export function applyScenePatch(base: Scene3DDocument, patch: Scene3DPatchInput): ScenePatchOutcome {
+  const applied = cloneScene(base);
+  const proposed = cloneScene(base);
+  const conflicts: Scene3DConflict[] = [];
+  const appliedSummary: string[] = [];
+
+  if (typeof patch.title === 'string' && patch.title.trim()) {
+    applied.title = patch.title.trim().slice(0, 120);
+    proposed.title = applied.title;
+    appliedSummary.push(`title -> "${applied.title}"`);
+  }
+
+  if (typeof patch.background === 'string' && patch.background.trim()) {
+    applied.background = patch.background.trim();
+    proposed.background = applied.background;
+    appliedSummary.push(`background -> ${applied.background}`);
+  }
+
+  if (patch.updateEnvironment) {
+    const mergeEnv = (target: Scene3DDocument) => {
+      target.environment = {
+        ...target.environment,
+        ...patch.updateEnvironment,
+        floor: patch.updateEnvironment?.floor
+          ? { ...target.environment.floor, ...patch.updateEnvironment.floor }
+          : target.environment.floor,
+        fog: patch.updateEnvironment?.fog !== undefined ? patch.updateEnvironment.fog : target.environment.fog,
+      };
+    };
+    mergeEnv(applied);
+    mergeEnv(proposed);
+    appliedSummary.push('updated environment');
+  }
+
+  if (patch.upsertCameras) {
+    for (const [name, camPatch] of Object.entries(patch.upsertCameras)) {
+      const nextCam = normalizeCamera({ ...(applied.cameras[name] ?? applied.camera), ...camPatch }, applied.camera);
+      applied.cameras[name] = nextCam;
+      proposed.cameras[name] = { ...nextCam };
+    }
+    appliedSummary.push(`updated camera presets (${Object.keys(patch.upsertCameras).join(', ')})`);
+  }
+
+  if (patch.updateCamera) {
+    const nextCamera = normalizeCamera({ ...base.camera, ...patch.updateCamera, locked: base.camera.locked }, base.camera);
+    proposed.camera = nextCamera;
+    const reason = isCameraProtected(base);
+    if (reason) {
+      conflicts.push({
+        kind: 'camera',
+        targetId: '__camera__',
+        reason,
+        summary: reason === 'locked'
+          ? '主相机已被你锁定（保留当前机位）'
+          : '主相机已被你手动调整（保留当前机位）',
+      });
+    } else {
+      applied.camera = nextCamera;
+      appliedSummary.push('updated camera');
+    }
+  }
+
+  if (Array.isArray(patch.upsertLights)) {
+    for (let i = 0; i < patch.upsertLights.length; i++) {
+      const item = patch.upsertLights[i]!;
+      const idx = applied.lights.findIndex((l) => l.id === item.id);
+      if (idx >= 0) {
+        const existing = applied.lights[idx]!;
+        const merged = normalizeLight({ ...existing, ...item, locked: existing.locked }, idx);
+        proposed.lights[idx] = merged;
+        if (existing.locked) {
+          conflicts.push({
+            kind: 'light',
+            targetId: existing.id,
+            reason: 'locked',
+            summary: `灯光 "${existing.id}" 已锁定`,
+          });
+        } else {
+          applied.lights[idx] = merged;
+          appliedSummary.push(`updated light ${existing.id}`);
+        }
+      } else {
+        const created = normalizeLight(item, applied.lights.length);
+        applied.lights.push(created);
+        proposed.lights.push({ ...created });
+        appliedSummary.push(`added light ${created.id}`);
+      }
+    }
+  }
+
+  if (Array.isArray(patch.removeLightIds)) {
+    for (const id of patch.removeLightIds) {
+      const existing = applied.lights.find((l) => l.id === id);
+      if (!existing) continue;
+      proposed.lights = proposed.lights.filter((l) => l.id !== id);
+      if (existing.locked) {
+        conflicts.push({ kind: 'light', targetId: id, reason: 'locked', summary: `灯光 "${id}" 已锁定，拒绝删除` });
+      } else {
+        applied.lights = applied.lights.filter((l) => l.id !== id);
+        appliedSummary.push(`removed light ${id}`);
+      }
+    }
+  }
+
+  if (Array.isArray(patch.upsertObjects)) {
+    for (let i = 0; i < patch.upsertObjects.length; i++) {
+      const item = patch.upsertObjects[i]!;
+      const existingIdx = applied.objects.findIndex((o) => o.id === item.id);
+      if (existingIdx >= 0) {
+        const existing = applied.objects[existingIdx]!;
+        const merged = mergeObject(existing, item, existingIdx);
+        const propIdx = proposed.objects.findIndex((o) => o.id === item.id);
+        if (propIdx >= 0) proposed.objects[propIdx] = merged;
+
+        const reason = isObjectProtected(base, existing.id);
+        if (reason) {
+          conflicts.push({
+            kind: 'object',
+            targetId: existing.id,
+            reason,
+            summary: reason === 'locked'
+              ? `物体 "${existing.name || existing.id}" 已被你锁定`
+              : `物体 "${existing.name || existing.id}" 已被你手动调整摆位`,
+          });
+        } else {
+          applied.objects[existingIdx] = merged;
+          appliedSummary.push(`updated object ${existing.id}`);
+        }
+      } else {
+        const created = normalizeObject(item, applied.objects.length);
+        applied.objects.push(created);
+        proposed.objects.push(JSON.parse(JSON.stringify(created)) as Scene3DObject);
+        appliedSummary.push(`added object ${created.id}`);
+      }
+    }
+  }
+
+  if (Array.isArray(patch.removeObjectIds)) {
+    for (const id of patch.removeObjectIds) {
+      const existing = applied.objects.find((o) => o.id === id);
+      if (!existing) continue;
+      proposed.objects = proposed.objects.filter((o) => o.id !== id);
+      const reason = isObjectProtected(base, id);
+      if (reason) {
+        conflicts.push({
+          kind: 'object',
+          targetId: id,
+          reason,
+          summary: reason === 'locked'
+            ? `物体 "${existing.name || id}" 已锁定，拒绝删除`
+            : `物体 "${existing.name || id}" 已被手动调整，拒绝直接删除`,
+        });
+      } else {
+        applied.objects = applied.objects.filter((o) => o.id !== id);
+        appliedSummary.push(`removed object ${id}`);
+      }
+    }
+  }
+
+  if (patch.setTimeline) {
+    const mergeTl = (target: Scene3DDocument) => {
+      if (typeof patch.setTimeline?.duration === 'number') target.timeline.duration = patch.setTimeline.duration;
+      if (typeof patch.setTimeline?.fps === 'number') target.timeline.fps = patch.setTimeline.fps;
+      if (typeof patch.setTimeline?.loop === 'boolean') target.timeline.loop = patch.setTimeline.loop;
+    };
+    mergeTl(applied);
+    mergeTl(proposed);
+    appliedSummary.push('updated timeline settings');
+  }
+
+  if (Array.isArray(patch.upsertTracks)) {
+    for (let i = 0; i < patch.upsertTracks.length; i++) {
+      const norm = normalizeTrack(patch.upsertTracks[i], applied.timeline.tracks.length + i);
+      if (!norm) continue;
+      const upsertInto = (target: Scene3DDocument) => {
+        const idx = target.timeline.tracks.findIndex((t) => t.id === norm.id);
+        if (idx >= 0) target.timeline.tracks[idx] = JSON.parse(JSON.stringify(norm));
+        else target.timeline.tracks.push(JSON.parse(JSON.stringify(norm)));
+      };
+      upsertInto(proposed);
+      if (norm.targetId === '__camera__' && isCameraProtected(base)) {
+        conflicts.push({
+          kind: 'camera',
+          targetId: '__camera__',
+          reason: isCameraProtected(base)!,
+          summary: `相机运镜轨道 "${norm.id}" 与已锁定/手调机位冲突`,
+        });
+      } else {
+        upsertInto(applied);
+        appliedSummary.push(`upserted track ${norm.id}`);
+      }
+    }
+  }
+
+  if (Array.isArray(patch.removeTrackIds)) {
+    const set = new Set(patch.removeTrackIds);
+    applied.timeline.tracks = applied.timeline.tracks.filter((t) => !set.has(t.id));
+    proposed.timeline.tracks = proposed.timeline.tracks.filter((t) => !set.has(t.id));
+    appliedSummary.push(`removed tracks (${patch.removeTrackIds.join(', ')})`);
+  }
+
+  if (Array.isArray(patch.upsertAmbientMotions)) {
+    for (let i = 0; i < patch.upsertAmbientMotions.length; i++) {
+      const norm = normalizeAmbientMotion(patch.upsertAmbientMotions[i], applied.timeline.ambientMotions.length + i);
+      if (!norm) continue;
+      const upsertInto = (target: Scene3DDocument) => {
+        const idx = target.timeline.ambientMotions.findIndex((m) => m.id === norm.id);
+        if (idx >= 0) target.timeline.ambientMotions[idx] = { ...norm };
+        else target.timeline.ambientMotions.push({ ...norm });
+      };
+      upsertInto(applied);
+      upsertInto(proposed);
+      appliedSummary.push(`upserted ambient motion ${norm.id}`);
+    }
+  }
+
+  if (Array.isArray(patch.removeAmbientMotionIds)) {
+    const set = new Set(patch.removeAmbientMotionIds);
+    applied.timeline.ambientMotions = applied.timeline.ambientMotions.filter((m) => !set.has(m.id));
+    proposed.timeline.ambientMotions = proposed.timeline.ambientMotions.filter((m) => !set.has(m.id));
+    appliedSummary.push(`removed ambient motions (${patch.removeAmbientMotionIds.join(', ')})`);
+  }
+
+  return {
+    appliedScene: normalizeScene(applied),
+    proposedScene: normalizeScene(proposed),
+    conflicts,
+    appliedSummary,
+  };
+}
+
+export function setCameraLock(scene: Scene3DDocument, locked: boolean): Scene3DDocument {
+  const next = cloneScene(scene);
+  next.camera.locked = locked;
+  next.humanEdits.cameraLocked = locked;
+  if (!locked) next.humanEdits.modifiedCamera = false;
+  return normalizeScene(next);
+}
+
+export function setObjectLock(scene: Scene3DDocument, objectId: string, locked: boolean): Scene3DDocument {
+  const next = cloneScene(scene);
+  const obj = next.objects.find((o) => o.id === objectId);
+  if (obj) obj.locked = locked;
+  const set = new Set(next.humanEdits.lockedObjectIds);
+  if (locked) set.add(objectId);
+  else {
+    set.delete(objectId);
+    next.humanEdits.modifiedObjectIds = next.humanEdits.modifiedObjectIds.filter((id) => id !== objectId);
+  }
+  next.humanEdits.lockedObjectIds = Array.from(set);
+  return normalizeScene(next);
+}

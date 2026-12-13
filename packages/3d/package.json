@@ -1,0 +1,159 @@
+{
+  "name": "@chengzhiyi/pi-3d",
+  "version": "0.1.0",
+  "description": "Self-contained hosted v2 interactive 3D stage & motion plugin for pi-webapp, built on Three.js",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/chengzhiyi/pi-extensions.git",
+    "directory": "packages/3d"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "main": "./dist/runtime.js",
+  "files": [
+    "dist",
+    "LICENSE",
+    "NOTICE.txt",
+    "README.md"
+  ],
+  "piWebapp": {
+    "apiVersion": 2,
+    "hostRange": ">=0.1.0",
+    "runtimeProtocol": 1,
+    "backend": {
+      "entry": "./dist/runtime.js"
+    },
+    "frontend": {
+      "document": "./dist/frame.html",
+      "controller": "./dist/frame.html"
+    },
+    "resourcesManifest": "./dist/resources.json",
+    "dataSchemaVersion": 1,
+    "supportedDataSchemas": [
+      1
+    ],
+    "capabilities": [
+      "state",
+      "workspace",
+      "workspace.binary",
+      "panels",
+      "messages"
+    ],
+    "display": {
+      "name": "3D Stage",
+      "description": {
+        "zh": "基于 Three.js 的本地 Web 3D 交互舞台：Agent 搭建 3D 场景与动效，你在网页里直接用鼠标调机位、拖摆位并锁定防覆盖，一键导出高清 PNG 或视频片段对接 pi-video 成片。",
+        "en": "Local Web 3D interactive stage powered by Three.js: the agent builds 3D scenes and motion while you adjust camera & object transforms with your mouse, lock manual edits against overwrites, and export HD PNGs or video clips for pi-video."
+      },
+      "icon": "./dist/icon.svg",
+      "iconMode": "mask",
+      "artwork": "./dist/artwork.svg"
+    },
+    "contribution": {
+      "entry": {
+        "label": "3D Stage",
+        "description": {
+          "zh": "3D 交互舞台、动效编排与视频导出",
+          "en": "Interactive 3D stage, motion & video export"
+        },
+        "kind": "workspace",
+        "category": "design"
+      },
+      "panels": [
+        "workspace",
+        "editor"
+      ],
+      "artifactTools": [
+        "scene3d_create",
+        "scene3d_patch"
+      ],
+      "toolViews": [],
+      "panelAlias": {
+        "prefix": "scene3d:",
+        "kind": "editor",
+        "title": "3D Stage"
+      }
+    },
+    "browser": {
+      "allow": [
+        "clipboard-write",
+        "fullscreen"
+      ]
+    },
+    "workspace": {
+      "files": [
+        {
+          "extension": ".pi3d",
+          "binary": false,
+          "maxBytes": 4194304,
+          "createDirectory": "scenes"
+        },
+        {
+          "extension": ".glb",
+          "binary": true,
+          "maxBytes": 67108864,
+          "createDirectory": "scenes"
+        },
+        {
+          "extension": ".png",
+          "binary": true,
+          "maxBytes": 33554432,
+          "createDirectory": "scenes"
+        },
+        {
+          "extension": ".mp4",
+          "binary": true,
+          "maxBytes": 67108864,
+          "createDirectory": "scenes"
+        },
+        {
+          "extension": ".webm",
+          "binary": true,
+          "maxBytes": 67108864,
+          "createDirectory": "scenes"
+        }
+      ]
+    },
+    "downloads": {
+      "extensions": [
+        "png",
+        "mp4",
+        "webm",
+        "glb",
+        "pi3d",
+        "json"
+      ]
+    },
+    "recovery": {
+      "draftPrefix": "pi-3d:",
+      "draftExtension": ".pi3d"
+    },
+    "runtime": {
+      "invokeTimeoutMs": 60000
+    }
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "check": "tsc --noEmit",
+    "test": "node --experimental-transform-types --test test/*.test.ts test/*.test.mjs",
+    "test:csp": "node test/csp.browser.mjs"
+  },
+  "devDependencies": {
+    "@chengzhiyi/pi-web-protocol": "workspace:*",
+    "@playwright/test": "1.63.0",
+    "@types/node": "22.19.19",
+    "@types/react": "18.3.1",
+    "@types/react-dom": "18.3.0",
+    "@types/three": "0.174.0",
+    "esbuild": "0.28.2",
+    "mp4-muxer": "5.1.3",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "three": "0.174.0",
+    "typescript": "7.0.2",
+    "webm-muxer": "5.1.4"
+  }
+}

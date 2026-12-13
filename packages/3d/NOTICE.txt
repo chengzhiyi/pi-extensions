@@ -1,0 +1,6 @@
+@chengzhiyi/pi-3d bundles the following open-source libraries (all MIT-licensed):
+
+- three (https://github.com/mrdoob/three.js) — MIT License
+- react / react-dom (https://github.com/facebook/react) — MIT License
+- mp4-muxer (https://github.com/Vanilagy/mp4-muxer) — MIT License
+- webm-muxer (https://github.com/Vanilagy/webm-muxer) — MIT License
