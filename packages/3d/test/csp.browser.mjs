@@ -196,7 +196,7 @@ try {
   const canvasBox = await stage.locator('canvas').boundingBox();
   assert.ok(canvasBox && canvasBox.width > 900 && canvasBox.height > 600, '3D viewport canvas should fill full workspace');
   await stage.locator('.pi3d-root[data-object-count="0"]').waitFor({ state: 'attached', timeout: 5_000 });
-  await stage.locator('.pi3d-empty-hint').waitFor({ state: 'visible', timeout: 5_000 });
+  assert.equal(await stage.locator('.pi3d-empty-hint').count(), 0, 'Blank canvas should not show bottom onboarding card');
   assert.equal(await stage.locator('.pi3d-outliner').count(), 0, 'Outliner should be collapsed by default on blank stage');
   assert.equal(await stage.locator('.pi3d-inspector').count(), 0, 'Inspector should be collapsed by default on blank stage');
 
@@ -223,7 +223,6 @@ try {
     buffer: Buffer.from(cubeObj, 'utf8'),
   });
   await stage.locator('.pi3d-root[data-object-count="1"]').waitFor({ state: 'attached', timeout: 10_000 });
-  await stage.locator('.pi3d-empty-hint').waitFor({ state: 'hidden', timeout: 5_000 });
   await stage.locator('.pi3d-inspector').waitFor({ state: 'visible', timeout: 5_000 });
   assert.ok([...files.keys()].some((k) => k.endsWith('.glb')), 'Imported 3D model should be committed as .glb in scenes/');
 

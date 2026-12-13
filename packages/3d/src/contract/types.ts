@@ -307,7 +307,7 @@ export function normalizeVec3(value: unknown, fallback: Vec3): Vec3 {
 function normalizeColor(value: unknown, fallback: string): string {
   if (typeof value !== 'string') return fallback;
   const trimmed = value.trim();
-  if (trimmed === 'transparent') return 'transparent';
+  if (trimmed === 'transparent' || trimmed === 'auto') return trimmed;
   if (/^#[0-9a-fA-F]{3,8}$/.test(trimmed)) return trimmed;
   return fallback;
 }
@@ -578,13 +578,13 @@ export function createStarterScene(preset: StarterPresetId = 'blank', title?: st
     return normalizeScene({
       schema: 'pi3d/v1',
       title: title || 'Untitled 3D Stage',
-      background: '#0e1116',
+      background: 'auto',
       environment: {
         preset: 'studio',
         envIntensity: 0.9,
         grid: true,
         floor: { enabled: false, color: '#161b22', roughness: 0.78, y: 0 },
-        fog: { color: '#0e1116', near: 20, far: 64 },
+        fog: null,
       },
       camera: { position: [5.2, 3.6, 6.6], target: [0, 0.8, 0], fov: 40, locked: false },
       lights: defaultLights(),

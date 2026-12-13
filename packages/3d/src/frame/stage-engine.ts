@@ -197,6 +197,7 @@ export class Stage3DEngine {
   private onTimeUpdate?: (t: number) => void;
   private lastTimeEmitMs = 0;
   private lastAxesKey = '';
+  private hostTheme: 'light' | 'dark' = 'dark';
 
   constructor(container: HTMLElement, callbacks: StageEngineCallbacks = {}) {
     this.container = container;
@@ -492,21 +493,39 @@ export class Stage3DEngine {
     });
   }
 
-  applyDocument(doc: Scene3DDocument, preserveCamera = false) {
-    this.currentDoc = doc;
+  setHostTheme(theme: 'light' | 'dark') {
+    if (this.hostTheme === theme) return;
+    this.hostTheme = theme;
+    if (this.currentDoc && this.currentDoc.background === 'auto') {
+      this.applyBackgroundAndHelpers(this.currentDoc);
+    }
+  }
 
-    // Background & Fog
-    if (doc.background === 'transparent') {
+  private resolveEffectiveBackground(doc: Scene3DDocument): string {
+    if (doc.background === 'auto') {
+      return this.hostTheme === 'light' ? '#f4f6fa' : '#0e1116';
+    }
+    return doc.background;
+  }
+
+  private applyBackgroundAndHelpers(doc: Scene3DDocument) {
+    const effectiveBg = this.resolveEffectiveBackground(doc);
+    if (effectiveBg === 'transparent') {
       this.scene.background = null;
       this.renderer.setClearColor(0x000000, 0);
     } else {
-      this.scene.background = new THREE.Color(doc.background);
-      this.renderer.setClearColor(doc.background, 1);
+      this.scene.background = new THREE.Color(effectiveBg);
+      this.renderer.setClearColor(effectiveBg, 1);
     }
 
     this.renderer.toneMappingExposure = (ENV_EXPOSURE[doc.environment.preset] ?? 1.0) * (doc.environment.envIntensity || 0.85);
-    if (doc.environment.fog && doc.background !== 'transparent') {
-      this.scene.fog = new THREE.Fog(doc.environment.fog.color, doc.environment.fog.near, doc.environment.fog.far);
+    if (effectiveBg === 'transparent') {
+      this.scene.fog = null;
+    } else if (doc.environment.fog) {
+      const fogColor = doc.background === 'auto' ? effectiveBg : doc.environment.fog.color;
+      this.scene.fog = new THREE.Fog(fogColor, doc.environment.fog.near, doc.environment.fog.far);
+    } else if (doc.background === 'auto') {
+      this.scene.fog = new THREE.Fog(effectiveBg, 22, 64);
     } else {
       this.scene.fog = null;
     }
@@ -531,15 +550,15 @@ export class Stage3DEngine {
     }
 
     if (doc.environment.grid) {
-      const bgLum = doc.background !== 'transparent' ? new THREE.Color(doc.background).getHSL({ h: 0, s: 0, l: 0 }).l : 0.1;
+      const bgLum = effectiveBg !== 'transparent' ? new THREE.Color(effectiveBg).getHSL({ h: 0, s: 0, l: 0 }).l : 0.1;
       const isLightBg = bgLum > 0.55;
       const gridGroup = new THREE.Group();
-      const majorGrid = new THREE.GridHelper(32, 32, isLightBg ? 0x94a3b8 : 0x334155, isLightBg ? 0xcbd5e1 : 0x1e2530);
+      const majorGrid = new THREE.GridHelper(32, 32, isLightBg ? 0x94a3b8 : 0x334155, isLightBg ? 0xdbe2ec : 0x1e2530);
       majorGrid.position.y = doc.environment.floor.y + 0.002;
       const mats = Array.isArray(majorGrid.material) ? majorGrid.material : [majorGrid.material];
       for (const m of mats) {
         m.transparent = true;
-        m.opacity = isLightBg ? 0.45 : 0.42;
+        m.opacity = isLightBg ? 0.65 : 0.42;
       }
       gridGroup.add(majorGrid);
 
@@ -553,12 +572,17 @@ export class Stage3DEngine {
         new THREE.Vector3(0, doc.environment.floor.y + 0.004, 16),
       ]);
       gridGroup.add(
-        new THREE.Line(xGeo, new THREE.LineBasicMaterial({ color: 0xf43f5e, transparent: true, opacity: 0.45 })),
-        new THREE.Line(zGeo, new THREE.LineBasicMaterial({ color: 0x3b82f6, transparent: true, opacity: 0.45 })),
+        new THREE.Line(xGeo, new THREE.LineBasicMaterial({ color: 0xf43f5e, transparent: true, opacity: isLightBg ? 0.55 : 0.45 })),
+        new THREE.Line(zGeo, new THREE.LineBasicMaterial({ color: 0x3b82f6, transparent: true, opacity: isLightBg ? 0.55 : 0.45 })),
       );
       this.gridHelper = gridGroup;
       this.helpersGroup.add(gridGroup);
     }
+  }
+
+  applyDocument(doc: Scene3DDocument, preserveCamera = false) {
+    this.currentDoc = doc;
+    this.applyBackgroundAndHelpers(doc);
 
     // Lights
     this.clearGroup(this.lightsGroup);

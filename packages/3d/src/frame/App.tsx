@@ -104,6 +104,7 @@ const COPY = {
     focusObject: '聚焦 (F)',
     envPreset: '光影风格',
     background: '画布背景',
+    followTheme: '跟随主题',
     showGrid: '参考网格',
     showFloor: '舞台地面',
     cameraPose: '主相机机位',
@@ -196,6 +197,7 @@ const COPY = {
     focusObject: 'Focus (F)',
     envPreset: 'Lighting',
     background: 'Background',
+    followTheme: 'Auto Theme',
     showGrid: 'Grid',
     showFloor: 'Floor',
     cameraPose: 'Camera',
@@ -495,6 +497,7 @@ export function App() {
 
   useEffect(() => {
     document.body.dataset.theme = theme;
+    engineRef.current?.setHostTheme(theme);
   }, [theme]);
 
   const showToast = useCallback((msg: string, isError = false) => {
@@ -705,6 +708,7 @@ export function App() {
       },
     });
     engine.setOnTimeUpdate((timeSec) => setCurrentTime(timeSec));
+    engine.setHostTheme(hostState.mount?.theme === 'light' ? 'light' : 'dark');
     engineRef.current = engine;
     if (recordRef.current) {
       engine.applyDocument(recordRef.current.scene, false);
@@ -1140,7 +1144,6 @@ export function App() {
   const scene = record?.scene ?? null;
   const cameraLocked = Boolean(scene?.humanEdits.cameraLocked);
   const duration = scene?.timeline.duration ?? 6;
-  const isEmpty = (scene?.objects.length ?? 0) === 0;
 
   return (
     <div
@@ -1198,7 +1201,7 @@ export function App() {
             title={t.outliner}
           >
             <Icon name="layers" />
-            <span>{t.outliner}</span>
+            <span className="pi3d-btn-label">{t.outliner}</span>
             <span className="pi3d-count-badge">{scene?.objects.length ?? 0}</span>
           </button>
 
@@ -1314,7 +1317,7 @@ export function App() {
               title={t.add}
             >
               <Icon name="plus" />
-              <span>{t.add}</span>
+              <span className="pi3d-btn-label">{t.add}</span>
             </button>
             {openMenu === 'add' && (
               <div className="pi3d-popover" style={{ minWidth: 230 }}>
@@ -1350,7 +1353,7 @@ export function App() {
             title={`${t.importModel} (.glb / .gltf / .obj / .stl)`}
           >
             <Icon name="upload" />
-            <span>{t.importModel}</span>
+            <span className="pi3d-btn-label">{t.importModel}</span>
           </button>
 
           <span className="pi3d-sep" />
@@ -1363,7 +1366,7 @@ export function App() {
             data-action="toggle-camera-lock"
           >
             <Icon name={cameraLocked ? 'lock' : 'unlock'} />
-            <span>{cameraLocked ? t.unlockCam : t.lockCam}</span>
+            <span className="pi3d-btn-label">{cameraLocked ? t.unlockCam : t.lockCam}</span>
           </button>
         </div>
 
@@ -1374,9 +1377,10 @@ export function App() {
               className={`pi3d-btn ${openMenu === 'export' ? 'pi3d-btn-active' : 'pi3d-btn-primary'}`}
               onClick={() => setOpenMenu((m) => (m === 'export' ? null : 'export'))}
               data-action="open-export-menu"
+              title={t.exportMenu}
             >
               <Icon name="download" />
-              <span>{t.exportMenu}</span>
+              <span className="pi3d-btn-label">{t.exportMenu}</span>
             </button>
 
             {openMenu === 'export' && (
@@ -1826,12 +1830,32 @@ export function App() {
                 </div>
 
                 <div className="pi3d-section">
-                  <span className="pi3d-field-label">{t.background}</span>
+                  <div className="pi3d-field-label">
+                    <span>{t.background}</span>
+                    <button
+                      className={`pi3d-chip ${scene.background === 'auto' ? 'active' : ''}`}
+                      onClick={() =>
+                        handleUpdateStage((s) => ({
+                          ...s,
+                          background: 'auto',
+                          environment: { ...s.environment, fog: null },
+                        }))
+                      }
+                    >
+                      {t.followTheme}
+                    </button>
+                  </div>
                   <div className="pi3d-swatches">
                     <input
                       type="color"
                       className="pi3d-color-input"
-                      value={scene.background === 'transparent' ? '#0e1116' : scene.background}
+                      value={
+                        scene.background === 'transparent' || scene.background === 'auto'
+                          ? theme === 'light'
+                            ? '#f4f6fa'
+                            : '#0e1116'
+                          : scene.background
+                      }
                       onChange={(e) =>
                         handleUpdateStage((s) => ({
                           ...s,
@@ -1919,29 +1943,6 @@ export function App() {
             )}
           </div>
         </aside>
-      )}
-
-      {/* Blank Stage Onboarding Float (non-blocking for canvas orbit) */}
-      {isEmpty && (
-        <div className="pi3d-empty-hint-wrap">
-          <div className="pi3d-empty-hint pi3d-glass">
-            <div className="pi3d-empty-title">{t.emptyTitle}</div>
-            <div className="pi3d-empty-sub">{t.emptySub}</div>
-            <div className="pi3d-empty-actions">
-              <button className="pi3d-btn pi3d-btn-primary" onClick={() => fileInputRef.current?.click()}>
-                <Icon name="upload" size={13} />
-                <span>{t.importModel}</span>
-              </button>
-              <button className="pi3d-btn pi3d-btn-subtle" onClick={() => handleAddPrimitive('box')}>
-                <Icon name="plus" size={13} />
-                <span>{t.add}</span>
-              </button>
-              <button className="pi3d-btn pi3d-btn-subtle" onClick={() => setOpenMenu('stage')}>
-                <span>{t.examples}</span>
-              </button>
-            </div>
-          </div>
-        </div>
       )}
 
       {/* Collapsible Timeline */}

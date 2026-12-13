@@ -4,9 +4,10 @@ import { applyScenePatch, setCameraLock, setObjectLock } from '../src/contract/m
 import { evaluateSceneAt } from '../src/contract/timeline.ts';
 import { createStarterScene, normalizeScene } from '../src/contract/types.ts';
 
-test('createStarterScene defaults to a clean blank stage with 0 objects', () => {
+test('createStarterScene defaults to a clean blank stage with 0 objects and theme-synced auto background', () => {
   const blank = createStarterScene();
   assert.equal(blank.schema, 'pi3d/v1');
+  assert.equal(blank.background, 'auto');
   assert.equal(blank.objects.length, 0);
   assert.equal(blank.environment.grid, true);
   assert.ok(blank.lights.length >= 2);

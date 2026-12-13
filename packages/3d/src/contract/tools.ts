@@ -77,7 +77,7 @@ export function scene3dTools(): HostedToolDescriptor[] {
           sceneId: { type: 'string', description: 'Target scene ID; defaults to the active scene.' },
           note: { type: 'string', description: 'Short summary of this change shown to the user.' },
           title: { type: 'string' },
-          background: { type: 'string', description: 'Hex color (e.g. `#0b1120`) or `transparent`.' },
+          background: { type: 'string', description: 'Hex color (e.g. `#0e1116`), `auto` (sync with host light/dark theme), or `transparent`.' },
           updateCamera: { type: 'object', description: 'Partial camera `{ position, target, fov }`.' },
           upsertCameras: { type: 'object', description: 'Named camera presets map.' },
           updateEnvironment: { type: 'object', description: 'Partial environment `{ preset, envIntensity, grid, floor, fog }`.' },
