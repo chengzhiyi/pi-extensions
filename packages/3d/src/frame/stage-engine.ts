@@ -10,16 +10,35 @@ import { TransformControls } from 'three/examples/jsm/controls/TransformControls
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
+import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
+import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import { Muxer as Mp4Muxer, ArrayBufferTarget as Mp4ArrayBufferTarget } from 'mp4-muxer';
 import { Muxer as WebmMuxer, ArrayBufferTarget as WebmArrayBufferTarget } from 'webm-muxer';
 import { evaluateSceneAt } from '../contract/timeline.ts';
 import type { Scene3DDocument, Scene3DObject, Vec3 } from '../contract/types.ts';
 
 export type GizmoMode = 'translate' | 'rotate' | 'scale';
+export type CameraViewPreset = 'front' | 'top' | 'right' | 'iso' | 'reset';
+
+export interface CameraAxesProjection {
+  x: Vec3;
+  y: Vec3;
+  z: Vec3;
+}
+
+export interface PreparedLocalModel {
+  blob: Blob;
+  arrayBuffer: ArrayBuffer;
+  fileName: string;
+  name: string;
+  position: Vec3;
+  scale: Vec3;
+}
 
 export interface StageEngineCallbacks {
   onSelectObject?: (objectId: string | null) => void;
   onCameraCommit?: (position: Vec3, target: Vec3, fov: number) => void;
+  onCameraAxesChange?: (axes: CameraAxesProjection) => void;
   onObjectTransformCommit?: (objectId: string, position: Vec3, rotation: Vec3, scale: Vec3) => void;
   onDragStateChange?: (dragging: boolean) => void;
   loadWorkspaceGlb?: (assetPath: string) => Promise<ArrayBuffer>;
@@ -161,7 +180,7 @@ export class Stage3DEngine {
   private readonly raycaster = new THREE.Raycaster();
   private readonly pointerDownPos = new THREE.Vector2();
 
-  private gridHelper: THREE.GridHelper | null = null;
+  private gridHelper: THREE.Object3D | null = null;
   private floorMesh: THREE.Mesh | null = null;
   private currentDoc: Scene3DDocument | null = null;
   private selectedId: string | null = null;
@@ -177,6 +196,7 @@ export class Stage3DEngine {
   private resizeObserver: ResizeObserver;
   private onTimeUpdate?: (t: number) => void;
   private lastTimeEmitMs = 0;
+  private lastAxesKey = '';
 
   constructor(container: HTMLElement, callbacks: StageEngineCallbacks = {}) {
     this.container = container;
@@ -306,6 +326,172 @@ export class Stage3DEngine {
     };
   }
 
+  primeGlbCache(assetPath: string, buffer: ArrayBuffer) {
+    this.glbCache.set(assetPath, buffer.slice(0));
+  }
+
+  setCameraView(preset: CameraViewPreset) {
+    const target = this.orbit.target.clone();
+    const dist = Math.max(3.5, this.camera.position.distanceTo(target));
+    if (preset === 'reset') {
+      this.camera.position.set(5.2, 3.6, 6.6);
+      this.orbit.target.set(0, 0.8, 0);
+    } else if (preset === 'front') {
+      this.camera.position.set(target.x, target.y + 0.001, target.z + dist);
+    } else if (preset === 'right') {
+      this.camera.position.set(target.x + dist, target.y + 0.001, target.z);
+    } else if (preset === 'top') {
+      this.camera.position.set(target.x, target.y + dist, target.z + 0.001);
+    } else {
+      const k = dist / Math.sqrt(3);
+      this.camera.position.set(target.x + k, target.y + k * 0.82, target.z + k);
+    }
+    this.camera.updateProjectionMatrix();
+    this.orbit.update();
+    this.emitCameraAxes(true);
+    this.callbacks.onCameraCommit?.(
+      [round3(this.camera.position.x), round3(this.camera.position.y), round3(this.camera.position.z)],
+      [round3(this.orbit.target.x), round3(this.orbit.target.y), round3(this.orbit.target.z)],
+      round3(this.camera.fov),
+    );
+  }
+
+  focusObject(objectId: string | null) {
+    const targetObj = objectId ? this.objectMap.get(objectId) ?? null : this.contentGroup;
+    const box = new THREE.Box3();
+    if (targetObj) {
+      box.setFromObject(targetObj);
+    }
+    if (box.isEmpty()) {
+      this.setCameraView('reset');
+      return;
+    }
+    const center = box.getCenter(new THREE.Vector3());
+    const size = box.getSize(new THREE.Vector3());
+    const maxDim = Math.max(0.8, size.x, size.y, size.z);
+    const dir = this.camera.position.clone().sub(this.orbit.target);
+    if (dir.lengthSq() < 0.001) dir.set(1, 0.65, 1.2);
+    dir.normalize();
+    const fitDist = Math.max(2.4, maxDim * 2.1);
+    this.orbit.target.copy(center);
+    this.camera.position.copy(center).addScaledVector(dir, fitDist);
+    this.orbit.update();
+    this.emitCameraAxes(true);
+    this.callbacks.onCameraCommit?.(
+      [round3(this.camera.position.x), round3(this.camera.position.y), round3(this.camera.position.z)],
+      [round3(this.orbit.target.x), round3(this.orbit.target.y), round3(this.orbit.target.z)],
+      round3(this.camera.fov),
+    );
+  }
+
+  async prepareLocalModel(file: File): Promise<PreparedLocalModel> {
+    const rawName = file.name || 'model.glb';
+    const lower = rawName.toLowerCase();
+    const cleanName = rawName.replace(/\.[^.]+$/, '').slice(0, 60) || 'Imported Model';
+    const rawBuffer = await file.arrayBuffer();
+
+    const computePlacement = (root: THREE.Object3D): { position: Vec3; scale: Vec3 } => {
+      root.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(root);
+      if (box.isEmpty()) return { position: [0, 0, 0], scale: [1, 1, 1] };
+      const size = box.getSize(new THREE.Vector3());
+      const center = box.getCenter(new THREE.Vector3());
+      const maxDim = Math.max(size.x, size.y, size.z);
+      const s = maxDim > 0.0001 ? round3(2.4 / maxDim) : 1;
+      return {
+        position: [round3(-center.x * s), round3(-box.min.y * s), round3(-center.z * s)],
+        scale: [s, s, s],
+      };
+    };
+
+    if (lower.endsWith('.glb')) {
+      const gltf = await new Promise<{ scene: THREE.Group }>((resolve, reject) => {
+        this.gltfLoader.parse(rawBuffer.slice(0), '', resolve, reject);
+      });
+      const placement = computePlacement(gltf.scene);
+      return {
+        blob: new Blob([rawBuffer], { type: 'model/gltf-binary' }),
+        arrayBuffer: rawBuffer,
+        fileName: rawName,
+        name: cleanName,
+        position: placement.position,
+        scale: placement.scale,
+      };
+    }
+
+    let rootToExport: THREE.Object3D;
+    if (lower.endsWith('.gltf')) {
+      const text = new TextDecoder().decode(rawBuffer);
+      const gltf = await new Promise<{ scene: THREE.Group }>((resolve, reject) => {
+        this.gltfLoader.parse(text, '', resolve, reject);
+      });
+      rootToExport = gltf.scene;
+    } else if (lower.endsWith('.obj')) {
+      const text = new TextDecoder().decode(rawBuffer);
+      const obj = new OBJLoader().parse(text);
+      obj.traverse((child) => {
+        if ((child as THREE.Mesh).isMesh) {
+          const mesh = child as THREE.Mesh;
+          if (!mesh.material || (Array.isArray(mesh.material) && mesh.material.length === 0)) {
+            mesh.material = new THREE.MeshStandardMaterial({ color: '#cbd5e1', metalness: 0.2, roughness: 0.45 });
+          }
+        }
+      });
+      rootToExport = obj;
+    } else if (lower.endsWith('.stl')) {
+      const geo = new STLLoader().parse(rawBuffer);
+      if (!geo.attributes.normal) geo.computeVertexNormals();
+      const mat = new THREE.MeshStandardMaterial({ color: '#cbd5e1', metalness: 0.25, roughness: 0.4 });
+      rootToExport = new THREE.Mesh(geo, mat);
+    } else {
+      throw new Error('仅支持导入 .glb / .gltf / .obj / .stl 3D 模型');
+    }
+
+    // Center and normalize geometry into a clean `.glb` so it sits neatly on y=0
+    rootToExport.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(rootToExport);
+    const wrapper = new THREE.Group();
+    if (!box.isEmpty()) {
+      const size = box.getSize(new THREE.Vector3());
+      const center = box.getCenter(new THREE.Vector3());
+      const maxDim = Math.max(size.x, size.y, size.z);
+      const s = maxDim > 0.0001 ? 2.4 / maxDim : 1;
+      rootToExport.scale.multiplyScalar(s);
+      rootToExport.position.set(-center.x * s, -box.min.y * s, -center.z * s);
+    }
+    wrapper.add(rootToExport);
+
+    const exporter = new GLTFExporter();
+    const glbBuffer = await exporter.parseAsync(wrapper, { binary: true });
+    if (!(glbBuffer instanceof ArrayBuffer)) {
+      throw new Error('转换模型为 .glb 失败');
+    }
+    return {
+      blob: new Blob([glbBuffer], { type: 'model/gltf-binary' }),
+      arrayBuffer: glbBuffer,
+      fileName: `${cleanName}.glb`,
+      name: cleanName,
+      position: [0, 0, 0],
+      scale: [1, 1, 1],
+    };
+  }
+
+  private emitCameraAxes(force = false) {
+    if (!this.callbacks.onCameraAxesChange) return;
+    const invQuat = this.camera.quaternion.clone().invert();
+    const vx = new THREE.Vector3(1, 0, 0).applyQuaternion(invQuat);
+    const vy = new THREE.Vector3(0, 1, 0).applyQuaternion(invQuat);
+    const vz = new THREE.Vector3(0, 0, 1).applyQuaternion(invQuat);
+    const key = `${Math.round(vx.x * 50)},${Math.round(vx.y * 50)},${Math.round(vy.y * 50)},${Math.round(vz.x * 50)}`;
+    if (!force && key === this.lastAxesKey) return;
+    this.lastAxesKey = key;
+    this.callbacks.onCameraAxesChange({
+      x: [round3(vx.x), round3(vx.y), round3(vx.z)],
+      y: [round3(vy.x), round3(vy.y), round3(vy.z)],
+      z: [round3(vz.x), round3(vz.y), round3(vz.z)],
+    });
+  }
+
   applyDocument(doc: Scene3DDocument, preserveCamera = false) {
     this.currentDoc = doc;
 
@@ -345,14 +531,33 @@ export class Stage3DEngine {
     }
 
     if (doc.environment.grid) {
-      this.gridHelper = new THREE.GridHelper(28, 28, 0x38bdf8, 0x1e293b);
-      this.gridHelper.position.y = doc.environment.floor.y + 0.002;
-      const mats = Array.isArray(this.gridHelper.material) ? this.gridHelper.material : [this.gridHelper.material];
+      const bgLum = doc.background !== 'transparent' ? new THREE.Color(doc.background).getHSL({ h: 0, s: 0, l: 0 }).l : 0.1;
+      const isLightBg = bgLum > 0.55;
+      const gridGroup = new THREE.Group();
+      const majorGrid = new THREE.GridHelper(32, 32, isLightBg ? 0x94a3b8 : 0x334155, isLightBg ? 0xcbd5e1 : 0x1e2530);
+      majorGrid.position.y = doc.environment.floor.y + 0.002;
+      const mats = Array.isArray(majorGrid.material) ? majorGrid.material : [majorGrid.material];
       for (const m of mats) {
         m.transparent = true;
-        m.opacity = 0.28;
+        m.opacity = isLightBg ? 0.45 : 0.42;
       }
-      this.helpersGroup.add(this.gridHelper);
+      gridGroup.add(majorGrid);
+
+      // Subtle studio origin X (red) and Z (blue) reference lines like Blender/Spline
+      const xGeo = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(-16, doc.environment.floor.y + 0.004, 0),
+        new THREE.Vector3(16, doc.environment.floor.y + 0.004, 0),
+      ]);
+      const zGeo = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(0, doc.environment.floor.y + 0.004, -16),
+        new THREE.Vector3(0, doc.environment.floor.y + 0.004, 16),
+      ]);
+      gridGroup.add(
+        new THREE.Line(xGeo, new THREE.LineBasicMaterial({ color: 0xf43f5e, transparent: true, opacity: 0.45 })),
+        new THREE.Line(zGeo, new THREE.LineBasicMaterial({ color: 0x3b82f6, transparent: true, opacity: 0.45 })),
+      );
+      this.gridHelper = gridGroup;
+      this.helpersGroup.add(gridGroup);
     }
 
     // Lights
@@ -900,6 +1105,7 @@ export class Stage3DEngine {
     }
 
     this.orbit.update();
+    this.emitCameraAxes(false);
     this.renderer.render(this.scene, this.camera);
   };
 

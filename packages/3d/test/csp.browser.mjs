@@ -189,17 +189,54 @@ try {
   const ctrlCanvasCount = await page.frameLocator('#ctrl').locator('canvas').count();
   assert.equal(ctrlCanvasCount, 0, 'Headless controller mount must not create a WebGL canvas');
 
-  // 2. Verify workspace panel mount handshakes cleanly (ignoring workspace contentId) and mounts Three.js canvas
+  // 2. Verify workspace panel mount opens as a clean BLANK 3D stage (0 objects, collapsed side panels)
   await page.evaluate(() => window.__mountFrame('stage', 'workspace', 'm-stage'));
   const stage = page.frameLocator('#stage');
   await stage.locator('canvas').waitFor({ state: 'visible', timeout: 10_000 });
   const canvasBox = await stage.locator('canvas').boundingBox();
-  assert.ok(canvasBox && canvasBox.width > 400 && canvasBox.height > 300, '3D viewport canvas should fill workspace');
+  assert.ok(canvasBox && canvasBox.width > 900 && canvasBox.height > 600, '3D viewport canvas should fill full workspace');
+  await stage.locator('.pi3d-root[data-object-count="0"]').waitFor({ state: 'attached', timeout: 5_000 });
+  await stage.locator('.pi3d-empty-hint').waitFor({ state: 'visible', timeout: 5_000 });
+  assert.equal(await stage.locator('.pi3d-outliner').count(), 0, 'Outliner should be collapsed by default on blank stage');
+  assert.equal(await stage.locator('.pi3d-inspector').count(), 0, 'Inspector should be collapsed by default on blank stage');
 
-  // 3. Click "锁定机位" and wait for revision sync to commit on backend
-  await stage.getByRole('button', { name: /锁定机位/ }).first().click();
-  await stage.locator('.pi3d-root[data-revision="2"][data-camera-locked="true"]').waitFor({ state: 'attached', timeout: 5_000 });
-  await stage.locator('.pi3d-pill-lock').first().waitFor({ state: 'visible', timeout: 5_000 });
+  // 2b. Import a local 3D `.obj` model via file input -> auto-converted to `.glb` and saved to workspace `scenes/`
+  const cubeObj = [
+    'v -1 0 -1',
+    'v  1 0 -1',
+    'v  1 2 -1',
+    'v -1 2 -1',
+    'v -1 0  1',
+    'v  1 0  1',
+    'v  1 2  1',
+    'v -1 2  1',
+    'f 1 2 3 4',
+    'f 5 6 7 8',
+    'f 1 2 6 5',
+    'f 2 3 7 6',
+    'f 3 4 8 7',
+    'f 4 1 5 8',
+  ].join('\n');
+  await stage.locator('input.pi3d-hidden-input').setInputFiles({
+    name: 'studio-cube.obj',
+    mimeType: 'text/plain',
+    buffer: Buffer.from(cubeObj, 'utf8'),
+  });
+  await stage.locator('.pi3d-root[data-object-count="1"]').waitFor({ state: 'attached', timeout: 10_000 });
+  await stage.locator('.pi3d-empty-hint').waitFor({ state: 'hidden', timeout: 5_000 });
+  await stage.locator('.pi3d-inspector').waitFor({ state: 'visible', timeout: 5_000 });
+  assert.ok([...files.keys()].some((k) => k.endsWith('.glb')), 'Imported 3D model should be committed as .glb in scenes/');
+
+  // 3. Click "锁定机位" and wait for camera lock sync to commit on backend
+  const revBeforeLock = Number(await stage.locator('.pi3d-root').getAttribute('data-revision'));
+  await stage.locator('[data-action="toggle-camera-lock"]').click();
+  await stage.locator('.pi3d-root[data-camera-locked="true"]').waitFor({ state: 'attached', timeout: 5_000 });
+  await stage.locator('.pi3d-btn-locked').first().waitFor({ state: 'visible', timeout: 5_000 });
+  for (let i = 0; i < 40; i++) {
+    const revNow = Number(await stage.locator('.pi3d-root').getAttribute('data-revision'));
+    if (revNow > revBeforeLock) break;
+    await page.waitForTimeout(100);
+  }
 
   // 4. Simulate Agent calling `scene3d_patch` on locked camera -> conflict banner appears
   await runtime.invoke({
@@ -215,11 +252,12 @@ try {
     },
   });
   await stage.locator('.pi3d-candidate-banner').waitFor({ state: 'visible', timeout: 8_000 });
-  await stage.getByRole('button', { name: '仅保留我的手调' }).click();
+  await stage.getByRole('button', { name: '保留手调' }).click();
   await stage.locator('.pi3d-candidate-banner').waitFor({ state: 'hidden', timeout: 5_000 });
 
-  // 5. Click "导出高清图" -> wait for export to finish, verify PNG download AND workspace `.png` commit!
-  await stage.getByRole('button', { name: '导出高清图' }).click();
+  // 5. Open Export menu & click "导出高清 PNG" -> verify PNG download AND workspace `.png` commit!
+  await stage.locator('[data-action="open-export-menu"]').click();
+  await stage.locator('[data-action="export-png"]').click();
   await page.waitForFunction(() => window.__downloads.length >= 1, undefined, { timeout: 15_000 });
   await stage.locator('.pi3d-export-overlay').waitFor({ state: 'hidden', timeout: 15_000 });
   const downloadsAfterPng = await page.evaluate(() => window.__downloads);
@@ -236,8 +274,9 @@ try {
     action: 'patch',
     input: { setTimeline: { duration: 0.5, fps: 12, loop: true } },
   });
-  await page.waitForTimeout(2300);
-  await stage.getByRole('button', { name: /导出视频/ }).click();
+  await page.waitForTimeout(2100);
+  await stage.locator('[data-action="open-export-menu"]').click();
+  await stage.locator('[data-action="export-video"]').click();
   await page.waitForFunction(() => window.__downloads.length >= 2, undefined, { timeout: 30_000 });
   await stage.locator('.pi3d-export-overlay').waitFor({ state: 'hidden', timeout: 30_000 });
   const downloads = await page.evaluate(() => window.__downloads);

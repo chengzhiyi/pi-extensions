@@ -571,9 +571,34 @@ export function normalizeScene(raw: unknown): Scene3DDocument {
   };
 }
 
-export type StarterPresetId = 'hero-stage' | 'arch-layers' | 'kinetic-showcase';
+export type StarterPresetId = 'blank' | 'hero-stage' | 'arch-layers' | 'kinetic-showcase';
 
-export function createStarterScene(preset: StarterPresetId = 'hero-stage', title?: string): Scene3DDocument {
+export function createStarterScene(preset: StarterPresetId = 'blank', title?: string): Scene3DDocument {
+  if (preset === 'blank') {
+    return normalizeScene({
+      schema: 'pi3d/v1',
+      title: title || 'Untitled 3D Stage',
+      background: '#0e1116',
+      environment: {
+        preset: 'studio',
+        envIntensity: 0.9,
+        grid: true,
+        floor: { enabled: false, color: '#161b22', roughness: 0.78, y: 0 },
+        fog: { color: '#0e1116', near: 20, far: 64 },
+      },
+      camera: { position: [5.2, 3.6, 6.6], target: [0, 0.8, 0], fov: 40, locked: false },
+      lights: defaultLights(),
+      objects: [],
+      timeline: {
+        duration: 6,
+        fps: 30,
+        loop: true,
+        tracks: [],
+        ambientMotions: [],
+      },
+    });
+  }
+
   if (preset === 'arch-layers') {
     return normalizeScene({
       schema: 'pi3d/v1',

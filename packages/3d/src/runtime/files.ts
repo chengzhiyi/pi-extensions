@@ -46,6 +46,17 @@ export function defaultExportPath(title: string, ext: 'png' | 'mp4' | 'webm' | '
   return `scenes/${slug || 'stage-3d'}-${stamp}.${ext}`;
 }
 
+export function defaultImportedModelPath(fileName: string): string {
+  const base = fileName.replace(/\.[^.]+$/, '');
+  const slug = base
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 36);
+  const stamp = new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 14);
+  return `scenes/${slug || 'model'}-${stamp}.glb`;
+}
+
 export interface SceneWorkspaceIO {
   readScene(path: unknown): Promise<{ scene: Scene3DDocument; hash: string; path: string }>;
   saveScene(path: unknown, scene: Scene3DDocument, expectedHash: string | null, guard: () => void): Promise<{ hash: string; path: string }>;

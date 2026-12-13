@@ -9,15 +9,17 @@ import {
   createStarterScene,
   isRecord,
   normalizeScene,
+  normalizeVec3,
   Scene3DError,
   type Scene3DDocument,
   type Scene3DExportRecord,
+  type Scene3DObject,
   type Scene3DPatchInput,
   type Scene3DRecord,
   type Scene3DSummary,
   type StarterPresetId,
 } from '../contract/types.ts';
-import { defaultExportPath, defaultScenePath, type SceneWorkspaceIO } from './files.ts';
+import { defaultExportPath, defaultImportedModelPath, defaultScenePath, type SceneWorkspaceIO } from './files.ts';
 
 export interface StoreCheckpoint {
   focusedId: string | null;
@@ -167,9 +169,9 @@ export class Scene3DStore {
       }
 
       case 'create': {
-        const preset = typeof input.preset === 'string' && ['hero-stage', 'arch-layers', 'kinetic-showcase'].includes(input.preset)
+        const preset = typeof input.preset === 'string' && ['blank', 'hero-stage', 'arch-layers', 'kinetic-showcase'].includes(input.preset)
           ? (input.preset as StarterPresetId)
-          : 'hero-stage';
+          : 'blank';
         const title = typeof input.title === 'string' && input.title.trim() ? input.title.trim() : undefined;
         const scene = isRecord(input.scene)
           ? normalizeScene({ ...input.scene, ...(title ? { title } : {}) })
@@ -361,9 +363,9 @@ export class Scene3DStore {
       }
 
       case 'new': {
-        const preset = typeof input.preset === 'string' && ['hero-stage', 'arch-layers', 'kinetic-showcase'].includes(input.preset)
+        const preset = typeof input.preset === 'string' && ['blank', 'hero-stage', 'arch-layers', 'kinetic-showcase'].includes(input.preset)
           ? (input.preset as StarterPresetId)
-          : 'hero-stage';
+          : 'blank';
         const title = typeof input.title === 'string' && input.title.trim() ? input.title.trim() : undefined;
         const scene = createStarterScene(preset, title);
         return this.createDraft(scene);
@@ -429,6 +431,58 @@ export class Scene3DStore {
       case 'read_glb': {
         const loaded = await this.io.readBinary(input.path);
         return loaded;
+      }
+
+      case 'import_glb': {
+        const rec = this.resolveRecord(input.sceneId);
+        if (typeof input.base64 !== 'string' || !input.base64) {
+          throw new Scene3DError('缺少 3D 模型二进制内容', 400, 'invalid_input');
+        }
+        const rawFileName = typeof input.fileName === 'string' && input.fileName.trim() ? input.fileName.trim() : 'model.glb';
+        const targetPath = typeof input.path === 'string' && input.path.trim()
+          ? input.path.trim()
+          : defaultImportedModelPath(rawFileName);
+        const saved = await this.io.saveBinary(targetPath, input.base64, null, guard);
+
+        const displayName = (typeof input.name === 'string' && input.name.trim()
+          ? input.name.trim()
+          : rawFileName.replace(/\.[^.]+$/, '') || 'Imported Model').slice(0, 80);
+        const idSlug = displayName
+          .toLowerCase()
+          .replace(/[^a-z0-9_-]+/g, '-')
+          .replace(/^-+|-+$/g, '')
+          .slice(0, 24) || 'model';
+        const objId = `${idSlug}-${randomUUID().slice(0, 6)}`;
+        const position = normalizeVec3(input.position, [0, 0, 0]);
+        const rotation = normalizeVec3(input.rotation, [0, 0, 0]);
+        const scale = normalizeVec3(input.scale, [1, 1, 1]);
+
+        const addedObject: Scene3DObject = {
+          id: objId,
+          name: displayName,
+          type: 'glb',
+          parentId: null,
+          geometry: { assetPath: saved.path },
+          position,
+          rotation,
+          scale,
+          castShadow: true,
+          receiveShadow: true,
+          visible: true,
+          locked: false,
+        };
+        rec.scene = normalizeScene({
+          ...rec.scene,
+          objects: [...rec.scene.objects, addedObject],
+        });
+        rec.revision += 1;
+        rec.updatedAt = nowIso();
+        return {
+          record: rec,
+          object: addedObject,
+          path: saved.path,
+          bytes: saved.bytes,
+        };
       }
 
       case 'commit_export': {

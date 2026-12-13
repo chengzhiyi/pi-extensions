@@ -38,7 +38,7 @@ export function scene3dTools(): HostedToolDescriptor[] {
       name: 'scene3d_create',
       label: 'Create 3D Stage',
       description:
-        'Create a new interactive Three.js 3D stage with objects, PBR materials, lighting, camera, and declarative timeline animations. Opens in the 3D Stage panel.',
+        'Create a new interactive Three.js 3D stage. Prefer passing a custom declarative `scene` tailored to the user\'s natural-language request (or patching the active blank stage via `scene3d_patch`). Defaults to a clean blank stage when `scene` is omitted.',
       action: 'create',
       readonly: false,
       parameters: {
@@ -48,8 +48,8 @@ export function scene3dTools(): HostedToolDescriptor[] {
           title: { type: 'string', description: 'Scene title.' },
           preset: {
             type: 'string',
-            enum: ['hero-stage', 'arch-layers', 'kinetic-showcase'],
-            description: 'Optional built-in starter template when `scene` is omitted.',
+            enum: ['blank', 'hero-stage', 'arch-layers', 'kinetic-showcase'],
+            description: 'Optional preset when `scene` is omitted (defaults to `blank`). Avoid forcing demo presets unless the user explicitly asks for a template.',
           },
           scene: {
             type: 'object',
@@ -133,26 +133,31 @@ export function scene3dTools(): HostedToolDescriptor[] {
 
 export const SCENE3D_GUIDE_TEXT = `# @chengzhiyi/pi-3d Declarative Stage Guide
 
-## 1. Scene Schema (\`.pi3d\` JSON)
-- \`background\`: hex color (e.g. \`"#0b1120"\`) or \`"transparent"\` (for alpha PNG export)
+## 1. Freeform Creation Workflow
+- The 3D Stage opens as a **blank studio canvas** so the creator drives the concept.
+- Always call \`scene3d_read\` first if a stage is already open (the creator may have imported a \`.glb\` model or placed objects), then use \`scene3d_patch\` to build directly on it, or \`scene3d_create\` with a custom \`scene\` built from scratch.
+- Do NOT force built-in demo templates unless the user specifically asks for an example.
+
+## 2. Scene Schema (\`.pi3d\` JSON)
+- \`background\`: hex color (e.g. \`"#0e1116"\`) or \`"transparent"\` (for alpha PNG export)
 - \`environment\`: \`{ preset: "studio"|"sunset"|"night"|"minimal"|"dawn", envIntensity: 0.9, grid: true, floor: { enabled, color, roughness, y }, fog: { color, near, far } | null }\`
-- \`camera\`: \`{ position: [x,y,z], target: [x,y,z], fov: 42, locked?: boolean }\`
+- \`camera\`: \`{ position: [x,y,z], target: [x,y,z], fov: 40, locked?: boolean }\`
 - \`lights\`: array of \`{ id, type: "ambient"|"directional"|"point"|"spot"|"hemisphere", color, intensity, position?, castShadow? }\`
 - \`objects\`: array of nodes, each with stable \`id\`:
   - \`type\`: \`"box" | "sphere" | "cylinder" | "cone" | "torus" | "torusKnot" | "plane" | "capsule" | "ring" | "icosahedron" | "badge" | "glb" | "group"\`
   - \`badge\`: procedural 3D UI/title card (\`geometry: { width, height, text, subtext, accentColor, bgColor, textColor }\`)
-  - \`glb\`: workspace GLB asset (\`geometry: { assetPath: "scenes/model.glb" }\`)
+  - \`glb\`: workspace GLB model (\`geometry: { assetPath: "scenes/model.glb" }\`). Users can drag & drop \`.glb/.obj/.stl\` directly into the canvas — they are stored as \`.glb\` under \`scenes/\` and immediately appear in \`scene3d_read\`.
   - \`position\`, \`rotation\` (radians), \`scale\`: \`[x, y, z]\`
   - \`material\`: \`{ color, metalness, roughness, emissive?, emissiveIntensity?, opacity?, wireframe? }\`
 - \`timeline\`: \`{ duration, fps, loop, tracks, ambientMotions }\`
   - \`tracks\`: \`{ id, targetId: "<objId>"|"__camera__", property: "position"|"rotation"|"scale"|"opacity"|"cameraPosition"|"cameraTarget"|"cameraFov", easing: "linear"|"easeIn"|"easeOut"|"easeInOut", keyframes: [{ time, value }] }\`
   - \`ambientMotions\`: \`{ id, targetId, kind: "float"|"spin"|"orbit"|"pulse", speed?, amplitude?, axis?: "x"|"y"|"z" }\`
 
-## 2. Human-Priority Lock Rules
+## 3. Human-Priority Lock Rules
 - Always call \`scene3d_read\` before patching an existing stage so you know which \`camera\` or \`objects\` are locked or manually adjusted by the user.
 - \`scene3d_patch\` NEVER silently overwrites locked or human-modified objects/camera; conflicting changes are queued as a reviewable candidate in the 3D Stage panel.
 
-## 3. Exporting to @chengzhiyi/pi-video (OpenFilm)
-1. Ask the user to click **Export Video (pi-video)** (or **Export HD PNG**) in the 3D Stage panel — this renders deterministic, zero-drop frames directly to \`scenes/<slug>.mp4\` (or \`.webm\` / \`.png\`).
+## 4. Exporting to @chengzhiyi/pi-video (OpenFilm)
+1. Ask the user to click **Export → Video** (or **HD PNG**) in the 3D Stage panel — this renders deterministic, zero-drop frames directly to \`scenes/<slug>.mp4\` (or \`.webm\` / \`.png\`).
 2. Call \`scene3d_video_handoff\` to get the exact workspace path and OpenFilm \`film.html\` snippet.
 3. Call \`video_open\`, copy/reference the exported 3D clip inside your film folder, add titles/captions/narration, and call \`video_render\`.`;
