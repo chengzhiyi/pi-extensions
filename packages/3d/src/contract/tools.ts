@@ -139,12 +139,14 @@ export const SCENE3D_GUIDE_TEXT = `# @chengzhiyi/pi-3d Declarative Stage Guide
 - Do NOT force built-in demo templates unless the user specifically asks for an example.
 
 ## 2. Scene Schema (\`.pi3d\` JSON)
-- \`background\`: hex color (e.g. \`"#0e1116"\`) or \`"transparent"\` (for alpha PNG export)
+- \`background\`: \`"auto"\` (syncs with host light/dark theme), hex color (e.g. \`"#0e1116"\`), or \`"transparent"\` (for alpha PNG export)
 - \`environment\`: \`{ preset: "studio"|"sunset"|"night"|"minimal"|"dawn", envIntensity: 0.9, grid: true, floor: { enabled, color, roughness, y }, fog: { color, near, far } | null }\`
 - \`camera\`: \`{ position: [x,y,z], target: [x,y,z], fov: 40, locked?: boolean }\`
 - \`lights\`: array of \`{ id, type: "ambient"|"directional"|"point"|"spot"|"hemisphere", color, intensity, position?, castShadow? }\`
 - \`objects\`: array of nodes, each with stable \`id\`:
   - \`type\`: \`"box" | "sphere" | "cylinder" | "cone" | "torus" | "torusKnot" | "plane" | "capsule" | "ring" | "icosahedron" | "badge" | "glb" | "group"\`
+  - **Unit primitive defaults**: when \`geometry\` is omitted, primitives use standard 1-unit dimensions (\`box\`: \`1×1×1\`, \`plane\`: \`1×1\`, \`sphere\`/\`cylinder\`/\`cone\`: diameter \`1\`, height \`1\`), so \`scale: [w, h, d]\` equals exact world size. Prefer either \`geometry: { width, height, depth }\` with \`scale: [1,1,1]\` OR unit \`scale: [w,h,d]\` without mixing both.
+  - **Avoid coplanar Z-fighting**: never place two flat surfaces (crosswalks/road markings on roads, windows on walls, rugs on floors) at the exact same plane coordinate; offset layered decals/markings outward by at least \`0.015–0.02\` units above the parent face.
   - \`badge\`: procedural 3D UI/title card (\`geometry: { width, height, text, subtext, accentColor, bgColor, textColor }\`)
   - \`glb\`: workspace GLB model (\`geometry: { assetPath: "scenes/model.glb" }\`). Users can drag & drop \`.glb/.obj/.stl\` directly into the canvas — they are stored as \`.glb\` under \`scenes/\` and immediately appear in \`scene3d_read\`.
   - \`position\`, \`rotation\` (radians), \`scale\`: \`[x, y, z]\`

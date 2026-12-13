@@ -135,28 +135,28 @@ function buildGeometry(obj: Scene3DObject): THREE.BufferGeometry {
   const g = obj.geometry ?? {};
   switch (obj.type) {
     case 'sphere':
-      return new THREE.SphereGeometry(g.radius ?? 0.75, g.segments ?? 36, g.segments ?? 24);
+      return new THREE.SphereGeometry(g.radius ?? 0.5, g.segments ?? 36, g.segments ?? 24);
     case 'cylinder':
-      return new THREE.CylinderGeometry(g.radiusTop ?? g.radius ?? 0.6, g.radiusBottom ?? g.radius ?? 0.6, g.height ?? 1.2, g.segments ?? 32);
+      return new THREE.CylinderGeometry(g.radiusTop ?? g.radius ?? 0.5, g.radiusBottom ?? g.radius ?? 0.5, g.height ?? 1, g.segments ?? 32);
     case 'cone':
-      return new THREE.ConeGeometry(g.radius ?? 0.7, g.height ?? 1.4, g.segments ?? 32);
+      return new THREE.ConeGeometry(g.radius ?? 0.5, g.height ?? 1, g.segments ?? 32);
     case 'torus':
-      return new THREE.TorusGeometry(g.radius ?? 1.0, g.tube ?? 0.22, 24, g.segments ?? 64);
+      return new THREE.TorusGeometry(g.radius ?? 0.5, g.tube ?? 0.16, 24, g.segments ?? 64);
     case 'torusKnot':
-      return new THREE.TorusKnotGeometry(g.radius ?? 0.8, g.tube ?? 0.24, 120, 24);
+      return new THREE.TorusKnotGeometry(g.radius ?? 0.5, g.tube ?? 0.16, 120, 24);
     case 'plane':
-      return new THREE.PlaneGeometry(g.width ?? 2.4, g.height ?? 1.6);
+      return new THREE.PlaneGeometry(g.width ?? 1, g.height ?? 1);
     case 'capsule':
-      return new THREE.CapsuleGeometry(g.radius ?? 0.45, g.length ?? 0.9, 12, 24);
+      return new THREE.CapsuleGeometry(g.radius ?? 0.3, g.length ?? 0.4, 12, 24);
     case 'ring':
-      return new THREE.RingGeometry(g.innerRadius ?? 0.6, g.outerRadius ?? 1.0, g.segments ?? 48);
+      return new THREE.RingGeometry(g.innerRadius ?? 0.3, g.outerRadius ?? 0.5, g.segments ?? 48);
     case 'icosahedron':
-      return new THREE.IcosahedronGeometry(g.radius ?? 0.7, 0);
+      return new THREE.IcosahedronGeometry(g.radius ?? 0.5, 0);
     case 'badge':
       return new THREE.BoxGeometry(g.width ?? 3.2, g.height ?? 1.6, g.depth ?? 0.08);
     case 'box':
     default:
-      return new THREE.BoxGeometry(g.width ?? 1.2, g.height ?? 1.2, g.depth ?? 1.2);
+      return new THREE.BoxGeometry(g.width ?? 1, g.height ?? 1, g.depth ?? 1);
   }
 }
 
@@ -232,7 +232,7 @@ export class Stage3DEngine {
 
     const width = Math.max(1, container.clientWidth);
     const height = Math.max(1, container.clientHeight);
-    this.camera = new THREE.PerspectiveCamera(42, width / height, 0.05, 500);
+    this.camera = new THREE.PerspectiveCamera(42, width / height, 0.12, 300);
     this.camera.position.set(5.2, 3.4, 6.4);
 
     this.orbit = new OrbitControls(this.camera, this.renderer.domElement);
@@ -541,6 +541,9 @@ export class Stage3DEngine {
         color: doc.environment.floor.color,
         roughness: doc.environment.floor.roughness,
         metalness: 0.15,
+        polygonOffset: true,
+        polygonOffsetFactor: 2,
+        polygonOffsetUnits: 2,
       });
       this.floorMesh = new THREE.Mesh(floorGeo, floorMat);
       this.floorMesh.rotation.x = -Math.PI / 2;
@@ -553,27 +556,30 @@ export class Stage3DEngine {
       const bgLum = effectiveBg !== 'transparent' ? new THREE.Color(effectiveBg).getHSL({ h: 0, s: 0, l: 0 }).l : 0.1;
       const isLightBg = bgLum > 0.55;
       const gridGroup = new THREE.Group();
+      const gridY = doc.environment.floor.y + (doc.environment.floor.enabled ? 0.001 : 0);
       const majorGrid = new THREE.GridHelper(32, 32, isLightBg ? 0x94a3b8 : 0x334155, isLightBg ? 0xdbe2ec : 0x1e2530);
-      majorGrid.position.y = doc.environment.floor.y + 0.002;
+      majorGrid.position.y = gridY;
       const mats = Array.isArray(majorGrid.material) ? majorGrid.material : [majorGrid.material];
       for (const m of mats) {
         m.transparent = true;
+        m.depthWrite = false;
         m.opacity = isLightBg ? 0.65 : 0.42;
       }
       gridGroup.add(majorGrid);
 
       // Subtle studio origin X (red) and Z (blue) reference lines like Blender/Spline
+      const axisY = gridY + 0.001;
       const xGeo = new THREE.BufferGeometry().setFromPoints([
-        new THREE.Vector3(-16, doc.environment.floor.y + 0.004, 0),
-        new THREE.Vector3(16, doc.environment.floor.y + 0.004, 0),
+        new THREE.Vector3(-16, axisY, 0),
+        new THREE.Vector3(16, axisY, 0),
       ]);
       const zGeo = new THREE.BufferGeometry().setFromPoints([
-        new THREE.Vector3(0, doc.environment.floor.y + 0.004, -16),
-        new THREE.Vector3(0, doc.environment.floor.y + 0.004, 16),
+        new THREE.Vector3(0, axisY, -16),
+        new THREE.Vector3(0, axisY, 16),
       ]);
       gridGroup.add(
-        new THREE.Line(xGeo, new THREE.LineBasicMaterial({ color: 0xf43f5e, transparent: true, opacity: isLightBg ? 0.55 : 0.45 })),
-        new THREE.Line(zGeo, new THREE.LineBasicMaterial({ color: 0x3b82f6, transparent: true, opacity: isLightBg ? 0.55 : 0.45 })),
+        new THREE.Line(xGeo, new THREE.LineBasicMaterial({ color: 0xf43f5e, transparent: true, depthWrite: false, opacity: isLightBg ? 0.55 : 0.45 })),
+        new THREE.Line(zGeo, new THREE.LineBasicMaterial({ color: 0x3b82f6, transparent: true, depthWrite: false, opacity: isLightBg ? 0.55 : 0.45 })),
       );
       this.gridHelper = gridGroup;
       this.helpersGroup.add(gridGroup);
@@ -596,11 +602,19 @@ export class Stage3DEngine {
         const pl = new THREE.PointLight(lightSpec.color, lightSpec.intensity * 10, 40, 1.5);
         if (lightSpec.position) pl.position.set(...lightSpec.position);
         pl.castShadow = Boolean(lightSpec.castShadow);
+        if (pl.castShadow) {
+          pl.shadow.bias = -0.0005;
+          pl.shadow.normalBias = 0.02;
+        }
         light = pl;
       } else if (lightSpec.type === 'spot') {
         const sl = new THREE.SpotLight(lightSpec.color, lightSpec.intensity * 12, 50, Math.PI / 5, 0.35);
         if (lightSpec.position) sl.position.set(...lightSpec.position);
         sl.castShadow = Boolean(lightSpec.castShadow);
+        if (sl.castShadow) {
+          sl.shadow.bias = -0.0005;
+          sl.shadow.normalBias = 0.02;
+        }
         light = sl;
       } else {
         const dl = new THREE.DirectionalLight(lightSpec.color, lightSpec.intensity);
@@ -609,12 +623,13 @@ export class Stage3DEngine {
         if (dl.castShadow) {
           dl.shadow.mapSize.set(2048, 2048);
           dl.shadow.camera.near = 0.5;
-          dl.shadow.camera.far = 45;
-          dl.shadow.camera.left = -10;
-          dl.shadow.camera.right = 10;
-          dl.shadow.camera.top = 10;
-          dl.shadow.camera.bottom = -10;
-          dl.shadow.bias = -0.0005;
+          dl.shadow.camera.far = 60;
+          dl.shadow.camera.left = -16;
+          dl.shadow.camera.right = 16;
+          dl.shadow.camera.top = 16;
+          dl.shadow.camera.bottom = -16;
+          dl.shadow.bias = -0.0003;
+          dl.shadow.normalBias = 0.025;
         }
         light = dl;
       }
@@ -657,6 +672,129 @@ export class Stage3DEngine {
     }
 
     this.applyFrame(this.currentTime, false);
+    this.resolveCoplanarDepthOffsets(doc);
+  }
+
+  /**
+   * Automatically assign hardware `polygonOffset` layers to coplanar or thin overlapping
+   * surfaces (e.g. crosswalks/road markings on roads, windows on walls, rugs on floors)
+   * so depth-buffer Z-fighting flickering is eliminated without altering scene geometry.
+   */
+  private resolveCoplanarDepthOffsets(doc: Scene3DDocument) {
+    this.contentGroup.updateMatrixWorld(true);
+    interface MeshEntry {
+      index: number;
+      mesh: THREE.Mesh;
+      box: THREE.Box3;
+      surfaceArea: number;
+      minDim: number;
+      isPlanar: boolean;
+    }
+
+    const entries: MeshEntry[] = [];
+    const size = new THREE.Vector3();
+    for (let i = 0; i < doc.objects.length; i++) {
+      const spec = doc.objects[i]!;
+      if (spec.visible === false || spec.type === 'group' || spec.type === 'glb') continue;
+      const node = this.objectMap.get(spec.id);
+      if (!node || !(node as THREE.Mesh).isMesh) continue;
+      const mesh = node as THREE.Mesh;
+      const box = new THREE.Box3().setFromObject(mesh);
+      if (box.isEmpty()) continue;
+      box.getSize(size);
+      const surfaceArea = 2 * (size.x * size.y + size.y * size.z + size.z * size.x);
+      const localScale = mesh.scale;
+      const geoBox = mesh.geometry.boundingBox ?? (mesh.geometry.computeBoundingBox(), mesh.geometry.boundingBox);
+      const gx = geoBox ? (geoBox.max.x - geoBox.min.x) * Math.abs(localScale.x) : size.x;
+      const gy = geoBox ? (geoBox.max.y - geoBox.min.y) * Math.abs(localScale.y) : size.y;
+      const gz = geoBox ? (geoBox.max.z - geoBox.min.z) * Math.abs(localScale.z) : size.z;
+      const minDim = Math.min(gx, gy, gz);
+      const isPlanar = spec.type === 'plane' || spec.type === 'ring' || spec.type === 'badge' || minDim < 0.08;
+      entries.push({ index: i, mesh, box, surfaceArea, minDim, isPlanar });
+    }
+
+    if (entries.length < 2 || entries.length > 500) return;
+
+    // Sort largest surface first, then earlier document order first
+    entries.sort((a, b) => {
+      if (Math.abs(b.surfaceArea - a.surfaceArea) > 1e-3) return b.surfaceArea - a.surfaceArea;
+      return a.index - b.index;
+    });
+
+    const eps = 0.015;
+    const layers = new Int32Array(entries.length);
+    const hasChildConflict = new Uint8Array(entries.length);
+
+    for (let i = 0; i < entries.length; i++) {
+      const small = entries[i]!;
+      let bestLayer = 0;
+      for (let j = 0; j < i; j++) {
+        const big = entries[j]!;
+        // Quick AABB overlap test with small tolerance
+        if (
+          small.box.min.x > big.box.max.x + eps ||
+          small.box.max.x < big.box.min.x - eps ||
+          small.box.min.y > big.box.max.y + eps ||
+          small.box.max.y < big.box.min.y - eps ||
+          small.box.min.z > big.box.max.z + eps ||
+          small.box.max.z < big.box.min.z - eps
+        ) {
+          continue;
+        }
+
+        const ox = Math.max(0, Math.min(small.box.max.x, big.box.max.x) - Math.max(small.box.min.x, big.box.min.x));
+        const oy = Math.max(0, Math.min(small.box.max.y, big.box.max.y) - Math.max(small.box.min.y, big.box.min.y));
+        const oz = Math.max(0, Math.min(small.box.max.z, big.box.max.z) - Math.max(small.box.min.z, big.box.min.z));
+
+        const coplanarY =
+          ox * oz > 1e-4 &&
+          (Math.abs(small.box.max.y - big.box.max.y) < eps ||
+            Math.abs(small.box.min.y - big.box.min.y) < eps ||
+            Math.abs(small.box.min.y - big.box.max.y) < eps ||
+            Math.abs(small.box.max.y - big.box.min.y) < eps);
+        const coplanarX =
+          oy * oz > 1e-4 &&
+          (Math.abs(small.box.max.x - big.box.max.x) < eps ||
+            Math.abs(small.box.min.x - big.box.min.x) < eps ||
+            Math.abs(small.box.min.x - big.box.max.x) < eps ||
+            Math.abs(small.box.max.x - big.box.min.x) < eps);
+        const coplanarZ =
+          ox * oy > 1e-4 &&
+          (Math.abs(small.box.max.z - big.box.max.z) < eps ||
+            Math.abs(small.box.min.z - big.box.min.z) < eps ||
+            Math.abs(small.box.min.z - big.box.max.z) < eps ||
+            Math.abs(small.box.max.z - big.box.min.z) < eps);
+
+        // Also catch rotated thin overlays (e.g., crosswalks on an angled road, windows on an angled wall)
+        const thinOverlay = small.isPlanar && big.surfaceArea > small.surfaceArea * 1.4;
+
+        if (coplanarY || coplanarX || coplanarZ || thinOverlay) {
+          hasChildConflict[j] = 1;
+          bestLayer = Math.max(bestLayer, layers[j]! + 1);
+        }
+      }
+      layers[i] = Math.min(4, bestLayer);
+    }
+
+    for (let i = 0; i < entries.length; i++) {
+      const layer = layers[i]!;
+      const isBase = layer === 0 && hasChildConflict[i] === 1;
+      if (layer === 0 && !isBase) continue;
+      const mesh = entries[i]!.mesh;
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const mat of mats) {
+        if (!mat) continue;
+        mat.polygonOffset = true;
+        if (isBase) {
+          mat.polygonOffsetFactor = 1;
+          mat.polygonOffsetUnits = 2;
+        } else {
+          mat.polygonOffsetFactor = -layer;
+          mat.polygonOffsetUnits = -layer * 2;
+        }
+        mat.needsUpdate = true;
+      }
+    }
   }
 
   private createObjectNode(spec: Scene3DObject): THREE.Object3D {
@@ -723,7 +861,7 @@ export class Stage3DEngine {
     mesh.position.set(...spec.position);
     mesh.rotation.set(...spec.rotation);
     mesh.scale.set(...spec.scale);
-    mesh.castShadow = spec.castShadow !== false;
+    mesh.castShadow = spec.castShadow ?? (spec.type !== 'plane' && spec.type !== 'ring');
     mesh.receiveShadow = spec.receiveShadow !== false;
     return mesh;
   }
