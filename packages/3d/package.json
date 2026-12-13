@@ -45,8 +45,8 @@
     "display": {
       "name": "3D Stage",
       "description": {
-        "zh": "基于 Three.js 的本地 Web 3D 交互舞台：Agent 搭建 3D 场景与动效，你在网页里直接用鼠标调机位、拖摆位并锁定防覆盖，一键导出高清 PNG 或视频片段对接 pi-video 成片。",
-        "en": "Local Web 3D interactive stage powered by Three.js: the agent builds 3D scenes and motion while you adjust camera & object transforms with your mouse, lock manual edits against overwrites, and export HD PNGs or video clips for pi-video."
+        "zh": "基于 Three.js 的本地 Web 3D 交互舞台：空白画布自由共创，支持拖入 .glb/.obj/.stl 模型、播放模型内置动画、子部件独立操控与点击交互（如开关车门），人机锁定防覆盖，一键导出高清 PNG 或 MP4 视频对接 pi-video。",
+        "en": "Local Web 3D interactive stage powered by Three.js: blank canvas creation, drag-and-drop .glb/.obj/.stl import, embedded GLB animations, sub-part controls, click-to-toggle interactions (e.g. opening doors), human-priority locks, and HD PNG / MP4 video export for pi-video."
       },
       "icon": "./dist/icon.svg",
       "iconMode": "mask",
