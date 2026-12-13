@@ -1,0 +1,10 @@
+Third-party notices
+
+This package bundles the following open-source components (no Univer Pro or commercial-licensed packages are included):
+
+- Univer Sheets Core (@univerjs/presets, @univerjs/preset-sheets-core, and Apache-2.0 @univerjs/* packages) 1.6.3, Apache License 2.0, Copyright DreamNum Co., Ltd. and Univer contributors.
+- ExcelJS (exceljs) 4.4.0, MIT License, Copyright Guyon Roche and ExcelJS contributors.
+- React (react, react-dom) 18.3.1, MIT License, Copyright Meta Platforms, Inc. and affiliates.
+- RxJS (rxjs) 7.8.2, Apache License 2.0, Copyright Google, Inc. and RxJS contributors.
+
+The complete license and notice texts of every package bundled into dist/ are collected at build time into dist/THIRD-PARTY-NOTICES.txt.
