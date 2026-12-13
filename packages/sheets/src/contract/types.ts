@@ -80,8 +80,17 @@ export interface SheetWorksheetData {
   cellData: SheetCellMatrix;
   rowData?: Record<string, SheetRowData>;
   columnData?: Record<string, SheetColumnData>;
+  rowHeader?: {
+    width: number;
+    hidden?: 0 | 1;
+  };
+  columnHeader?: {
+    height: number;
+    hidden?: 0 | 1;
+  };
   showGridlines?: 0 | 1;
   rightToLeft?: 0 | 1;
+  custom?: Record<string, unknown>;
 }
 
 export interface SheetWorkbookData {
@@ -93,6 +102,50 @@ export interface SheetWorkbookData {
   sheetOrder: string[];
   sheets: Record<string, SheetWorksheetData>;
   resources?: Array<{ name: string; data: string }>;
+  custom?: Record<string, unknown>;
+}
+
+export type BorderSideInput =
+  | string
+  | {
+      color?: string;
+      style?: 'thin' | 'medium' | 'dashed';
+    };
+
+export interface CellBordersInput {
+  top?: BorderSideInput;
+  right?: BorderSideInput;
+  bottom?: BorderSideInput;
+  left?: BorderSideInput;
+  all?: BorderSideInput;
+}
+
+export interface SheetDropdownRule {
+  range: string;
+  values: string[];
+}
+
+export interface SheetDataBarRule {
+  range: string;
+  color?: string;
+  negativeColor?: string;
+  min?: number;
+  max?: number;
+  showValue?: boolean;
+}
+
+export interface SheetHyperlinkSpec {
+  cell: string;
+  sheet: string;
+  label?: string;
+  tooltip?: string;
+}
+
+export interface SheetUiExtensions {
+  dropdowns?: SheetDropdownRule[];
+  dataBars?: SheetDataBarRule[];
+  filters?: string[];
+  hyperlinks?: SheetHyperlinkSpec[];
 }
 
 export interface CellStyleInput {
@@ -102,8 +155,10 @@ export interface CellStyleInput {
   fontColor?: string;
   bgColor?: string;
   align?: 'left' | 'center' | 'right';
+  verticalAlign?: 'top' | 'middle' | 'bottom';
   wrap?: boolean;
   numberFormat?: string;
+  borders?: CellBordersInput;
 }
 
 export interface CellInput {
@@ -117,7 +172,16 @@ export interface SheetSeedInput {
   rows?: Array<Array<string | number | boolean | null | CellInput>>;
   cells?: Record<string, string | number | boolean | null | CellInput>;
   columnWidths?: Record<string, number>;
+  rowHeights?: Record<string, number>;
+  merges?: string[];
   freezeHeaderRow?: boolean;
+  showGridlines?: boolean;
+  showHeaders?: boolean;
+  tabColor?: string;
+  dropdowns?: SheetDropdownRule[];
+  dataBars?: SheetDataBarRule[];
+  filters?: string[];
+  hyperlinks?: SheetHyperlinkSpec[];
 }
 
 export interface CellSetEntry {
@@ -149,7 +213,16 @@ export type SheetPatchOp =
       rows?: Array<Array<string | number | boolean | null | CellInput>>;
       cells?: Record<string, string | number | boolean | null | CellInput>;
       columnWidths?: Record<string, number>;
+      rowHeights?: Record<string, number>;
+      merges?: string[];
       freezeHeaderRow?: boolean;
+      showGridlines?: boolean;
+      showHeaders?: boolean;
+      tabColor?: string;
+      dropdowns?: SheetDropdownRule[];
+      dataBars?: SheetDataBarRule[];
+      filters?: string[];
+      hyperlinks?: SheetHyperlinkSpec[];
     }
   | {
       op: 'rename_sheet';
@@ -164,6 +237,32 @@ export type SheetPatchOp =
       op: 'set_column_widths';
       sheet: string;
       widths: Record<string, number>;
+    }
+  | {
+      op: 'set_row_heights';
+      sheet: string;
+      heights: Record<string, number>;
+    }
+  | {
+      op: 'merge_cells';
+      sheet: string;
+      ranges: string[];
+    }
+  | {
+      op: 'set_sheet_view';
+      sheet: string;
+      showGridlines?: boolean;
+      showHeaders?: boolean;
+      tabColor?: string;
+      freezeHeaderRow?: boolean;
+      dropdowns?: SheetDropdownRule[];
+      dataBars?: SheetDataBarRule[];
+      filters?: string[];
+      hyperlinks?: SheetHyperlinkSpec[];
+    }
+  | {
+      op: 'set_workbook_view';
+      viewMode: 'grid' | 'app';
     };
 
 export interface HumanCellLock {

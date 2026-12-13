@@ -185,3 +185,76 @@ test('human edit tracking locks edited cells without locking formula recalcs, an
   assert.equal(ws.cellData['2']['3'].v, 180, 'Formula D3 recalculated');
   assert.equal(ws.cellData['3']['3'].v, 50, 'Appended row formula D4 calculated');
 });
+
+test('system-UI layout props, SUMIFS/COUNTIFS/AVERAGEIFS/REPT formulas, and XLSX merges/borders round-trip cleanly', async () => {
+  const wb = createWorkbookData('ERP System', [
+    {
+      name: 'Dashboard',
+      showGridlines: false,
+      showHeaders: false,
+      tabColor: '#0F172A',
+      merges: ['A1:D1'],
+      rowHeights: { '1': 44, '2': 30 },
+      rows: [
+        [
+          {
+            value: 'Mini ERP Cockpit',
+            style: {
+              bold: true,
+              fontSize: 15,
+              bgColor: '#0F172A',
+              fontColor: '#FFFFFF',
+              verticalAlign: 'middle',
+              borders: { all: '#CBD5E1' },
+            },
+          },
+        ],
+        [
+          '=SUMIFS(Orders!C2:C5,Orders!A2:A5,"East",Orders!B2:B5,"Paid")',
+          '=COUNTIFS(Orders!A2:A5,"East",Orders!B2:B5,"Paid")',
+          '=AVERAGEIFS(Orders!C2:C5,Orders!A2:A5,"East",Orders!B2:B5,"Paid")',
+          '=REPT("#",4)',
+        ],
+      ],
+    },
+    {
+      name: 'Orders',
+      rows: [
+        ['Region', 'Status', 'Total'],
+        ['East', 'Paid', 100],
+        ['East', 'Paid', 200],
+        ['East', 'Pending', 400],
+        ['West', 'Paid', 500],
+      ],
+    },
+  ]);
+
+  const dash = wb.sheets[wb.sheetOrder[0]];
+  assert.equal(dash.showGridlines, 0);
+  assert.equal(dash.rowHeader?.hidden, 1);
+  assert.equal(dash.columnHeader?.hidden, 1);
+  assert.equal(dash.rowData?.['0']?.h, 44);
+  assert.deepEqual(dash.mergeData?.[0], { startRow: 0, endRow: 0, startColumn: 0, endColumn: 3 });
+  assert.equal(dash.cellData['1']['0'].v, 300);
+  assert.equal(dash.cellData['1']['1'].v, 2);
+  assert.equal(dash.cellData['1']['2'].v, 150);
+  assert.equal(dash.cellData['1']['3'].v, '####');
+
+  const bytes = await exportXlsxBuffer(wb);
+  const reimported = await importXlsxBuffer(bytes);
+  const rd = reimported.sheets[reimported.sheetOrder[0]];
+  assert.equal(rd.showGridlines, 0);
+  assert.equal(rd.mergeData?.length, 1);
+  assert.ok((rd.rowData?.['0']?.h ?? 0) >= 40);
+  assert.deepEqual((rd.cellData['0']['0'].s as { bd?: unknown })?.bd !== undefined, true);
+
+  const patched = applyPatchOps(wb, [
+    { op: 'set_workbook_view', viewMode: 'app' },
+    { op: 'set_sheet_view', sheet: 'Orders', filters: ['A1:C5'] },
+    { op: 'set_row_heights', sheet: 'Orders', heights: { '1': 34 } },
+    { op: 'merge_cells', sheet: 'Orders', ranges: ['A6:B6'] },
+  ]);
+  assert.equal(patched.custom?.viewMode, 'app');
+  assert.equal(patched.sheets[patched.sheetOrder[1]].rowData?.['0']?.h, 34);
+  assert.equal(patched.sheets[patched.sheetOrder[1]].mergeData?.length, 1);
+});

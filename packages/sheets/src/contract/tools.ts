@@ -4,6 +4,56 @@ import type { SheetPatchOp, SheetSeedInput } from './types.ts';
 
 export const DOC_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
+const borderSideSchema = {
+  oneOf: [
+    { type: 'string', pattern: '^#[0-9a-fA-F]{6}$' },
+    {
+      type: 'object',
+      properties: {
+        color: { type: 'string', pattern: '^#[0-9a-fA-F]{6}$' },
+        style: { type: 'string', enum: ['thin', 'medium', 'dashed'] },
+      },
+      additionalProperties: false,
+    },
+  ],
+};
+
+const dropdownSchema = {
+  type: 'object',
+  properties: {
+    range: { type: 'string', minLength: 2, maxLength: 32 },
+    values: { type: 'array', minItems: 1, maxItems: 200, items: { type: 'string', maxLength: 120 } },
+  },
+  required: ['range', 'values'],
+  additionalProperties: false,
+};
+
+const dataBarSchema = {
+  type: 'object',
+  properties: {
+    range: { type: 'string', minLength: 2, maxLength: 32 },
+    color: { type: 'string', pattern: '^#[0-9a-fA-F]{6}$' },
+    negativeColor: { type: 'string', pattern: '^#[0-9a-fA-F]{6}$' },
+    min: { type: 'number' },
+    max: { type: 'number' },
+    showValue: { type: 'boolean' },
+  },
+  required: ['range'],
+  additionalProperties: false,
+};
+
+const hyperlinkSchema = {
+  type: 'object',
+  properties: {
+    cell: { type: 'string', minLength: 2, maxLength: 12 },
+    sheet: { type: 'string', minLength: 1, maxLength: 64 },
+    label: { type: 'string', maxLength: 120 },
+    tooltip: { type: 'string', maxLength: 200 },
+  },
+  required: ['cell', 'sheet'],
+  additionalProperties: false,
+};
+
 const cellStyleSchema = {
   type: 'object',
   properties: {
@@ -13,8 +63,20 @@ const cellStyleSchema = {
     fontColor: { type: 'string', pattern: '^#[0-9a-fA-F]{6}$' },
     bgColor: { type: 'string', pattern: '^#[0-9a-fA-F]{6}$' },
     align: { type: 'string', enum: ['left', 'center', 'right'] },
+    verticalAlign: { type: 'string', enum: ['top', 'middle', 'bottom'] },
     wrap: { type: 'boolean' },
     numberFormat: { type: 'string', maxLength: 64 },
+    borders: {
+      type: 'object',
+      properties: {
+        top: borderSideSchema,
+        right: borderSideSchema,
+        bottom: borderSideSchema,
+        left: borderSideSchema,
+        all: borderSideSchema,
+      },
+      additionalProperties: false,
+    },
   },
   additionalProperties: false,
 };
@@ -43,10 +105,28 @@ const sheetSeedSchema = {
     },
     columnWidths: {
       type: 'object',
-      description: 'Map of column letter (e.g. "A") to pixel width (20-1200)',
-      additionalProperties: { type: 'number', minimum: 20, maximum: 1200 },
+      description: 'Map of column letter (e.g. "A") to pixel width (8-1200)',
+      additionalProperties: { type: 'number', minimum: 8, maximum: 1200 },
+    },
+    rowHeights: {
+      type: 'object',
+      description: 'Map of 1-based row number (e.g. "1") to pixel height (12-400)',
+      additionalProperties: { type: 'number', minimum: 12, maximum: 400 },
+    },
+    merges: {
+      type: 'array',
+      maxItems: 500,
+      items: { type: 'string', minLength: 3, maxLength: 32 },
+      description: 'Merged A1 ranges such as ["B2:E2", "B4:D4"]',
     },
     freezeHeaderRow: { type: 'boolean' },
+    showGridlines: { type: 'boolean', description: 'Show worksheet gridlines (false creates clean app dashboard canvas)' },
+    showHeaders: { type: 'boolean', description: 'Show row numbers and A/B/C column headers (false creates clean system screen)' },
+    tabColor: { type: 'string', pattern: '^#[0-9a-fA-F]{6}$' },
+    dropdowns: { type: 'array', maxItems: 50, items: dropdownSchema },
+    dataBars: { type: 'array', maxItems: 50, items: dataBarSchema },
+    filters: { type: 'array', maxItems: 10, items: { type: 'string', minLength: 3, maxLength: 32 } },
+    hyperlinks: { type: 'array', maxItems: 100, items: hyperlinkSchema },
   },
   required: ['name'],
   additionalProperties: false,
@@ -65,6 +145,10 @@ const patchOpSchema = {
         'rename_sheet',
         'delete_sheet',
         'set_column_widths',
+        'set_row_heights',
+        'merge_cells',
+        'set_sheet_view',
+        'set_workbook_view',
       ],
     },
     sheet: { type: 'string', minLength: 1, maxLength: 64, description: 'Target worksheet name or id' },
@@ -97,13 +181,39 @@ const patchOpSchema = {
     },
     widths: {
       type: 'object',
-      additionalProperties: { type: 'number', minimum: 20, maximum: 1200 },
+      additionalProperties: { type: 'number', minimum: 8, maximum: 1200 },
+    },
+    heights: {
+      type: 'object',
+      additionalProperties: { type: 'number', minimum: 12, maximum: 400 },
+    },
+    ranges: {
+      type: 'array',
+      maxItems: 500,
+      items: { type: 'string', minLength: 3, maxLength: 32 },
     },
     columnWidths: {
       type: 'object',
-      additionalProperties: { type: 'number', minimum: 20, maximum: 1200 },
+      additionalProperties: { type: 'number', minimum: 8, maximum: 1200 },
+    },
+    rowHeights: {
+      type: 'object',
+      additionalProperties: { type: 'number', minimum: 12, maximum: 400 },
+    },
+    merges: {
+      type: 'array',
+      maxItems: 500,
+      items: { type: 'string', minLength: 3, maxLength: 32 },
     },
     freezeHeaderRow: { type: 'boolean' },
+    showGridlines: { type: 'boolean' },
+    showHeaders: { type: 'boolean' },
+    tabColor: { type: 'string', pattern: '^#[0-9a-fA-F]{6}$' },
+    dropdowns: { type: 'array', maxItems: 50, items: dropdownSchema },
+    dataBars: { type: 'array', maxItems: 50, items: dataBarSchema },
+    filters: { type: 'array', maxItems: 10, items: { type: 'string', minLength: 3, maxLength: 32 } },
+    hyperlinks: { type: 'array', maxItems: 100, items: hyperlinkSchema },
+    viewMode: { type: 'string', enum: ['grid', 'app'] },
   },
   required: ['op'],
   additionalProperties: false,
@@ -147,6 +257,11 @@ export function sheetTools(): HostedToolDescriptor[] {
             minItems: 1,
             maxItems: 32,
             items: sheetSeedSchema,
+          },
+          viewMode: {
+            type: 'string',
+            enum: ['grid', 'app'],
+            description: 'Optional initial UI display mode ("app" hides editor ribbon/formula bar for clean system dashboards)',
           },
           savePath: {
             type: 'string',
@@ -245,6 +360,26 @@ function bad(message: string): Error & { status: number; reason: string } {
   return Object.assign(new Error(message), { status: 400, reason: 'invalid_input' });
 }
 
+function extractSheetExtras(s: Record<string, unknown>) {
+  return {
+    ...(s.columnWidths && typeof s.columnWidths === 'object' && !Array.isArray(s.columnWidths)
+      ? { columnWidths: s.columnWidths as Record<string, number> }
+      : {}),
+    ...(s.rowHeights && typeof s.rowHeights === 'object' && !Array.isArray(s.rowHeights)
+      ? { rowHeights: s.rowHeights as Record<string, number> }
+      : {}),
+    ...(Array.isArray(s.merges) ? { merges: s.merges.filter((m): m is string => typeof m === 'string') } : {}),
+    ...(typeof s.freezeHeaderRow === 'boolean' ? { freezeHeaderRow: s.freezeHeaderRow } : {}),
+    ...(typeof s.showGridlines === 'boolean' ? { showGridlines: s.showGridlines } : {}),
+    ...(typeof s.showHeaders === 'boolean' ? { showHeaders: s.showHeaders } : {}),
+    ...(typeof s.tabColor === 'string' ? { tabColor: s.tabColor } : {}),
+    ...(Array.isArray(s.dropdowns) ? { dropdowns: s.dropdowns as SheetSeedInput['dropdowns'] } : {}),
+    ...(Array.isArray(s.dataBars) ? { dataBars: s.dataBars as SheetSeedInput['dataBars'] } : {}),
+    ...(Array.isArray(s.filters) ? { filters: s.filters.filter((f): f is string => typeof f === 'string') } : {}),
+    ...(Array.isArray(s.hyperlinks) ? { hyperlinks: s.hyperlinks as SheetSeedInput['hyperlinks'] } : {}),
+  };
+}
+
 export function validateSheetSeeds(raw: unknown): SheetSeedInput[] {
   if (raw === undefined) return [];
   if (!Array.isArray(raw) || raw.length > 32) throw bad('sheets must be an array of at most 32 worksheets');
@@ -266,10 +401,7 @@ export function validateSheetSeeds(raw: unknown): SheetSeedInput[] {
       name: s.name.trim(),
       ...(s.rows !== undefined ? { rows: s.rows as SheetSeedInput['rows'] } : {}),
       ...(s.cells !== undefined ? { cells: s.cells as SheetSeedInput['cells'] } : {}),
-      ...(s.columnWidths && typeof s.columnWidths === 'object' && !Array.isArray(s.columnWidths)
-        ? { columnWidths: s.columnWidths as Record<string, number> }
-        : {}),
-      ...(typeof s.freezeHeaderRow === 'boolean' ? { freezeHeaderRow: s.freezeHeaderRow } : {}),
+      ...extractSheetExtras(s),
     };
   });
 }
@@ -337,10 +469,7 @@ export function validatePatchOps(raw: unknown): SheetPatchOp[] {
           ...(o.cells && typeof o.cells === 'object' && !Array.isArray(o.cells)
             ? { cells: o.cells as Record<string, string | number | boolean | null> }
             : {}),
-          ...(o.columnWidths && typeof o.columnWidths === 'object'
-            ? { columnWidths: o.columnWidths as Record<string, number> }
-            : {}),
-          ...(typeof o.freezeHeaderRow === 'boolean' ? { freezeHeaderRow: o.freezeHeaderRow } : {}),
+          ...extractSheetExtras(o),
         });
         break;
       }
@@ -363,6 +492,49 @@ export function validatePatchOps(raw: unknown): SheetPatchOp[] {
           throw bad(`ops[${idx}].widths object is required`);
         }
         out.push({ op: 'set_column_widths', sheet: o.sheet.trim(), widths: o.widths as Record<string, number> });
+        break;
+      }
+      case 'set_row_heights': {
+        if (typeof o.sheet !== 'string' || !o.sheet.trim()) throw bad(`ops[${idx}].sheet is required`);
+        if (!o.heights || typeof o.heights !== 'object' || Array.isArray(o.heights)) {
+          throw bad(`ops[${idx}].heights object is required`);
+        }
+        out.push({ op: 'set_row_heights', sheet: o.sheet.trim(), heights: o.heights as Record<string, number> });
+        break;
+      }
+      case 'merge_cells': {
+        if (typeof o.sheet !== 'string' || !o.sheet.trim()) throw bad(`ops[${idx}].sheet is required`);
+        if (!Array.isArray(o.ranges) || o.ranges.length < 1) {
+          throw bad(`ops[${idx}].ranges must be a non-empty array`);
+        }
+        out.push({
+          op: 'merge_cells',
+          sheet: o.sheet.trim(),
+          ranges: o.ranges.filter((r): r is string => typeof r === 'string'),
+        });
+        break;
+      }
+      case 'set_sheet_view': {
+        if (typeof o.sheet !== 'string' || !o.sheet.trim()) throw bad(`ops[${idx}].sheet is required`);
+        out.push({
+          op: 'set_sheet_view',
+          sheet: o.sheet.trim(),
+          ...(typeof o.showGridlines === 'boolean' ? { showGridlines: o.showGridlines } : {}),
+          ...(typeof o.showHeaders === 'boolean' ? { showHeaders: o.showHeaders } : {}),
+          ...(typeof o.tabColor === 'string' ? { tabColor: o.tabColor } : {}),
+          ...(typeof o.freezeHeaderRow === 'boolean' ? { freezeHeaderRow: o.freezeHeaderRow } : {}),
+          ...(Array.isArray(o.dropdowns) ? { dropdowns: o.dropdowns as SheetSeedInput['dropdowns'] } : {}),
+          ...(Array.isArray(o.dataBars) ? { dataBars: o.dataBars as SheetSeedInput['dataBars'] } : {}),
+          ...(Array.isArray(o.filters) ? { filters: o.filters.filter((f): f is string => typeof f === 'string') } : {}),
+          ...(Array.isArray(o.hyperlinks) ? { hyperlinks: o.hyperlinks as SheetSeedInput['hyperlinks'] } : {}),
+        });
+        break;
+      }
+      case 'set_workbook_view': {
+        if (o.viewMode !== 'grid' && o.viewMode !== 'app') {
+          throw bad(`ops[${idx}].viewMode must be "grid" or "app"`);
+        }
+        out.push({ op: 'set_workbook_view', viewMode: o.viewMode });
         break;
       }
       default:

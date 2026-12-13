@@ -746,6 +746,9 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
             : fail('title is required (1-120 chars)', 400, 'invalid_input');
         const seeds = validateSheetSeeds(input.sheets);
         const wb = createWorkbookData(title, seeds);
+        if (input.viewMode === 'app' || input.viewMode === 'grid') {
+          wb.custom = { ...(wb.custom ?? {}), viewMode: input.viewMode };
+        }
         const record = await createAndStoreRecord(title, wb, {
           batchKind: 'agent',
           batchTitle: `Created ${title}`,
@@ -899,6 +902,9 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
         const wb = input.workbook
           ? normalizeWorkbookData(input.workbook, title)
           : createWorkbookData(title, validateSheetSeeds(input.sheets));
+        if (input.viewMode === 'app' || input.viewMode === 'grid') {
+          wb.custom = { ...(wb.custom ?? {}), viewMode: input.viewMode };
+        }
         const created = await createAndStoreRecord(title, wb, {
           batchKind: 'human',
           batchTitle: `Created ${title}`,
@@ -970,6 +976,19 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
           fail('workbook snapshot is required', 400, 'invalid_input');
         }
         const nextWb = normalizeWorkbookData(input.workbook, record.title);
+        if (!nextWb.custom?.viewMode && record.workbook.custom?.viewMode) {
+          nextWb.custom = { ...(nextWb.custom ?? {}), viewMode: record.workbook.custom.viewMode };
+        }
+        for (const sid of nextWb.sheetOrder) {
+          const prevSheet = record.workbook.sheets[sid];
+          const nextSheet = nextWb.sheets[sid];
+          if (!prevSheet || !nextSheet) continue;
+          if (!nextSheet.custom?.piSystem && prevSheet.custom?.piSystem) {
+            nextSheet.custom = { ...(nextSheet.custom ?? {}), piSystem: structuredClone(prevSheet.custom.piSystem) };
+          }
+          if (!nextSheet.rowHeader && prevSheet.rowHeader) nextSheet.rowHeader = structuredClone(prevSheet.rowHeader);
+          if (!nextSheet.columnHeader && prevSheet.columnHeader) nextSheet.columnHeader = structuredClone(prevSheet.columnHeader);
+        }
         const explicitTargets = Array.isArray(input.editedCells)
           ? (input.editedCells as Array<{ sheetId?: unknown; row?: unknown; col?: unknown }>)
               .filter(

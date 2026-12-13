@@ -9,6 +9,7 @@ import type {
   SheetWorkbookData,
   SheetWorksheetData,
 } from '../contract/types.ts';
+import { parseRange } from './a1.ts';
 import { recalculateWorkbook } from './formula.ts';
 import { makeSheetId, sanitizeSheetName } from './model.ts';
 
@@ -28,6 +29,13 @@ function hexToArgb(hex?: string): string | undefined {
   return undefined;
 }
 
+function excelBorderStyleToUniver(side?: Partial<ExcelJS.Border>) {
+  if (!side || !side.style) return undefined;
+  const s = side.style === 'medium' || side.style === 'thick' ? 8 : side.style === 'dashed' || side.style === 'dotted' ? 3 : 1;
+  const rgb = normalizeArgbToHex(side.color?.argb) ?? '#CBD5E1';
+  return { s, cl: { rgb } };
+}
+
 function excelCellStyleToUniver(cell: ExcelJS.Cell): SheetStyleData | undefined {
   const style: SheetStyleData = {};
   if (cell.font) {
@@ -45,12 +53,34 @@ function excelCellStyleToUniver(cell: ExcelJS.Cell): SheetStyleData | undefined 
     if (cell.alignment.horizontal === 'left') style.ht = 1;
     else if (cell.alignment.horizontal === 'center') style.ht = 2;
     else if (cell.alignment.horizontal === 'right') style.ht = 3;
+    if (cell.alignment.vertical === 'top') style.vt = 1;
+    else if (cell.alignment.vertical === 'middle') style.vt = 2;
+    else if (cell.alignment.vertical === 'bottom') style.vt = 3;
     if (cell.alignment.wrapText) style.tb = 3;
+  }
+  if (cell.border) {
+    const bd: NonNullable<SheetStyleData['bd']> = {};
+    const t = excelBorderStyleToUniver(cell.border.top);
+    const r = excelBorderStyleToUniver(cell.border.right);
+    const b = excelBorderStyleToUniver(cell.border.bottom);
+    const l = excelBorderStyleToUniver(cell.border.left);
+    if (t) bd.t = t;
+    if (r) bd.r = r;
+    if (b) bd.b = b;
+    if (l) bd.l = l;
+    if (Object.keys(bd).length > 0) style.bd = bd;
   }
   if (typeof cell.numFmt === 'string' && cell.numFmt && cell.numFmt !== 'General') {
     style.n = { pattern: cell.numFmt };
   }
   return Object.keys(style).length > 0 ? style : undefined;
+}
+
+function toExcelBorderSide(side?: { s?: number; cl?: { rgb?: string } }): Partial<ExcelJS.Border> | undefined {
+  if (!side) return undefined;
+  const style: ExcelJS.BorderStyle = side.s === 8 ? 'medium' : side.s === 3 ? 'dashed' : 'thin';
+  const argb = hexToArgb(side.cl?.rgb);
+  return argb ? { style, color: { argb } } : { style };
 }
 
 function applyUniverStyleToExcelCell(
@@ -82,8 +112,24 @@ function applyUniverStyleToExcelCell(
   if (style.ht === 1) alignment.horizontal = 'left';
   else if (style.ht === 2) alignment.horizontal = 'center';
   else if (style.ht === 3) alignment.horizontal = 'right';
+  if (style.vt === 1) alignment.vertical = 'top';
+  else if (style.vt === 2) alignment.vertical = 'middle';
+  else if (style.vt === 3) alignment.vertical = 'bottom';
   if (style.tb === 3) alignment.wrapText = true;
   if (Object.keys(alignment).length > 0) cell.alignment = alignment;
+
+  if (style.bd) {
+    const border: Partial<ExcelJS.Borders> = {};
+    const t = toExcelBorderSide(style.bd.t);
+    const r = toExcelBorderSide(style.bd.r);
+    const b = toExcelBorderSide(style.bd.b);
+    const l = toExcelBorderSide(style.bd.l);
+    if (t) border.top = t;
+    if (r) border.right = r;
+    if (b) border.bottom = b;
+    if (l) border.left = l;
+    if (Object.keys(border).length > 0) cell.border = border;
+  }
 
   if (style.n?.pattern) cell.numFmt = style.n.pattern;
 }
@@ -106,6 +152,7 @@ export async function importXlsxBuffer(
     const name = sanitizeSheetName(ws.name || `Sheet${idx + 1}`, usedNames);
     const cellData: SheetWorksheetData['cellData'] = {};
     const columnData: Record<string, { w?: number }> = {};
+    const rowData: Record<string, { h?: number }> = {};
 
     ws.columns.forEach((col, cIdx) => {
       if (typeof col.width === 'number' && Number.isFinite(col.width) && col.width > 0) {
@@ -119,6 +166,9 @@ export async function importXlsxBuffer(
     ws.eachRow({ includeEmpty: false }, (row, rowNumber) => {
       const rIdx = rowNumber - 1;
       maxRow = Math.max(maxRow, rIdx);
+      if (typeof row.height === 'number' && Number.isFinite(row.height) && row.height > 0) {
+        rowData[String(rIdx)] = { h: Math.round(row.height / 0.75) };
+      }
       const rowMap: Record<string, SheetCellData> = {};
 
       row.eachCell({ includeEmpty: false }, (cell, colNumber) => {
@@ -179,6 +229,14 @@ export async function importXlsxBuffer(
       if (Object.keys(rowMap).length > 0) cellData[String(rIdx)] = rowMap;
     });
 
+    const mergeRangesRaw = (ws.model as { merges?: string[] })?.merges ?? [];
+    const mergeData = Array.isArray(mergeRangesRaw)
+      ? mergeRangesRaw.map((rangeStr) => {
+          const p = parseRange(rangeStr);
+          return { startRow: p.startRow, endRow: p.endRow, startColumn: p.startCol, endColumn: p.endCol };
+        })
+      : [];
+
     const view = ws.views?.[0];
     const freeze =
       view && view.state === 'frozen' && ((view.ySplit ?? 0) > 0 || (view.xSplit ?? 0) > 0)
@@ -198,8 +256,10 @@ export async function importXlsxBuffer(
       columnCount: Math.max(26, maxCol + 6),
       defaultColumnWidth: 112,
       defaultRowHeight: 26,
-      showGridlines: 1,
+      showGridlines: view?.showGridLines === false ? 0 : 1,
       ...(freeze ? { freeze } : {}),
+      ...(mergeData.length > 0 ? { mergeData } : {}),
+      ...(Object.keys(rowData).length > 0 ? { rowData } : {}),
       cellData,
       columnData,
     };
@@ -241,10 +301,35 @@ export async function exportXlsxBuffer(workbook: SheetWorkbookData): Promise<Uin
   for (const sheetId of evaluated.sheetOrder) {
     const src = evaluated.sheets[sheetId];
     if (!src) continue;
-    const ws = wb.addWorksheet(src.name.slice(0, 31) || 'Sheet');
+    const ws = wb.addWorksheet(src.name.slice(0, 31) || 'Sheet', {
+      ...(src.tabColor ? { properties: { tabColor: { argb: hexToArgb(src.tabColor) } } } : {}),
+      views: [
+        {
+          ...(src.freeze && (src.freeze.xSplit > 0 || src.freeze.ySplit > 0)
+            ? { state: 'frozen' as const, xSplit: src.freeze.xSplit, ySplit: src.freeze.ySplit }
+            : {}),
+          showGridLines: src.showGridlines !== 0,
+        },
+      ],
+    });
 
-    if (src.freeze && (src.freeze.xSplit > 0 || src.freeze.ySplit > 0)) {
-      ws.views = [{ state: 'frozen', xSplit: src.freeze.xSplit, ySplit: src.freeze.ySplit }];
+    if (src.rowData) {
+      for (const [rKey, rowDef] of Object.entries(src.rowData)) {
+        const rowIdx = Number.parseInt(rKey, 10);
+        if (Number.isInteger(rowIdx) && rowIdx >= 0 && typeof rowDef?.h === 'number' && rowDef.h > 0) {
+          ws.getRow(rowIdx + 1).height = Math.max(10, Math.round(rowDef.h * 0.75 * 10) / 10);
+        }
+      }
+    }
+
+    if (Array.isArray(src.mergeData)) {
+      for (const m of src.mergeData) {
+        try {
+          ws.mergeCells(m.startRow + 1, m.startColumn + 1, m.endRow + 1, m.endColumn + 1);
+        } catch {
+          // Ignore invalid or overlapping merge ranges during export
+        }
+      }
     }
 
     if (src.columnData) {

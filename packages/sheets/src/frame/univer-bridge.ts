@@ -1,15 +1,32 @@
 /**
  * Univer Sheets browser bridge built strictly on open-source Apache-2.0
- * @univerjs/presets + @univerjs/preset-sheets-core.
+ * @univerjs/presets + core/data-validation/conditional-formatting/filter/hyper-link presets.
  * Handles offline initialization, theme/locale sync, snapshot load/save,
+ * interactive dropdowns / data bars / filters / sheet navigation links,
  * formula recalculation, and user-mutation tracking for human-edit cell locks.
  */
 import '@univerjs/preset-sheets-core/lib/index.css';
+import '@univerjs/preset-sheets-data-validation/lib/index.css';
+import '@univerjs/preset-sheets-conditional-formatting/lib/index.css';
+import '@univerjs/preset-sheets-filter/lib/index.css';
+import '@univerjs/preset-sheets-hyper-link/lib/index.css';
 import { UniverSheetsCorePreset } from '@univerjs/preset-sheets-core';
 import UniverPresetSheetsCoreEnUS from '@univerjs/preset-sheets-core/locales/en-US';
 import UniverPresetSheetsCoreZhCN from '@univerjs/preset-sheets-core/locales/zh-CN';
+import { UniverSheetsDataValidationPreset } from '@univerjs/preset-sheets-data-validation';
+import UniverPresetSheetsDataValidationEnUS from '@univerjs/preset-sheets-data-validation/locales/en-US';
+import UniverPresetSheetsDataValidationZhCN from '@univerjs/preset-sheets-data-validation/locales/zh-CN';
+import { CFValueType, UniverSheetsConditionalFormattingPreset } from '@univerjs/preset-sheets-conditional-formatting';
+import UniverPresetSheetsConditionalFormattingEnUS from '@univerjs/preset-sheets-conditional-formatting/locales/en-US';
+import UniverPresetSheetsConditionalFormattingZhCN from '@univerjs/preset-sheets-conditional-formatting/locales/zh-CN';
+import { UniverSheetsFilterPreset } from '@univerjs/preset-sheets-filter';
+import UniverPresetSheetsFilterEnUS from '@univerjs/preset-sheets-filter/locales/en-US';
+import UniverPresetSheetsFilterZhCN from '@univerjs/preset-sheets-filter/locales/zh-CN';
+import { UniverSheetsHyperLinkPreset } from '@univerjs/preset-sheets-hyper-link';
+import UniverPresetSheetsHyperLinkEnUS from '@univerjs/preset-sheets-hyper-link/locales/en-US';
+import UniverPresetSheetsHyperLinkZhCN from '@univerjs/preset-sheets-hyper-link/locales/zh-CN';
 import { createUniver, defaultTheme, LocaleType, mergeLocales } from '@univerjs/presets';
-import type { SheetWorkbookData } from '../contract/types.ts';
+import type { SheetUiExtensions, SheetWorkbookData } from '../contract/types.ts';
 
 export interface EditedCellCoord {
   sheetId: string;
@@ -74,8 +91,20 @@ export class UniverSheetBridge {
     const { univer, univerAPI } = createUniver({
       locale: univerLocale,
       locales: {
-        [LocaleType.EN_US]: mergeLocales(UniverPresetSheetsCoreEnUS),
-        [LocaleType.ZH_CN]: mergeLocales(UniverPresetSheetsCoreZhCN),
+        [LocaleType.EN_US]: mergeLocales(
+          UniverPresetSheetsCoreEnUS,
+          UniverPresetSheetsDataValidationEnUS,
+          UniverPresetSheetsConditionalFormattingEnUS,
+          UniverPresetSheetsFilterEnUS,
+          UniverPresetSheetsHyperLinkEnUS,
+        ),
+        [LocaleType.ZH_CN]: mergeLocales(
+          UniverPresetSheetsCoreZhCN,
+          UniverPresetSheetsDataValidationZhCN,
+          UniverPresetSheetsConditionalFormattingZhCN,
+          UniverPresetSheetsFilterZhCN,
+          UniverPresetSheetsHyperLinkZhCN,
+        ),
       },
       theme: defaultTheme,
       darkMode: options.darkMode,
@@ -92,6 +121,10 @@ export class UniverSheetBridge {
             zoomSlider: true,
           },
         }),
+        UniverSheetsDataValidationPreset(),
+        UniverSheetsConditionalFormattingPreset(),
+        UniverSheetsFilterPreset(),
+        UniverSheetsHyperLinkPreset(),
       ],
     });
 
@@ -106,7 +139,7 @@ export class UniverSheetBridge {
         const id = typeof ev?.id === 'string' ? ev.id : '';
         if (!id) return;
         if (ev.options?.onlyLocal || ev.options?.fromCollab) return;
-        // Ignore formula calculation engine's automatic cached-value writes
+        // Ignore formula calculation engine and decorative extension setup mutations
         if (id.includes('formula') || id.includes('calculation') || id.startsWith('doc.mutation.')) return;
         if (TRACKED_MUTATION_PREFIXES.some((prefix) => id === prefix || id.startsWith(prefix))) {
           const editedCells = extractEditedCells(ev.params);
@@ -116,10 +149,121 @@ export class UniverSheetBridge {
     }
   }
 
+  private async applyUiExtensions(snapshot: SheetWorkbookData): Promise<void> {
+    if (this.disposed) return;
+    const fWorkbook = this.univerAPI.getActiveWorkbook();
+    if (!fWorkbook) return;
+
+    for (const sheetId of snapshot.sheetOrder) {
+      const sheetMeta = snapshot.sheets[sheetId];
+      if (!sheetMeta) continue;
+      const fSheet = fWorkbook.getSheetBySheetId(sheetId) ?? fWorkbook.getSheetByName(sheetMeta.name);
+      if (!fSheet) continue;
+
+      if (sheetMeta.showGridlines === 0) {
+        try {
+          fSheet.setHiddenGridlines(true);
+        } catch {
+          // Non-fatal
+        }
+      }
+
+      const ext = sheetMeta.custom?.piSystem as SheetUiExtensions | undefined;
+      if (!ext) continue;
+
+      if (Array.isArray(ext.dropdowns)) {
+        for (const dv of ext.dropdowns) {
+          try {
+            const rule = this.univerAPI
+              .newDataValidation()
+              .requireValueInList(dv.values)
+              .setOptions({ showDropDown: true, showErrorMessage: false })
+              .build();
+            fSheet.getRange(dv.range).setDataValidation(rule);
+          } catch {
+            // Non-fatal
+          }
+        }
+      }
+
+      if (Array.isArray(ext.dataBars)) {
+        for (const bar of ext.dataBars) {
+          try {
+            const rule = fSheet
+              .newConditionalFormattingRule()
+              .setDataBar({
+                min:
+                  typeof bar.min === 'number'
+                    ? { type: CFValueType.num, value: bar.min }
+                    : { type: CFValueType.min },
+                max:
+                  typeof bar.max === 'number'
+                    ? { type: CFValueType.num, value: bar.max }
+                    : { type: CFValueType.max },
+                positiveColor: bar.color ?? '#2563EB',
+                nativeColor: bar.negativeColor ?? '#EF4444',
+                isShowValue: bar.showValue !== false,
+                isGradient: false,
+              })
+              .setRanges([fSheet.getRange(bar.range).getRange()])
+              .build();
+            fSheet.addConditionalFormattingRule(rule);
+          } catch {
+            // Non-fatal
+          }
+        }
+      }
+
+      if (Array.isArray(ext.filters)) {
+        for (const filterRange of ext.filters) {
+          try {
+            const existing = fSheet.getFilter();
+            if (existing) existing.remove();
+            fSheet.getRange(filterRange).createFilter();
+          } catch {
+            // Non-fatal
+          }
+        }
+      }
+
+      if (Array.isArray(ext.hyperlinks)) {
+        for (const hl of ext.hyperlinks) {
+          try {
+            const targetSheet = fWorkbook.getSheetByName(hl.sheet);
+            if (!targetSheet) continue;
+            const url = targetSheet.getUrl();
+            const range = fSheet.getRange(hl.cell);
+            await range.setHyperLink(url, hl.label, hl.tooltip);
+            // Restore styled sidebar font color / remove harsh underline if cell had custom foreground style
+            const row = range.getRow();
+            const col = range.getColumn();
+            const cellStyleRef = sheetMeta.cellData?.[String(row)]?.[String(col)]?.s;
+            const resolvedStyle =
+              typeof cellStyleRef === 'string' ? snapshot.styles?.[cellStyleRef] : cellStyleRef;
+            if (resolvedStyle?.cl?.rgb) {
+              range.setFontColor(resolvedStyle.cl.rgb);
+            }
+          } catch {
+            // Non-fatal
+          }
+        }
+      }
+    }
+  }
+
   /** Load a workbook snapshot into Univer without triggering human-edit mutation callbacks. */
   loadSnapshot(snapshot: SheetWorkbookData): void {
     if (this.disposed) return;
     this.suppressDepth += 1;
+    let decremented = false;
+    const release = () => {
+      if (decremented) return;
+      decremented = true;
+      setTimeout(() => {
+        this.suppressDepth = Math.max(0, this.suppressDepth - 1);
+      }, 220);
+    };
+
     try {
       if (this.activeUnitId) {
         try {
@@ -130,7 +274,6 @@ export class UniverSheetBridge {
         this.activeUnitId = null;
       }
       const cloned = structuredClone(snapshot);
-      // Give each load a clean unitId matching snapshot.id
       const workbook = this.univerAPI.createWorkbook(cloned as unknown as Record<string, unknown>);
       this.activeUnitId = workbook?.getId?.() ?? cloned.id;
       try {
@@ -138,11 +281,10 @@ export class UniverSheetBridge {
       } catch {
         // Formula engine starts automatically if manual trigger is unavailable
       }
-    } finally {
-      // Allow async initial formula calculation microtasks to settle before tracking user edits
-      setTimeout(() => {
-        this.suppressDepth = Math.max(0, this.suppressDepth - 1);
-      }, 150);
+      void this.applyUiExtensions(cloned).finally(release);
+    } catch (err) {
+      release();
+      throw err;
     }
   }
 
@@ -173,6 +315,19 @@ export class UniverSheetBridge {
     if (!sheet) return false;
     const range = sheet.getRange(row, col, 1, 1);
     range.setValue(value);
+    return true;
+  }
+
+  /** Switch active worksheet tab cleanly from script or UI. */
+  activateSheet(sheetNameOrIndex: string | number): boolean {
+    const workbook = this.univerAPI.getActiveWorkbook();
+    if (!workbook) return false;
+    const sheet =
+      typeof sheetNameOrIndex === 'number'
+        ? workbook.getSheets()[sheetNameOrIndex]
+        : workbook.getSheetByName(sheetNameOrIndex);
+    if (!sheet) return false;
+    sheet.activate();
     return true;
   }
 

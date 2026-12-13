@@ -2,16 +2,19 @@
  * Univer IWorkbookData model helpers, human-edit lock tracking, and conflict-aware patching.
  */
 import type {
+  BorderSideInput,
   CellChangePreview,
   CellConflictDiff,
   CellInput,
   CellSnapshotSummary,
   CellStyleInput,
   HumanLockMap,
+  SheetBorderStyleData,
   SheetCellData,
   SheetPatchOp,
   SheetSeedInput,
   SheetStyleData,
+  SheetUiExtensions,
   SheetWorkbookData,
   SheetWorksheetData,
 } from '../contract/types.ts';
@@ -50,6 +53,16 @@ export function sanitizeSheetName(name: string, existingNames: Set<string>): str
   return `${cleaned.slice(0, 24)}-${Date.now().toString(36).slice(-4)}`;
 }
 
+function toBorderSide(side?: BorderSideInput): SheetBorderStyleData | undefined {
+  if (!side) return undefined;
+  if (typeof side === 'string') {
+    return /^#[0-9a-fA-F]{6}$/.test(side) ? { s: 1, cl: { rgb: side } } : undefined;
+  }
+  const s = side.style === 'medium' ? 8 : side.style === 'dashed' ? 3 : 1;
+  const color = typeof side.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(side.color) ? side.color : '#CBD5E1';
+  return { s, cl: { rgb: color } };
+}
+
 export function toStyleData(style?: CellStyleInput): SheetStyleData | undefined {
   if (!style) return undefined;
   const out: SheetStyleData = {};
@@ -67,9 +80,25 @@ export function toStyleData(style?: CellStyleInput): SheetStyleData | undefined 
   if (style.align === 'left') out.ht = 1;
   else if (style.align === 'center') out.ht = 2;
   else if (style.align === 'right') out.ht = 3;
+  if (style.verticalAlign === 'top') out.vt = 1;
+  else if (style.verticalAlign === 'middle') out.vt = 2;
+  else if (style.verticalAlign === 'bottom') out.vt = 3;
   if (style.wrap) out.tb = 3;
   if (typeof style.numberFormat === 'string' && style.numberFormat.trim()) {
     out.n = { pattern: style.numberFormat.trim().slice(0, 64) };
+  }
+  if (style.borders) {
+    const bd: NonNullable<SheetStyleData['bd']> = {};
+    const allSide = toBorderSide(style.borders.all);
+    const t = toBorderSide(style.borders.top) ?? allSide;
+    const r = toBorderSide(style.borders.right) ?? allSide;
+    const b = toBorderSide(style.borders.bottom) ?? allSide;
+    const l = toBorderSide(style.borders.left) ?? allSide;
+    if (t) bd.t = t;
+    if (r) bd.r = r;
+    if (b) bd.b = b;
+    if (l) bd.l = l;
+    if (Object.keys(bd).length > 0) out.bd = bd;
   }
   return Object.keys(out).length ? out : undefined;
 }
@@ -168,6 +197,19 @@ function setCellOnSheet(sheet: SheetWorksheetData, row: number, col: number, cel
   sheet.cellData[rKey][cKey] = cell;
 }
 
+function applySheetUiExtensions(sheet: SheetWorksheetData, ext: SheetUiExtensions) {
+  const prev = (sheet.custom?.piSystem as SheetUiExtensions | undefined) ?? {};
+  const next: SheetUiExtensions = {
+    ...(ext.dropdowns !== undefined ? { dropdowns: ext.dropdowns } : prev.dropdowns ? { dropdowns: prev.dropdowns } : {}),
+    ...(ext.dataBars !== undefined ? { dataBars: ext.dataBars } : prev.dataBars ? { dataBars: prev.dataBars } : {}),
+    ...(ext.filters !== undefined ? { filters: ext.filters } : prev.filters ? { filters: prev.filters } : {}),
+    ...(ext.hyperlinks !== undefined ? { hyperlinks: ext.hyperlinks } : prev.hyperlinks ? { hyperlinks: prev.hyperlinks } : {}),
+  };
+  if (Object.keys(next).length > 0) {
+    sheet.custom = { ...(sheet.custom ?? {}), piSystem: next };
+  }
+}
+
 export function createWorksheetFromSeed(
   seed: SheetSeedInput,
   id: string,
@@ -181,11 +223,19 @@ export function createWorksheetFromSeed(
     columnCount: DEFAULT_COL_COUNT,
     defaultColumnWidth: 112,
     defaultRowHeight: 26,
-    showGridlines: 1,
+    showGridlines: seed.showGridlines === false ? 0 : 1,
     cellData: {},
     columnData: {},
     rowData: {},
   };
+
+  if (seed.tabColor && /^#[0-9a-fA-F]{6}$/.test(seed.tabColor)) {
+    sheet.tabColor = seed.tabColor;
+  }
+  if (seed.showHeaders === false) {
+    sheet.rowHeader = { width: 46, hidden: 1 };
+    sheet.columnHeader = { height: 20, hidden: 1 };
+  }
 
   if (Array.isArray(seed.rows)) {
     seed.rows.forEach((row, rIdx) => {
@@ -207,7 +257,7 @@ export function createWorksheetFromSeed(
 
   if (seed.columnWidths && typeof seed.columnWidths === 'object') {
     for (const [colKey, width] of Object.entries(seed.columnWidths)) {
-      if (typeof width !== 'number' || !Number.isFinite(width) || width < 20 || width > 1200) continue;
+      if (typeof width !== 'number' || !Number.isFinite(width) || width < 8 || width > 1200) continue;
       const col = /^\d+$/.test(colKey) ? Number.parseInt(colKey, 10) : letterToCol(colKey);
       if (col >= 0 && col < MAX_COLS) {
         sheet.columnData![String(col)] = { w: Math.round(width) };
@@ -215,9 +265,33 @@ export function createWorksheetFromSeed(
     }
   }
 
+  if (seed.rowHeights && typeof seed.rowHeights === 'object') {
+    for (const [rowKey, height] of Object.entries(seed.rowHeights)) {
+      if (typeof height !== 'number' || !Number.isFinite(height) || height < 12 || height > 400) continue;
+      const rowNum = Number.parseInt(rowKey, 10);
+      if (Number.isInteger(rowNum) && rowNum >= 1 && rowNum <= MAX_ROWS) {
+        sheet.rowData![String(rowNum - 1)] = { h: Math.round(height) };
+      }
+    }
+  }
+
+  if (Array.isArray(seed.merges) && seed.merges.length > 0) {
+    sheet.mergeData = seed.merges.map((r) => {
+      const p = parseRange(r);
+      return { startRow: p.startRow, endRow: p.endRow, startColumn: p.startCol, endColumn: p.endCol };
+    });
+  }
+
   if (seed.freezeHeaderRow) {
     sheet.freeze = { xSplit: 0, ySplit: 1, startRow: 1, startColumn: 0 };
   }
+
+  applySheetUiExtensions(sheet, {
+    dropdowns: seed.dropdowns,
+    dataBars: seed.dataBars,
+    filters: seed.filters,
+    hyperlinks: seed.hyperlinks,
+  });
 
   return sheet;
 }
@@ -305,6 +379,9 @@ export function normalizeWorkbookData(raw: unknown, fallbackTitle = 'Untitled Wo
       ...(Array.isArray(src.mergeData) ? { mergeData: structuredClone(src.mergeData) } : {}),
       ...(src.columnData ? { columnData: structuredClone(src.columnData) } : {}),
       ...(src.rowData ? { rowData: structuredClone(src.rowData) } : {}),
+      ...(src.rowHeader ? { rowHeader: structuredClone(src.rowHeader) } : {}),
+      ...(src.columnHeader ? { columnHeader: structuredClone(src.columnHeader) } : {}),
+      ...(src.custom ? { custom: structuredClone(src.custom) } : {}),
       cellData,
     };
   }
@@ -318,6 +395,7 @@ export function normalizeWorkbookData(raw: unknown, fallbackTitle = 'Untitled Wo
     sheetOrder,
     sheets,
     ...(Array.isArray(obj.resources) ? { resources: structuredClone(obj.resources) } : {}),
+    ...(obj.custom ? { custom: structuredClone(obj.custom) } : {}),
   };
   return recalculateWorkbook(normalized);
 }
@@ -457,11 +535,18 @@ export function analyzePatch(
         safeOps.push(structuredClone(op));
         break;
       }
-      case 'set_column_widths': {
+      case 'set_column_widths':
+      case 'set_row_heights':
+      case 'merge_cells':
+      case 'set_sheet_view': {
         const sheet = findWorksheet(workbook, op.sheet);
         if (!sheet && !virtualSheets.has(op.sheet.trim().toLowerCase())) {
           throw new Error(`Unknown sheet: ${op.sheet}`);
         }
+        safeOps.push(structuredClone(op));
+        break;
+      }
+      case 'set_workbook_view': {
         safeOps.push(structuredClone(op));
         break;
       }
@@ -659,7 +744,16 @@ export function applyPatchOps(workbook: SheetWorkbookData, ops: SheetPatchOp[]):
             rows: op.rows,
             cells: op.cells,
             columnWidths: op.columnWidths,
+            rowHeights: op.rowHeights,
+            merges: op.merges,
             freezeHeaderRow: op.freezeHeaderRow,
+            showGridlines: op.showGridlines,
+            showHeaders: op.showHeaders,
+            tabColor: op.tabColor,
+            dropdowns: op.dropdowns,
+            dataBars: op.dataBars,
+            filters: op.filters,
+            hyperlinks: op.hyperlinks,
           },
           sheetId,
           usedNames,
@@ -727,12 +821,62 @@ export function applyPatchOps(workbook: SheetWorkbookData, ops: SheetPatchOp[]):
         if (!sheet) throw new Error(`Unknown sheet: ${op.sheet}`);
         sheet.columnData ??= {};
         for (const [colKey, width] of Object.entries(op.widths)) {
-          if (typeof width !== 'number' || !Number.isFinite(width) || width < 20 || width > 1200) continue;
+          if (typeof width !== 'number' || !Number.isFinite(width) || width < 8 || width > 1200) continue;
           const col = /^\d+$/.test(colKey) ? Number.parseInt(colKey, 10) : letterToCol(colKey);
           if (col >= 0 && col < MAX_COLS) {
             sheet.columnData[String(col)] = { ...(sheet.columnData[String(col)] ?? {}), w: Math.round(width) };
           }
         }
+        break;
+      }
+      case 'set_row_heights': {
+        const sheet = findWorksheet(next, op.sheet);
+        if (!sheet) throw new Error(`Unknown sheet: ${op.sheet}`);
+        sheet.rowData ??= {};
+        for (const [rowKey, height] of Object.entries(op.heights)) {
+          if (typeof height !== 'number' || !Number.isFinite(height) || height < 12 || height > 400) continue;
+          const rowNum = Number.parseInt(rowKey, 10);
+          if (Number.isInteger(rowNum) && rowNum >= 1 && rowNum <= MAX_ROWS) {
+            sheet.rowData[String(rowNum - 1)] = { ...(sheet.rowData[String(rowNum - 1)] ?? {}), h: Math.round(height) };
+          }
+        }
+        break;
+      }
+      case 'merge_cells': {
+        const sheet = findWorksheet(next, op.sheet);
+        if (!sheet) throw new Error(`Unknown sheet: ${op.sheet}`);
+        const parsed = op.ranges.map((r) => {
+          const p = parseRange(r);
+          return { startRow: p.startRow, endRow: p.endRow, startColumn: p.startCol, endColumn: p.endCol };
+        });
+        sheet.mergeData = [...(sheet.mergeData ?? []), ...parsed];
+        break;
+      }
+      case 'set_sheet_view': {
+        const sheet = findWorksheet(next, op.sheet);
+        if (!sheet) throw new Error(`Unknown sheet: ${op.sheet}`);
+        if (typeof op.showGridlines === 'boolean') sheet.showGridlines = op.showGridlines ? 1 : 0;
+        if (typeof op.showHeaders === 'boolean') {
+          sheet.rowHeader = { width: 46, hidden: op.showHeaders ? 0 : 1 };
+          sheet.columnHeader = { height: 20, hidden: op.showHeaders ? 0 : 1 };
+        }
+        if (typeof op.tabColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(op.tabColor)) {
+          sheet.tabColor = op.tabColor;
+        }
+        if (typeof op.freezeHeaderRow === 'boolean') {
+          if (op.freezeHeaderRow) sheet.freeze = { xSplit: 0, ySplit: 1, startRow: 1, startColumn: 0 };
+          else delete sheet.freeze;
+        }
+        applySheetUiExtensions(sheet, {
+          dropdowns: op.dropdowns,
+          dataBars: op.dataBars,
+          filters: op.filters,
+          hyperlinks: op.hyperlinks,
+        });
+        break;
+      }
+      case 'set_workbook_view': {
+        next.custom = { ...(next.custom ?? {}), viewMode: op.viewMode };
         break;
       }
     }

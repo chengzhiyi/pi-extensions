@@ -61,6 +61,8 @@ const COPY = {
     save: 'Save',
     exportXlsx: 'Export .xlsx',
     exportCsv: 'Export .csv',
+    appView: 'App View',
+    gridView: 'Edit Grid',
     undoAgent: 'Undo Agent',
     lockedBadge: (n: number) => `${n} protected`,
     noLocked: 'No human-edited locks yet. Edit any cell to protect it from Agent overwrites.',
@@ -97,6 +99,8 @@ const COPY = {
     save: '保存',
     exportXlsx: '导出 .xlsx',
     exportCsv: '导出 .csv',
+    appView: '系统视图',
+    gridView: '表格编辑',
     undoAgent: '撤销 AI 修改',
     lockedBadge: (n: number) => `已保护 ${n} 格`,
     noLocked: '暂无手改锁定单元格。在画布中修改任意单元格后，AI 后续更新不会静默覆盖它。',
@@ -187,6 +191,7 @@ export function App() {
   const [showLocks, setShowLocks] = useState(false);
   const [showOpenDialog, setShowOpenDialog] = useState(false);
   const [openPath, setOpenPath] = useState('');
+  const [appView, setAppView] = useState(false);
 
   const locale: 'zh' | 'en' = mount?.locale?.startsWith('zh') ? 'zh' : 'en';
   const theme: 'light' | 'dark' = mount?.theme === 'dark' ? 'dark' : 'light';
@@ -202,6 +207,7 @@ export function App() {
   const pendingEditsRef = useRef<EditedCellCoord[]>([]);
   const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const errorsRef = useRef<string[]>([]);
+  const lastViewSyncKeyRef = useRef<string | null>(null);
 
   docRef.current = doc;
   dirtyRef.current = dirty;
@@ -299,6 +305,12 @@ export function App() {
       });
       if (res.unchanged) return;
       setDoc(res);
+      const nextMode = res.workbook.custom?.viewMode;
+      const syncKey = `${res.docId}:${typeof nextMode === 'string' ? nextMode : ''}`;
+      if (lastViewSyncKeyRef.current !== syncKey && (nextMode === 'app' || nextMode === 'grid')) {
+        lastViewSyncKeyRef.current = syncKey;
+        setAppView(nextMode === 'app');
+      }
       setDirty(false);
       pendingEditsRef.current = [];
       void setHostFlags({ dirty: false, busy: false });
@@ -379,6 +391,14 @@ export function App() {
     document.documentElement.dataset.theme = theme;
     bridgeRef.current?.setDarkMode(theme === 'dark');
   }, [theme]);
+
+  // Reflow Univer viewport when toggling System App View vs Grid Edit View
+  useEffect(() => {
+    const raf = requestAnimationFrame(() => {
+      window.dispatchEvent(new Event('resize'));
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [appView]);
 
   // Subscribe to host mount changes & register lifecycle hooks
   useEffect(() => {
@@ -594,7 +614,7 @@ export function App() {
   }
 
   return (
-    <div className="ps-shell" data-theme={theme}>
+    <div className="ps-shell" data-theme={theme} data-app-view={appView ? 'true' : 'false'}>
       <header className="ps-toolbar">
         <div className="ps-toolbar-left">
           <span className="ps-brand">{t.brand}</span>
@@ -647,6 +667,17 @@ export function App() {
                 onChange={handleLocalFileChange}
               />
             </>
+          )}
+          {doc && (
+            <button
+              type="button"
+              className="ps-btn ps-btn-view"
+              data-active={appView ? 'true' : 'false'}
+              data-testid="toggle-app-view-btn"
+              onClick={() => setAppView((v) => !v)}
+            >
+              {appView ? t.gridView : t.appView}
+            </button>
           )}
           {doc && isHosted && (
             <>

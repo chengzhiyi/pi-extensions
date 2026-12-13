@@ -272,6 +272,10 @@ function applyFunction(name: string, args: EvalValue[]): EvalScalar {
       }
       return primary;
     }
+    case 'IFNA': {
+      const primary = toScalar(args[0] ?? null);
+      return primary === '#N/A' ? toScalar(args[1] ?? '') : primary;
+    }
     case 'AND':
       return flattenAll(args).every((v) => Boolean(v));
     case 'OR':
@@ -290,6 +294,23 @@ function applyFunction(name: string, args: EvalValue[]): EvalScalar {
       }
       return total;
     }
+    case 'SUMIFS': {
+      const sumRange = Array.isArray(args[0]) ? args[0] : [toScalar(args[0] ?? null)];
+      let total = 0;
+      for (let i = 0; i < sumRange.length; i += 1) {
+        let matched = true;
+        for (let p = 1; p + 1 < args.length; p += 2) {
+          const cRange = Array.isArray(args[p]) ? (args[p] as EvalScalar[]) : [toScalar(args[p] ?? null)];
+          const crit = toScalar(args[p + 1] ?? '');
+          if (!matchesCriterion(cRange[i] ?? null, crit)) {
+            matched = false;
+            break;
+          }
+        }
+        if (matched) total += toNumber(sumRange[i] ?? 0);
+      }
+      return total;
+    }
     case 'COUNTIF': {
       const range = Array.isArray(args[0]) ? args[0] : [toScalar(args[0] ?? null)];
       const criterion = toScalar(args[1] ?? '');
@@ -298,6 +319,52 @@ function applyFunction(name: string, args: EvalValue[]): EvalScalar {
         if (matchesCriterion(item, criterion)) count += 1;
       }
       return count;
+    }
+    case 'COUNTIFS': {
+      const firstRange = Array.isArray(args[0]) ? args[0] : [toScalar(args[0] ?? null)];
+      let count = 0;
+      for (let i = 0; i < firstRange.length; i += 1) {
+        let matched = true;
+        for (let p = 0; p + 1 < args.length; p += 2) {
+          const cRange = Array.isArray(args[p]) ? (args[p] as EvalScalar[]) : [toScalar(args[p] ?? null)];
+          const crit = toScalar(args[p + 1] ?? '');
+          if (!matchesCriterion(cRange[i] ?? null, crit)) {
+            matched = false;
+            break;
+          }
+        }
+        if (matched) count += 1;
+      }
+      return count;
+    }
+    case 'AVERAGEIFS': {
+      const avgRange = Array.isArray(args[0]) ? args[0] : [toScalar(args[0] ?? null)];
+      let total = 0;
+      let count = 0;
+      for (let i = 0; i < avgRange.length; i += 1) {
+        let matched = true;
+        for (let p = 1; p + 1 < args.length; p += 2) {
+          const cRange = Array.isArray(args[p]) ? (args[p] as EvalScalar[]) : [toScalar(args[p] ?? null)];
+          const crit = toScalar(args[p + 1] ?? '');
+          if (!matchesCriterion(cRange[i] ?? null, crit)) {
+            matched = false;
+            break;
+          }
+        }
+        if (matched) {
+          const n = toStrictNumber(avgRange[i] ?? null);
+          if (n !== null) {
+            total += n;
+            count += 1;
+          }
+        }
+      }
+      return count > 0 ? total / count : '#DIV/0!';
+    }
+    case 'REPT': {
+      const str = String(toScalar(args[0] ?? '') ?? '');
+      const count = Math.max(0, Math.min(200, Math.trunc(toNumber(toScalar(args[1] ?? 0)))));
+      return str.repeat(count);
     }
     case 'CONCAT':
     case 'CONCATENATE':
