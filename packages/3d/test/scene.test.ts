@@ -193,3 +193,79 @@ test('GLB sub-node keyframes, ambient motions, subNodeOverrides, and interactive
     ['toggle-hood'],
   );
 });
+
+test('sculpted roundedBox, extrude, lathe, tube geometries and clearcoat normalize cleanly', () => {
+  const scene = normalizeScene({
+    title: 'Sculpted GT',
+    objects: [
+      {
+        id: 'chassis',
+        type: 'extrude',
+        position: [0, 0.3, 0],
+        geometry: {
+          points: [
+            [-1.8, 0],
+            [1.9, 0],
+            [1.6, 0.45],
+            [0.3, 0.95],
+            [-1.3, 0.85],
+          ],
+          holes: [
+            [
+              [-1.1, 0],
+              [-0.7, 0.35],
+              [-0.3, 0],
+            ],
+          ],
+          depth: 1.5,
+          bevelSize: 0.05,
+          bevelThickness: 0.05,
+          bevelSegments: 4,
+          smoothCurve: true,
+        },
+        material: { color: '#dc2626', metalness: 0.85, roughness: 0.16, clearcoat: 1, clearcoatRoughness: 0.06 },
+      },
+      {
+        id: 'nose-cone',
+        type: 'lathe',
+        position: [0, 0.4, 2],
+        geometry: {
+          points: [
+            [0.01, -0.4],
+            [0.4, -0.1],
+            [0.25, 0.4],
+          ],
+          segments: 48,
+        },
+      },
+      {
+        id: 'lightbar',
+        type: 'tube',
+        position: [0, 0.45, -1.9],
+        geometry: {
+          path: [
+            [-0.7, 0, 0],
+            [0, 0.04, -0.05],
+            [0.7, 0, 0],
+          ],
+          radius: 0.025,
+          closed: false,
+        },
+      },
+      {
+        id: 'wing',
+        type: 'roundedBox',
+        position: [0, 0.9, -1.7],
+        geometry: { width: 1.6, height: 0.06, depth: 0.3, radius: 0.025, segments: 4 },
+      },
+    ],
+  });
+
+  assert.equal(scene.objects[0]!.type, 'extrude');
+  assert.equal(scene.objects[0]!.geometry?.smoothCurve, true);
+  assert.equal(scene.objects[0]!.geometry?.holes?.length, 1);
+  assert.equal(scene.objects[0]!.material?.clearcoat, 1);
+  assert.equal(scene.objects[1]!.type, 'lathe');
+  assert.equal(scene.objects[2]!.type, 'tube');
+  assert.equal(scene.objects[3]!.type, 'roundedBox');
+});

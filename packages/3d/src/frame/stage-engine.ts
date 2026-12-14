@@ -8,6 +8,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
@@ -248,6 +249,19 @@ function createBadgeTexture(spec: Scene3DObject['geometry']): THREE.CanvasTextur
 function buildGeometry(obj: Scene3DObject): THREE.BufferGeometry {
   const g = obj.geometry ?? {};
   switch (obj.type) {
+    case 'roundedBox': {
+      const w = g.width ?? 1;
+      const h = g.height ?? 1;
+      const d = g.depth ?? 1;
+      const maxR = Math.min(w, h, d) * 0.48;
+      return new RoundedBoxGeometry(
+        w,
+        h,
+        d,
+        Math.min(8, Math.max(1, Math.round(g.segments ?? 4))),
+        Math.min(maxR, Math.max(0.004, g.radius ?? 0.08)),
+      );
+    }
     case 'sphere':
       return new THREE.SphereGeometry(g.radius ?? 0.5, g.segments ?? 36, g.segments ?? 24);
     case 'cylinder':
@@ -266,6 +280,75 @@ function buildGeometry(obj: Scene3DObject): THREE.BufferGeometry {
       return new THREE.RingGeometry(g.innerRadius ?? 0.3, g.outerRadius ?? 0.5, g.segments ?? 48);
     case 'icosahedron':
       return new THREE.IcosahedronGeometry(g.radius ?? 0.5, 0);
+    case 'extrude': {
+      const rawPts = g.points && g.points.length >= 3 ? g.points : [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]];
+      const shape = new THREE.Shape();
+      shape.moveTo(rawPts[0]![0], rawPts[0]![1]);
+      if (g.smoothCurve) {
+        const rest = rawPts.slice(1).map((p) => new THREE.Vector2(p[0], p[1]));
+        rest.push(new THREE.Vector2(rawPts[0]![0], rawPts[0]![1]));
+        shape.splineThru(rest);
+      } else {
+        for (let i = 1; i < rawPts.length; i++) {
+          shape.lineTo(rawPts[i]![0], rawPts[i]![1]);
+        }
+        shape.closePath();
+      }
+      if (Array.isArray(g.holes)) {
+        for (const holePts of g.holes) {
+          if (holePts.length < 3) continue;
+          const hole = new THREE.Path();
+          hole.moveTo(holePts[0]![0], holePts[0]![1]);
+          if (g.smoothCurve) {
+            const hRest = holePts.slice(1).map((p) => new THREE.Vector2(p[0], p[1]));
+            hRest.push(new THREE.Vector2(holePts[0]![0], holePts[0]![1]));
+            hole.splineThru(hRest);
+          } else {
+            for (let i = 1; i < holePts.length; i++) hole.lineTo(holePts[i]![0], holePts[i]![1]);
+            hole.closePath();
+          }
+          shape.holes.push(hole);
+        }
+      }
+      const depth = g.depth ?? 0.5;
+      const bevelSize = g.bevelSize ?? 0;
+      const bevelThickness = g.bevelThickness ?? bevelSize;
+      const geo = new THREE.ExtrudeGeometry(shape, {
+        depth,
+        bevelEnabled: bevelSize > 0 || bevelThickness > 0,
+        bevelSize,
+        bevelThickness,
+        bevelSegments: Math.min(8, Math.max(1, Math.round(g.bevelSegments ?? 4))),
+        curveSegments: Math.min(64, Math.max(8, Math.round(g.segments ?? 24))),
+      });
+      geo.translate(0, 0, -depth / 2);
+      geo.computeVertexNormals();
+      return geo;
+    }
+    case 'lathe': {
+      const rawPts = g.points && g.points.length >= 2 ? g.points : [[0.01, -0.5], [0.5, 0], [0.01, 0.5]];
+      const vec2s = rawPts.map((p) => new THREE.Vector2(Math.max(0, p[0]), p[1]));
+      const geo = new THREE.LatheGeometry(
+        vec2s,
+        Math.min(96, Math.max(12, Math.round(g.segments ?? 48))),
+        g.phiStart ?? 0,
+        g.phiLength ?? Math.PI * 2,
+      );
+      geo.computeVertexNormals();
+      return geo;
+    }
+    case 'tube': {
+      const rawPath = g.path && g.path.length >= 2 ? g.path : [[-0.5, 0, 0], [0, 0.25, 0], [0.5, 0, 0]];
+      const vec3s = rawPath.map((p) => new THREE.Vector3(p[0], p[1], p[2]));
+      const curve = new THREE.CatmullRomCurve3(vec3s, Boolean(g.closed));
+      return new THREE.TubeGeometry(
+        curve,
+        Math.min(128, Math.max(8, Math.round(g.segments ?? 48))),
+        g.radius ?? 0.03,
+        16,
+        Boolean(g.closed),
+      );
+    }
     case 'badge':
       return new THREE.BoxGeometry(g.width ?? 3.2, g.height ?? 1.6, g.depth ?? 0.08);
     case 'box':
@@ -357,6 +440,21 @@ export class Stage3DEngine {
     this.pmrem = new THREE.PMREMGenerator(this.renderer);
     this.envRT = this.pmrem.fromScene(new RoomEnvironment(), 0.04);
     this.scene.environment = this.envRT.texture;
+
+    // Under strict HOSTED_FRAME_CSP (`connect-src 'self'; img-src 'self' data: blob:`),
+    // Three.js ImageBitmapLoader's `fetch(blob:...)` is blocked by `connect-src`.
+    // Swap to TextureLoader (`<img>`) so embedded GLB textures load cleanly via `img-src`.
+    this.gltfLoader.register((parser) => {
+      const p = parser as unknown as {
+        textureLoader: THREE.TextureLoader | THREE.ImageBitmapLoader;
+        options: { manager: THREE.LoadingManager; crossOrigin: string; requestHeader: Record<string, string> };
+      };
+      const loader = new THREE.TextureLoader(p.options.manager);
+      loader.setCrossOrigin(p.options.crossOrigin);
+      loader.setRequestHeader(p.options.requestHeader);
+      p.textureLoader = loader;
+      return { name: 'PI3D_CSP_TEXTURE_LOADER' };
+    });
 
     const width = Math.max(1, container.clientWidth);
     const height = Math.max(1, container.clientHeight);
@@ -1126,10 +1224,12 @@ export class Stage3DEngine {
     } else {
       const matSpec = spec.material ?? {};
       const opacity = matSpec.opacity ?? 1;
-      material = new THREE.MeshStandardMaterial({
+      material = new THREE.MeshPhysicalMaterial({
         color: matSpec.color ?? '#6366f1',
         metalness: matSpec.metalness ?? 0.25,
         roughness: matSpec.roughness ?? 0.35,
+        clearcoat: matSpec.clearcoat ?? 0,
+        clearcoatRoughness: matSpec.clearcoatRoughness ?? 0.1,
         emissive: matSpec.emissive ?? '#000000',
         emissiveIntensity: matSpec.emissiveIntensity ?? 0,
         transparent: opacity < 1,
