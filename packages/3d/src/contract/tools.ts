@@ -160,7 +160,12 @@ export const SCENE3D_GUIDE_TEXT = `# @chengzhiyi/pi-3d Declarative Stage Guide
 - \`camera\`: \`{ position: [x,y,z], target: [x,y,z], fov: 40, locked?: boolean }\`
 - \`lights\`: array of \`{ id, type: "ambient"|"directional"|"point"|"spot"|"hemisphere", color, intensity, position?, castShadow? }\`
 - \`objects\`: array of nodes, each with stable \`id\`:
-  - \`type\`: \`"box" | "sphere" | "cylinder" | "cone" | "torus" | "torusKnot" | "plane" | "capsule" | "ring" | "icosahedron" | "badge" | "glb" | "group"\`
+  - \`type\`: \`"box" | "roundedBox" | "sphere" | "cylinder" | "cone" | "torus" | "torusKnot" | "plane" | "capsule" | "ring" | "icosahedron" | "extrude" | "lathe" | "tube" | "badge" | "glb" | "group"\`
+  - **Sculpted smooth shapes** (prefer these over raw cubes for cars/hardware/furniture!):
+    - \`roundedBox\`: chamfered box (\`{ width, height, depth, radius, segments }\`)
+    - \`extrude\`: 2D silhouette extruded with bevels (\`{ points: [[x,y],...], holes?: [[[x,y],...]], depth, bevelSize, bevelThickness, bevelSegments, smoothCurve?: true }\`) — ideal for smooth car side silhouettes, aerodynamic wings, architectural cantilevers
+    - \`lathe\`: revolved 3D profile (\`{ points: [[radius,y],...], segments }\`) — ideal for sculpted wheel rims, nose cones, speakers, goblets
+    - \`tube\`: swept 3D spline pipe (\`{ path: [[x,y,z],...], radius, segments, closed }\`) — ideal for wrap-around LED lightbars, roll-cages, arches
   - **Unit primitive defaults**: when \`geometry\` is omitted, primitives use standard 1-unit dimensions (\`box\`: \`1×1×1\`, \`plane\`: \`1×1\`, \`sphere\`/\`cylinder\`/\`cone\`: diameter \`1\`, height \`1\`), so \`scale: [w, h, d]\` equals exact world size. Prefer either \`geometry: { width, height, depth }\` with \`scale: [1,1,1]\` OR unit \`scale: [w,h,d]\` without mixing both.
   - **Avoid coplanar Z-fighting**: never place two flat surfaces (crosswalks/road markings on roads, windows on walls, rugs on floors) at the exact same plane coordinate; offset layered decals/markings outward by at least \`0.015–0.02\` units above the parent face.
   - \`badge\`: procedural 3D UI/title card (\`geometry: { width, height, text, subtext, accentColor, bgColor, textColor }\`)
@@ -168,7 +173,7 @@ export const SCENE3D_GUIDE_TEXT = `# @chengzhiyi/pi-3d Declarative Stage Guide
     - **Embedded GLB Animation**: set \`glbAnimation: { clip: "<clipName>" | "*" | null, speed?: 1, loop?: true, startOffset?: 0, enabled?: true }\` on a \`glb\` object. Synced deterministically to the timeline and exported to video with zero dropped frames.
     - **GLB Sub-node Control**: use \`subNodeOverrides: { "<subNodeName>": { position?: [dx,dy,dz], rotation?: [rx,ry,rz], scale?: [sx,sy,sz], visible?: boolean, color?: "#hex" } }\` to pose individual parts (e.g. \`Door_FL\`, \`Hood\`, \`Wheel_FL\`) relative to their rest pose.
   - \`position\`, \`rotation\` (radians), \`scale\`: \`[x, y, z]\`
-  - \`material\`: \`{ color, metalness, roughness, emissive?, emissiveIntensity?, opacity?, wireframe? }\`
+  - \`material\`: \`{ color, metalness, roughness, clearcoat?, clearcoatRoughness?, emissive?, emissiveIntensity?, opacity?, wireframe? }\`
 - \`timeline\`: \`{ duration, fps, loop, tracks, ambientMotions }\`
   - \`tracks\`: \`{ id, targetId: "<objId>"|"<objId>::<subNodeName>"|"__camera__", property: "position"|"rotation"|"scale"|"opacity"|"cameraPosition"|"cameraTarget"|"cameraFov", easing: "linear"|"easeIn"|"easeOut"|"easeInOut", keyframes: [{ time, value }] }\`
   - \`ambientMotions\`: \`{ id, targetId: "<objId>"|"<objId>::<subNodeName>", kind: "float"|"spin"|"orbit"|"pulse", speed?, amplitude?, axis?: "x"|"y"|"z" }\`

@@ -274,6 +274,7 @@ const PRIMITIVE_DEFAULTS: Record<
   { y: number; color: string; geometry?: Scene3DObject['geometry'] }
 > = {
   box: { y: 0.6, color: '#6366f1', geometry: { width: 1.2, height: 1.2, depth: 1.2 } },
+  roundedBox: { y: 0.6, color: '#6366f1', geometry: { width: 1.2, height: 1.2, depth: 1.2, radius: 0.14, segments: 4 } },
   sphere: { y: 0.75, color: '#38bdf8', geometry: { radius: 0.75 } },
   cylinder: { y: 0.6, color: '#10b981', geometry: { radiusTop: 0.6, radiusBottom: 0.6, height: 1.2 } },
   cone: { y: 0.7, color: '#f59e0b', geometry: { radius: 0.7, height: 1.4 } },
@@ -281,6 +282,49 @@ const PRIMITIVE_DEFAULTS: Record<
   capsule: { y: 0.9, color: '#8b5cf6', geometry: { radius: 0.45, length: 0.9 } },
   plane: { y: 0.8, color: '#94a3b8', geometry: { width: 2.4, height: 1.6 } },
   icosahedron: { y: 0.8, color: '#22d3ee', geometry: { radius: 0.75 } },
+  extrude: {
+    y: 0.6,
+    color: '#3b82f6',
+    geometry: {
+      points: [
+        [-0.7, -0.4],
+        [0.7, -0.4],
+        [0.45, 0.45],
+        [-0.45, 0.45],
+      ],
+      depth: 0.5,
+      bevelSize: 0.06,
+      bevelThickness: 0.06,
+      smoothCurve: true,
+    },
+  },
+  lathe: {
+    y: 0.6,
+    color: '#0ea5e9',
+    geometry: {
+      points: [
+        [0.01, -0.5],
+        [0.55, -0.25],
+        [0.42, 0.25],
+        [0.01, 0.5],
+      ],
+      segments: 48,
+    },
+  },
+  tube: {
+    y: 0.5,
+    color: '#38bdf8',
+    geometry: {
+      path: [
+        [-0.8, 0, 0],
+        [0, 0.45, 0],
+        [0.8, 0, 0],
+      ],
+      radius: 0.06,
+      segments: 40,
+      closed: false,
+    },
+  },
   badge: {
     y: 1.1,
     color: '#0f172a',

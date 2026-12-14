@@ -7,6 +7,7 @@ export type Vec3 = [number, number, number];
 
 export type Scene3DObjectType =
   | 'box'
+  | 'roundedBox'
   | 'sphere'
   | 'cylinder'
   | 'cone'
@@ -16,6 +17,9 @@ export type Scene3DObjectType =
   | 'capsule'
   | 'ring'
   | 'icosahedron'
+  | 'extrude'
+  | 'lathe'
+  | 'tube'
   | 'badge'
   | 'glb'
   | 'group';
@@ -32,6 +36,22 @@ export interface Scene3DGeometryParams {
   innerRadius?: number;
   outerRadius?: number;
   segments?: number;
+  /** 2D contour points (`[x, y]`) for `extrude`, or `[radius, y]` pairs for `lathe`. */
+  points?: Array<[number, number]>;
+  /** Optional 2D cutout holes (`[x, y][]`) for `extrude`. */
+  holes?: Array<Array<[number, number]>>;
+  /** 3D spline control points (`[x, y, z][]`) for `tube`. */
+  path?: Vec3[];
+  /** Extrude bevel & curve controls. */
+  bevelSize?: number;
+  bevelThickness?: number;
+  bevelSegments?: number;
+  smoothCurve?: boolean;
+  /** Lathe sweep angle controls (radians). */
+  phiStart?: number;
+  phiLength?: number;
+  /** Closed spline loop for `tube`. */
+  closed?: boolean;
   /** Procedural canvas-textured 3D display card for `badge` objects. */
   text?: string;
   subtext?: string;
@@ -46,6 +66,8 @@ export interface Scene3DMaterial {
   color?: string;
   metalness?: number;
   roughness?: number;
+  clearcoat?: number;
+  clearcoatRoughness?: number;
   emissive?: string;
   emissiveIntensity?: number;
   opacity?: number;
@@ -349,6 +371,7 @@ export const MAX_SCENE_BYTES = 4 * 1024 * 1024;
 
 const VALID_OBJECT_TYPES = new Set<Scene3DObjectType>([
   'box',
+  'roundedBox',
   'sphere',
   'cylinder',
   'cone',
@@ -358,6 +381,9 @@ const VALID_OBJECT_TYPES = new Set<Scene3DObjectType>([
   'capsule',
   'ring',
   'icosahedron',
+  'extrude',
+  'lathe',
+  'tube',
   'badge',
   'glb',
   'group',
@@ -605,11 +631,63 @@ export function normalizeObject(raw: unknown, index: number): Scene3DObject {
   let geometry: Scene3DGeometryParams | undefined;
   if (isRecord(obj.geometry)) {
     geometry = {};
-    for (const key of ['width', 'height', 'depth', 'radius', 'radiusTop', 'radiusBottom', 'tube', 'length', 'innerRadius', 'outerRadius', 'segments'] as const) {
+    for (const key of [
+      'width',
+      'height',
+      'depth',
+      'radius',
+      'radiusTop',
+      'radiusBottom',
+      'tube',
+      'length',
+      'innerRadius',
+      'outerRadius',
+      'segments',
+      'bevelSize',
+      'bevelThickness',
+      'bevelSegments',
+      'phiStart',
+      'phiLength',
+    ] as const) {
       if (typeof obj.geometry[key] === 'number' && Number.isFinite(obj.geometry[key])) {
-        geometry[key] = finiteNumber(obj.geometry[key], 1, 0.01, 500);
+        const min = key === 'phiStart' || key === 'bevelSize' || key === 'bevelThickness' ? 0 : 0.01;
+        geometry[key] = finiteNumber(obj.geometry[key], 1, min, 500);
       }
     }
+    if (Array.isArray(obj.geometry.points)) {
+      const pts: Array<[number, number]> = [];
+      for (const p of obj.geometry.points.slice(0, 256)) {
+        if (Array.isArray(p) && p.length >= 2) {
+          pts.push([finiteNumber(p[0], 0, -500, 500), finiteNumber(p[1], 0, -500, 500)]);
+        }
+      }
+      if (pts.length > 0) geometry.points = pts;
+    }
+    if (Array.isArray(obj.geometry.holes)) {
+      const holes: Array<Array<[number, number]>> = [];
+      for (const hole of obj.geometry.holes.slice(0, 16)) {
+        if (!Array.isArray(hole)) continue;
+        const hPts: Array<[number, number]> = [];
+        for (const p of hole.slice(0, 128)) {
+          if (Array.isArray(p) && p.length >= 2) {
+            hPts.push([finiteNumber(p[0], 0, -500, 500), finiteNumber(p[1], 0, -500, 500)]);
+          }
+        }
+        if (hPts.length >= 3) holes.push(hPts);
+      }
+      if (holes.length > 0) geometry.holes = holes;
+    }
+    if (Array.isArray(obj.geometry.path)) {
+      const pathPts: Vec3[] = [];
+      for (const p of obj.geometry.path.slice(0, 128)) {
+        if (Array.isArray(p) && p.length >= 3) {
+          pathPts.push(normalizeVec3(p, [0, 0, 0]));
+        }
+      }
+      if (pathPts.length >= 2) geometry.path = pathPts;
+    }
+    if (typeof obj.geometry.smoothCurve === 'boolean') geometry.smoothCurve = obj.geometry.smoothCurve;
+    if (typeof obj.geometry.closed === 'boolean') geometry.closed = obj.geometry.closed;
     if (typeof obj.geometry.text === 'string') geometry.text = obj.geometry.text.slice(0, 120);
     if (typeof obj.geometry.subtext === 'string') geometry.subtext = obj.geometry.subtext.slice(0, 200);
     if (typeof obj.geometry.accentColor === 'string') geometry.accentColor = normalizeColor(obj.geometry.accentColor, '#38bdf8');
@@ -624,6 +702,10 @@ export function normalizeObject(raw: unknown, index: number): Scene3DObject {
       color: normalizeColor(obj.material.color, '#6366f1'),
       metalness: finiteNumber(obj.material.metalness, 0.2, 0, 1),
       roughness: finiteNumber(obj.material.roughness, 0.35, 0, 1),
+      ...(typeof obj.material.clearcoat === 'number' ? { clearcoat: finiteNumber(obj.material.clearcoat, 0, 0, 1) } : {}),
+      ...(typeof obj.material.clearcoatRoughness === 'number'
+        ? { clearcoatRoughness: finiteNumber(obj.material.clearcoatRoughness, 0.1, 0, 1) }
+        : {}),
       ...(typeof obj.material.emissive === 'string' ? { emissive: normalizeColor(obj.material.emissive, '#000000') } : {}),
       ...(typeof obj.material.emissiveIntensity === 'number' ? { emissiveIntensity: finiteNumber(obj.material.emissiveIntensity, 0, 0, 10) } : {}),
       ...(typeof obj.material.opacity === 'number' ? { opacity: finiteNumber(obj.material.opacity, 1, 0, 1) } : {}),
