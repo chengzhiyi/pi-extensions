@@ -1,8 +1,18 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import type { HostedBroker } from '@chengzhiyi/pi-web-protocol';
 import { createRuntime } from '../src/runtime/index.ts';
+
+const __testDir = dirname(fileURLToPath(import.meta.url));
+const pkgRoot = resolve(__testDir, '..');
+if (!existsSync(resolve(pkgRoot, 'dist/stage-engine.js'))) {
+  execFileSync(process.execPath, [resolve(pkgRoot, 'scripts/build.mjs')], { cwd: pkgRoot, stdio: 'inherit' });
+}
 
 function createFakeBroker() {
   let state: { revision: number; schema: number; value: unknown } | null = null;

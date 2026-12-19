@@ -182,6 +182,15 @@ export async function resolveStageEnginePath({
     }
   }
 
+  // Sibling workspace fallbacks (monorepo / local dev worktree layout — preferred over potentially stale global installs)
+  candidates.push(
+    resolve(packageRoot, '../3d/dist/stage-engine.js'),
+    resolve(packageRoot, '../../3d/dist/stage-engine.js'),
+    resolve(cwd, 'packages/3d/dist/stage-engine.js'),
+    resolve(cwd, '../pi-extensions/packages/3d/dist/stage-engine.js'),
+    resolve(cwd, 'node_modules/@chengzhiyi/pi-3d/dist/stage-engine.js'),
+  );
+
   // Hosted pi-webapp packages directory (~/.pi/agent/pi-web/hosted/packages)
   const hostedRoot = join(homeDir, '.pi', 'agent', 'pi-web', 'hosted', 'packages');
   try {
@@ -221,15 +230,6 @@ export async function resolveStageEnginePath({
   } catch {
     // Optional installed.json
   }
-
-  // Sibling workspace fallbacks (monorepo layout)
-  candidates.push(
-    resolve(packageRoot, '../3d/dist/stage-engine.js'),
-    resolve(packageRoot, '../../3d/dist/stage-engine.js'),
-    resolve(cwd, 'packages/3d/dist/stage-engine.js'),
-    resolve(cwd, '../pi-extensions/packages/3d/dist/stage-engine.js'),
-    resolve(cwd, 'node_modules/@chengzhiyi/pi-3d/dist/stage-engine.js'),
-  );
 
   const seen = new Set();
   for (const candidate of candidates) {
