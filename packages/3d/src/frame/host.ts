@@ -12,7 +12,27 @@ export interface SafeAreaInsets {
 
 export type ExtendedHostedViewMount = HostedViewMount & {
   safeAreaInsets?: SafeAreaInsets;
+  /** Optional same-origin URL prefix for streaming workspace assets directly (zero Base64 JSON bloat). */
+  workspaceAssetBase?: string;
 };
+
+function sanitizeWorkspaceAssetBase(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed || trimmed.length > 1024 || /[\x00-\x1f\\]/.test(trimmed)) return undefined;
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.origin === window.location.origin) {
+      return `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, '');
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
 
 export interface HostState {
   connected: boolean;
@@ -224,11 +244,13 @@ async function handleHostRequest(method: string, input: unknown): Promise<unknow
         throw new Error('Invalid mount payload');
       }
       const safeAreaInsets = sanitizeSafeAreaInsets(m.safeAreaInsets);
+      const workspaceAssetBase = sanitizeWorkspaceAssetBase(m.workspaceAssetBase);
       hostState.mount = {
         ...m,
         locale: m.locale === 'zh' ? 'zh' : 'en',
         theme: m.theme === 'dark' ? 'dark' : 'light',
         ...(safeAreaInsets ? { safeAreaInsets } : {}),
+        ...(workspaceAssetBase ? { workspaceAssetBase } : {}),
       };
       hostState.connected = true;
       emitHostChange();
@@ -243,6 +265,7 @@ async function handleHostRequest(method: string, input: unknown): Promise<unknow
         throw new Error('Session cannot change');
       }
       const safeAreaInsets = sanitizeSafeAreaInsets(patch.safeAreaInsets);
+      const workspaceAssetBase = sanitizeWorkspaceAssetBase(patch.workspaceAssetBase);
       hostState.mount = {
         ...hostState.mount,
         ...(patch.theme ? { theme: patch.theme } : {}),
@@ -250,6 +273,7 @@ async function handleHostRequest(method: string, input: unknown): Promise<unknow
         ...(typeof patch.visible === 'boolean' ? { visible: patch.visible } : {}),
         ...(typeof patch.contentId === 'string' ? { contentId: patch.contentId } : {}),
         ...(safeAreaInsets ? { safeAreaInsets } : {}),
+        ...(workspaceAssetBase ? { workspaceAssetBase } : {}),
       };
       emitHostChange();
       lifecycle.onMountChange?.(hostState.mount);

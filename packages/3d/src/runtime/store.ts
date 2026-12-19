@@ -2,7 +2,7 @@
  * Stateful 3D stage store for `@chengzhiyi/pi-3d`.
  * Manages drafts, revision CAS, human-lock protection, candidate resolution, and `pi-video` handoff metadata.
  */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { HostedToolResult } from '@chengzhiyi/pi-web-protocol';
 import {
   buildWorldInspectionReport,
@@ -13,6 +13,13 @@ import {
   type SceneDiffSummary,
 } from '../contract/inspect.ts';
 import { applyScenePatch } from '../contract/merge.ts';
+import {
+  dirnamePosix,
+  resolveRelativeInsideWorkspace,
+  sanitizeWorkspaceDir,
+  type WorkspaceAssetCategory,
+  type WorkspaceAssetEntry,
+} from '../contract/paths.ts';
 import { SCENE3D_GUIDE_TEXT } from '../contract/tools.ts';
 import {
   createStarterScene,
@@ -66,7 +73,14 @@ function safeJsonForHtml(value: unknown): string {
 
 export function buildOpenFilmSceneHtml(
   scene: Scene3DDocument,
-  options: { width?: number; height?: number; fps?: number; engineSrc?: string; qualityPreset?: RenderQualityPreset } = {},
+  options: {
+    width?: number;
+    height?: number;
+    fps?: number;
+    engineSrc?: string;
+    qualityPreset?: RenderQualityPreset;
+    workspacePath?: string | null;
+  } = {},
 ): string {
   const width = Math.max(160, Math.min(3840, Math.round(options.width ?? 1920)));
   const height = Math.max(120, Math.min(2160, Math.round(options.height ?? 1080)));
@@ -77,6 +91,7 @@ export function buildOpenFilmSceneHtml(
     ? { ...scene, render: { ...(scene.render ?? {}), qualityPreset: options.qualityPreset } }
     : scene;
   const embeddedJson = safeJsonForHtml(sceneToEmbed);
+  const basePathJson = safeJsonForHtml(options.workspacePath ?? null);
 
   return [
     '<!doctype html>',
@@ -93,10 +108,11 @@ export function buildOpenFilmSceneHtml(
     `    import { Stage3DEngine, normalizeScene } from '${engineSrc}';`,
     '    const container = document.getElementById("stage");',
     '    const raw = JSON.parse(document.getElementById("pi3d-scene").textContent || "{}");',
-    '    const doc = normalizeScene(raw);',
+    `    const doc = normalizeScene(raw, { basePath: ${basePathJson} });`,
     '    async function loadAsset(assetPath) {',
-    '      const normalized = String(assetPath || "").replace(/^\\/+/, "");',
-    '      const candidates = ["./assets/" + normalized.split("/").pop(), "./" + normalized];',
+    '      const rawRef = String(assetPath || "").trim();',
+    '      const normalized = rawRef.replace(/^\\.?\\/+/, "");',
+    '      const candidates = ["./assets/" + normalized.split("/").pop(), rawRef.startsWith("./") || rawRef.startsWith("../") ? rawRef : "./" + normalized];',
     '      for (const url of candidates) {',
     '        const res = await fetch(url);',
     '        if (res.ok) return res.arrayBuffer();',
@@ -108,6 +124,7 @@ export function buildOpenFilmSceneHtml(
     '      loadWorkspaceGlb: loadAsset,',
     '      loadWorkspaceAsset: loadAsset,',
     '    });',
+    `    engine.setSceneWorkspacePath(${basePathJson});`,
     '    engine.applyDocument(doc, false);',
     '    const ready = engine.waitReady().then(() => {',
     `      engine.renderDeterministicFrame(0, ${width}, ${height}, { hideGrid: true });`,
@@ -153,14 +170,15 @@ export function normalizeCheckpoint(raw: unknown): StoreCheckpoint {
   if (Array.isArray(raw.scenes)) {
     for (const item of raw.scenes) {
       if (!isRecord(item) || typeof item.sceneId !== 'string' || !item.sceneId.trim()) continue;
-      const scene = normalizeScene(item.scene);
+      const wp = typeof item.workspacePath === 'string' ? item.workspacePath : null;
+      const scene = normalizeScene(item.scene, { basePath: wp });
       const pending = isRecord(item.pendingCandidate) && isRecord(item.pendingCandidate.proposedScene)
         ? {
             createdAt: typeof item.pendingCandidate.createdAt === 'string' ? item.pendingCandidate.createdAt : nowIso(),
             note: typeof item.pendingCandidate.note === 'string' ? item.pendingCandidate.note : 'Agent proposal',
             conflicts: Array.isArray(item.pendingCandidate.conflicts) ? item.pendingCandidate.conflicts : [],
             appliedSummary: Array.isArray(item.pendingCandidate.appliedSummary) ? item.pendingCandidate.appliedSummary : [],
-            proposedScene: normalizeScene(item.pendingCandidate.proposedScene),
+            proposedScene: normalizeScene(item.pendingCandidate.proposedScene, { basePath: wp }),
           }
         : null;
       const exportsList: Scene3DExportRecord[] = Array.isArray(item.exports)
@@ -290,16 +308,22 @@ export class Scene3DStore {
         const title = typeof input.title === 'string' && input.title.trim() ? input.title.trim() : undefined;
         let scene: Scene3DDocument;
         let warnings: string[] = [];
+        const targetWorkspacePath = typeof input.workspacePath === 'string' && input.workspacePath.trim()
+          ? input.workspacePath.trim()
+          : null;
         if (isRecord(input.scene)) {
-          const norm = normalizeSceneWithDiagnostics({ ...input.scene, ...(title ? { title } : {}) });
+          const norm = normalizeSceneWithDiagnostics(
+            { ...input.scene, ...(title ? { title } : {}) },
+            { basePath: targetWorkspacePath },
+          );
           scene = norm.doc;
           warnings = norm.warnings;
         } else {
           scene = createStarterScene(preset, title);
         }
         const rec = this.createDraft(scene, null, null, warnings);
-        if (typeof input.workspacePath === 'string' && input.workspacePath.trim()) {
-          const saved = await this.io.saveScene(input.workspacePath, rec.scene, null, guard);
+        if (targetWorkspacePath) {
+          const saved = await this.io.saveScene(targetWorkspacePath, rec.scene, null, guard);
           rec.workspacePath = saved.path;
           rec.fileHash = saved.hash;
         }
@@ -324,7 +348,7 @@ export class Scene3DStore {
       case 'patch': {
         const rec = this.resolveRecord(input.sceneId);
         const patchInput = input as unknown as Scene3DPatchInput;
-        const outcome = applyScenePatch(rec.scene, patchInput);
+        const outcome = applyScenePatch(rec.scene, patchInput, rec.workspacePath);
         rec.scene = outcome.appliedScene;
         rec.title = outcome.appliedScene.title;
         rec.revision += 1;
@@ -414,6 +438,7 @@ export class Scene3DStore {
           height,
           fps,
           engineSrc: './assets/stage-engine.js',
+          workspacePath: rec.workspacePath,
         });
         const directFilmHtml = [
           `<film width="${width}" height="${height}" fps="${fps}">`,
@@ -507,7 +532,7 @@ export class Scene3DStore {
         for (const asset of referenced) {
           let exists = existsCache.get(asset.path);
           if (exists === undefined) {
-            exists = await this.io.assetExists(asset.path);
+            exists = await this.io.assetExists(asset.path, resolved.workspacePath);
             existsCache.set(asset.path, exists);
           }
           if (!exists) missingAssets.push(asset);
@@ -620,6 +645,7 @@ export class Scene3DStore {
           fps: resolved.scene.timeline.fps,
           qualityPreset,
           engineSrc: './assets/stage-engine.js',
+          workspacePath: resolved.workspacePath,
         });
 
         const lines: string[] = [
@@ -680,6 +706,14 @@ export class Scene3DStore {
           },
         };
         return result;
+      }
+
+      case 'bundle': {
+        const mode = input.mode;
+        if (mode !== 'inspect' && mode !== 'export' && mode !== 'import') {
+          throw new Scene3DError('bundle mode 必须为 inspect / export / import', 400, 'invalid_input');
+        }
+        return this.runBundle(mode, input, guard);
       }
 
       default:
@@ -774,7 +808,7 @@ export class Scene3DStore {
         if (expectedRevision !== null && expectedRevision !== rec.revision) {
           throw new Scene3DError('场景在同步期间已被更新，请刷新最新状态', 409, 'revision_conflict');
         }
-        const norm = normalizeSceneWithDiagnostics(input.scene);
+        const norm = normalizeSceneWithDiagnostics(input.scene, { basePath: rec.workspacePath });
         rec.scene = norm.doc;
         rec.title = norm.doc.title;
         rec.warnings = norm.warnings.length > 0 ? norm.warnings : undefined;
@@ -789,7 +823,7 @@ export class Scene3DStore {
         if (!rec.pendingCandidate) return rec;
         const mode = input.mode === 'accept' ? 'accept' : 'keep_human';
         if (mode === 'accept') {
-          rec.scene = normalizeScene(rec.pendingCandidate.proposedScene);
+          rec.scene = normalizeScene(rec.pendingCandidate.proposedScene, { basePath: rec.workspacePath });
           rec.title = rec.scene.title;
           rec.revision += 1;
           rec.updatedAt = nowIso();
@@ -828,13 +862,63 @@ export class Scene3DStore {
       }
 
       case 'read_glb': {
-        const loaded = await this.io.readBinary(input.path);
+        const scenePath =
+          typeof input.scenePath === 'string' && input.scenePath.trim()
+            ? input.scenePath.trim()
+            : this.focusedId
+              ? this.scenes.get(this.focusedId)?.workspacePath ?? null
+              : null;
+        const loaded = await this.io.readBinary(input.path, scenePath);
         return loaded;
       }
 
       case 'read_asset': {
-        const loaded = await this.io.readAsset(input.path);
+        const scenePath =
+          typeof input.scenePath === 'string' && input.scenePath.trim()
+            ? input.scenePath.trim()
+            : this.focusedId
+              ? this.scenes.get(this.focusedId)?.workspacePath ?? null
+              : null;
+        const loaded = await this.io.readAsset(input.path, scenePath);
         return loaded;
+      }
+
+      case 'list_assets': {
+        const listed = await this.io.listAssets();
+        const grouped: Record<WorkspaceAssetCategory, WorkspaceAssetEntry[]> = {
+          scenes: [],
+          characters: [],
+          environments: [],
+          props: [],
+          materials: [],
+          motions: [],
+          expressions: [],
+          cameras: [],
+          audio: [],
+          other: [],
+        };
+        for (const entry of listed.entries) {
+          grouped[entry.category].push(entry);
+        }
+        return {
+          supported: listed.supported,
+          entries: listed.entries,
+          grouped,
+        };
+      }
+
+      case 'export_bundle': {
+        const res = await this.runBundle('export', input, guard);
+        return res.details;
+      }
+
+      case 'import_bundle': {
+        const res = await this.runBundle('import', input, guard);
+        const rec = this.resolveRecord((res.details as { sceneId?: string }).sceneId);
+        return {
+          record: rec,
+          ...(res.details as Record<string, unknown>),
+        };
       }
 
       case 'import_glb': {
@@ -879,10 +963,13 @@ export class Scene3DStore {
           visible: true,
           locked: false,
         };
-        rec.scene = normalizeScene({
-          ...rec.scene,
-          objects: [...rec.scene.objects, addedObject],
-        });
+        rec.scene = normalizeScene(
+          {
+            ...rec.scene,
+            objects: [...rec.scene.objects, addedObject],
+          },
+          { basePath: rec.workspacePath },
+        );
         rec.revision += 1;
         rec.updatedAt = nowIso();
         return {
@@ -927,5 +1014,340 @@ export class Scene3DStore {
       default:
         throw new Scene3DError(`未知的 UI 动作：${action}`, 400, 'unknown_action');
     }
+  }
+
+  private async runBundle(
+    mode: 'inspect' | 'export' | 'import',
+    input: Record<string, unknown>,
+    guard: () => void,
+  ): Promise<{ text: string; details: Record<string, unknown> }> {
+    const provenance = isRecord(input.provenance)
+      ? {
+          ...(typeof input.provenance.license === 'string' ? { license: input.provenance.license.trim().slice(0, 120) } : {}),
+          ...(typeof input.provenance.author === 'string' ? { author: input.provenance.author.trim().slice(0, 120) } : {}),
+          ...(typeof input.provenance.source === 'string' ? { source: input.provenance.source.trim().slice(0, 240) } : {}),
+          ...(typeof input.provenance.notes === 'string' ? { notes: input.provenance.notes.trim().slice(0, 400) } : {}),
+        }
+      : undefined;
+
+    if (mode === 'import') {
+      const rawPath = typeof input.path === 'string' ? input.path.trim() : '';
+      if (!rawPath) {
+        throw new Scene3DError('import 模式需要指定 bundle 目录或 bundle-manifest.json 路径', 400, 'invalid_input');
+      }
+      const manifestPath = rawPath.toLowerCase().endsWith('.json')
+        ? rawPath
+        : `${rawPath.replace(/\/+$/, '')}/bundle-manifest.json`;
+      const manifestLoaded = await this.io.readJson(manifestPath);
+      const manifest = manifestLoaded.data;
+      if (!isRecord(manifest) || manifest.schema !== 'pi3d-bundle/v1' || typeof manifest.sceneFile !== 'string') {
+        throw new Scene3DError(`无效的便携场景包清单：${manifestPath}`, 400, 'invalid_bundle');
+      }
+      const sourceDir = dirnamePosix(manifestLoaded.path);
+      const sourceScenePath = resolveRelativeInsideWorkspace(manifest.sceneFile, sourceDir);
+      if (!sourceScenePath || !sourceScenePath.toLowerCase().endsWith('.pi3d')) {
+        throw new Scene3DError('bundle-manifest.json 中的 sceneFile 路径非法', 400, 'invalid_bundle');
+      }
+      const loadedScene = await this.io.readScene(sourceScenePath);
+
+      const rawAssets = Array.isArray(manifest.assets) ? manifest.assets : [];
+      const verifiedAssets: Array<{
+        bundlePath: string;
+        resolvedPath: string;
+        sha256: string;
+        bytes: number;
+        kind: string;
+        base64: string;
+      }> = [];
+      for (const item of rawAssets) {
+        if (!isRecord(item) || typeof item.bundlePath !== 'string' || typeof item.sha256 !== 'string') continue;
+        const assetData = await this.io.readAsset(item.bundlePath, sourceScenePath);
+        const actualHash = createHash('sha256').update(Buffer.from(assetData.base64, 'base64')).digest('hex');
+        if (actualHash !== item.sha256) {
+          throw new Scene3DError(
+            `资产 SHA-256 校验失败：${item.bundlePath} (expected ${item.sha256.slice(0, 12)}, got ${actualHash.slice(0, 12)})`,
+            400,
+            'checksum_mismatch',
+          );
+        }
+        verifiedAssets.push({
+          bundlePath: item.bundlePath,
+          resolvedPath: assetData.path,
+          sha256: actualHash,
+          bytes: assetData.bytes,
+          kind: typeof item.kind === 'string' ? item.kind : 'other',
+          base64: assetData.base64,
+        });
+      }
+
+      const targetDir = typeof input.targetDir === 'string' && input.targetDir.trim()
+        ? sanitizeWorkspaceDir(input.targetDir)
+        : null;
+      if (typeof input.targetDir === 'string' && input.targetDir.trim() && !targetDir) {
+        throw new Scene3DError('targetDir 包含非法字符或越界路径', 400, 'invalid_path');
+      }
+
+      const effectiveDir = targetDir ?? sourceDir;
+      let effectiveScenePath = sourceScenePath;
+      let effectiveHash = loadedScene.hash;
+
+      if (targetDir && targetDir !== sourceDir) {
+        for (const asset of verifiedAssets) {
+          const destAssetPath = resolveRelativeInsideWorkspace(asset.bundlePath, targetDir);
+          if (!destAssetPath) {
+            throw new Scene3DError(`目标资产路径非法：${asset.bundlePath}`, 400, 'invalid_path');
+          }
+          const existingBin = await this.io.readBinaryIfExists(destAssetPath);
+          await this.io.saveBinary(destAssetPath, asset.base64, existingBin?.hash ?? null, guard);
+        }
+        const destScenePath = `${targetDir}/scene.pi3d`;
+        const existingScene = await this.io.readSceneIfExists(destScenePath);
+        const savedScene = await this.io.saveScene(destScenePath, loadedScene.scene, existingScene?.hash ?? null, guard);
+        effectiveScenePath = savedScene.path;
+        effectiveHash = savedScene.hash;
+
+        const destManifestPath = `${targetDir}/bundle-manifest.json`;
+        const existingManifest = await this.io.readJsonIfExists(destManifestPath);
+        await this.io.saveJson(destManifestPath, manifest, existingManifest?.hash ?? null, guard);
+
+        const srcAssetsManifestPath = sourceDir ? `${sourceDir}/assets/manifest.json` : 'assets/manifest.json';
+        const srcAssetsManifest = await this.io.readJsonIfExists(srcAssetsManifestPath);
+        if (srcAssetsManifest?.data) {
+          const destAssetsManifestPath = `${targetDir}/assets/manifest.json`;
+          const existingAm = await this.io.readJsonIfExists(destAssetsManifestPath);
+          await this.io.saveJson(destAssetsManifestPath, srcAssetsManifest.data, existingAm?.hash ?? null, guard);
+        }
+      }
+
+      const existingRec = [...this.scenes.values()].find((r) => r.workspacePath === effectiveScenePath);
+      const rec = existingRec
+        ? Object.assign(existingRec, {
+            scene: loadedScene.scene,
+            title: loadedScene.scene.title,
+            fileHash: effectiveHash,
+            revision: existingRec.revision + 1,
+            updatedAt: nowIso(),
+          })
+        : this.createDraft(loadedScene.scene, effectiveScenePath, effectiveHash, loadedScene.warnings);
+      this.focusedId = rec.sceneId;
+
+      const summaryAssets = verifiedAssets.map(({ base64: _b, ...rest }) => rest);
+      return {
+        text: [
+          `Imported portable 3D bundle "${rec.title}" -> ${effectiveScenePath} (sceneId: ${rec.sceneId}).`,
+          `Verified ${summaryAssets.length} bundled asset(s) with matching SHA-256 checksums.`,
+        ].join('\n'),
+        details: {
+          mode: 'import',
+          sceneId: rec.sceneId,
+          workspacePath: effectiveScenePath,
+          bundleDir: effectiveDir,
+          verifiedAssets: summaryAssets,
+          provenance: manifest.provenance ?? provenance ?? null,
+        },
+      };
+    }
+
+    // `inspect` and `export` modes
+    const resolved = await this.resolveSceneForInspection(input);
+    const referenced = collectReferencedWorkspaceAssets(resolved.scene);
+
+    const uniqueRefs = new Map<
+      string,
+      {
+        originalPath: string;
+        kind: ReferencedWorkspaceAsset['kind'];
+        usedBy: string[];
+      }
+    >();
+    for (const ref of referenced) {
+      const existing = uniqueRefs.get(ref.path);
+      if (existing) {
+        if (!existing.usedBy.includes(ref.usedBy)) existing.usedBy.push(ref.usedBy);
+      } else {
+        uniqueRefs.set(ref.path, { originalPath: ref.path, kind: ref.kind, usedBy: [ref.usedBy] });
+      }
+    }
+
+    const usedFileNames = new Set<string>();
+    const allocateBundleFileName = (rawRef: string): string => {
+      const base = (rawRef.split('/').pop() || 'asset.bin').replace(/[^A-Za-z0-9._-]+/g, '_');
+      if (!usedFileNames.has(base)) {
+        usedFileNames.add(base);
+        return base;
+      }
+      const dot = base.lastIndexOf('.');
+      const stem = dot > 0 ? base.slice(0, dot) : base;
+      const ext = dot > 0 ? base.slice(dot) : '';
+      let n = 2;
+      while (usedFileNames.has(`${stem}-${n}${ext}`)) n += 1;
+      const candidate = `${stem}-${n}${ext}`;
+      usedFileNames.add(candidate);
+      return candidate;
+    };
+
+    const collectedAssets: Array<{
+      originalPath: string;
+      resolvedWorkspacePath: string;
+      bundlePath: string;
+      kind: ReferencedWorkspaceAsset['kind'];
+      usedBy: string[];
+      sha256: string;
+      bytes: number;
+      mime: string;
+      base64: string;
+    }> = [];
+    const missingAssets: Array<{ path: string; kind: ReferencedWorkspaceAsset['kind']; usedBy: string[] }> = [];
+    const rewriteMap = new Map<string, string>();
+
+    for (const entry of uniqueRefs.values()) {
+      try {
+        const loaded = await this.io.readAsset(entry.originalPath, resolved.workspacePath);
+        const sha256 = createHash('sha256').update(Buffer.from(loaded.base64, 'base64')).digest('hex');
+        const fileName = allocateBundleFileName(loaded.path);
+        const bundlePath = `./assets/${fileName}`;
+        rewriteMap.set(entry.originalPath, bundlePath);
+        collectedAssets.push({
+          originalPath: entry.originalPath,
+          resolvedWorkspacePath: loaded.path,
+          bundlePath,
+          kind: entry.kind,
+          usedBy: entry.usedBy,
+          sha256,
+          bytes: loaded.bytes,
+          mime: loaded.mime,
+          base64: loaded.base64,
+        });
+      } catch {
+        missingAssets.push({ path: entry.originalPath, kind: entry.kind, usedBy: entry.usedBy });
+      }
+    }
+
+    const totalBytes = collectedAssets.reduce((sum, a) => sum + a.bytes, 0);
+    const assetSummaries = collectedAssets.map(({ base64: _b, ...rest }) => rest);
+
+    if (mode === 'inspect') {
+      return {
+        text: [
+          `Bundle inspect for "${resolved.scene.title}": ${assetSummaries.length} resolved asset(s) (${(totalBytes / 1024).toFixed(1)} KiB), ${missingAssets.length} missing.`,
+          ...(missingAssets.length > 0 ? [`Missing: ${missingAssets.map((m) => m.path).join(', ')}`] : []),
+        ].join('\n'),
+        details: {
+          mode: 'inspect',
+          sceneId: resolved.sceneId,
+          sourcePath: resolved.workspacePath,
+          totalAssets: assetSummaries.length,
+          totalBytes,
+          assets: assetSummaries,
+          missingAssets,
+        },
+      };
+    }
+
+    // Export mode
+    const slug =
+      resolved.scene.title
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 36) || 'stage-3d';
+    const rawTargetDir = typeof input.targetDir === 'string' && input.targetDir.trim()
+      ? input.targetDir.trim()
+      : `scenes/bundles/${slug}`;
+    const targetDir = sanitizeWorkspaceDir(rawTargetDir);
+    if (!targetDir) {
+      throw new Scene3DError('targetDir 包含非法字符或越界路径', 400, 'invalid_path');
+    }
+
+    // Rewrite all referenced asset paths in a cloned scene to portable `./assets/<file>`
+    const bundledScene = JSON.parse(JSON.stringify(resolved.scene)) as Scene3DDocument;
+    if (bundledScene.environment.hdrPath && rewriteMap.has(bundledScene.environment.hdrPath)) {
+      bundledScene.environment.hdrPath = rewriteMap.get(bundledScene.environment.hdrPath)!;
+    }
+    if (bundledScene.timeline.audioRef?.path && rewriteMap.has(bundledScene.timeline.audioRef.path)) {
+      bundledScene.timeline.audioRef = {
+        ...bundledScene.timeline.audioRef,
+        path: rewriteMap.get(bundledScene.timeline.audioRef.path)!,
+      };
+    }
+    for (const obj of bundledScene.objects) {
+      if (obj.type === 'glb' && obj.geometry?.assetPath && rewriteMap.has(obj.geometry.assetPath)) {
+        obj.geometry.assetPath = rewriteMap.get(obj.geometry.assetPath)!;
+      }
+      if (obj.material) {
+        for (const slot of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'emissiveMap'] as const) {
+          const val = obj.material[slot];
+          if (val && rewriteMap.has(val)) {
+            obj.material[slot] = rewriteMap.get(val)!;
+          }
+        }
+      }
+    }
+
+    for (const asset of collectedAssets) {
+      const destPath = `${targetDir}/${asset.bundlePath.slice(2)}`;
+      const existing = await this.io.readBinaryIfExists(destPath);
+      await this.io.saveBinary(destPath, asset.base64, existing?.hash ?? null, guard);
+    }
+
+    const scenePath = `${targetDir}/scene.pi3d`;
+    const existingScene = await this.io.readSceneIfExists(scenePath);
+    const savedScene = await this.io.saveScene(scenePath, bundledScene, existingScene?.hash ?? null, guard);
+
+    const exportedAt = nowIso();
+    const bundleManifest = {
+      schema: 'pi3d-bundle/v1',
+      exportedAt,
+      title: bundledScene.title,
+      sourcePath: resolved.workspacePath,
+      sceneFile: './scene.pi3d',
+      sceneSha256: savedScene.hash,
+      totalBytes,
+      assets: assetSummaries,
+      missingAssets,
+      ...(provenance ? { provenance } : {}),
+    };
+    const manifestPath = `${targetDir}/bundle-manifest.json`;
+    const existingManifest = await this.io.readJsonIfExists(manifestPath);
+    await this.io.saveJson(manifestPath, bundleManifest, existingManifest?.hash ?? null, guard);
+
+    const assetsManifest = {
+      schema: 'pi3d-assets-manifest/v1',
+      updatedAt: exportedAt,
+      ...(provenance ? { provenance } : {}),
+      entries: assetSummaries.map((a) => ({
+        file: a.bundlePath.replace(/^\.\/assets\//, ''),
+        kind: a.kind,
+        sha256: a.sha256,
+        bytes: a.bytes,
+        mime: a.mime,
+        originalPath: a.originalPath,
+        ...(provenance ? { provenance } : {}),
+      })),
+    };
+    const assetsManifestPath = `${targetDir}/assets/manifest.json`;
+    const existingAm = await this.io.readJsonIfExists(assetsManifestPath);
+    await this.io.saveJson(assetsManifestPath, assetsManifest, existingAm?.hash ?? null, guard);
+
+    return {
+      text: [
+        `Exported portable 3D bundle "${bundledScene.title}" to ${targetDir}/`,
+        `- Scene: ${scenePath} (all referenced paths rewritten to \`./assets/\`)`,
+        `- Manifest: ${manifestPath} (${assetSummaries.length} asset(s), ${(totalBytes / 1024).toFixed(1)} KiB, SHA-256 recorded)`,
+        `- Assets provenance: ${assetsManifestPath}`,
+        ...(missingAssets.length > 0 ? [`- Warning: ${missingAssets.length} missing asset(s) skipped: ${missingAssets.map((m) => m.path).join(', ')}`] : []),
+      ].join('\n'),
+      details: {
+        mode: 'export',
+        bundleDir: targetDir,
+        scenePath,
+        manifestPath,
+        assetsManifestPath,
+        totalBytes,
+        assets: assetSummaries,
+        missingAssets,
+        provenance: provenance ?? null,
+      },
+    };
   }
 }

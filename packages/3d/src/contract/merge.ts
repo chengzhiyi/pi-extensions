@@ -5,12 +5,18 @@
  */
 import {
   normalizeAmbientMotion,
+  normalizeAudioRef,
+  normalizeBeat,
   normalizeCamera,
+  normalizeClipTrack,
+  normalizeConstraint,
   normalizeInteraction,
   normalizeLight,
   normalizeObject,
+  normalizePreset,
   normalizeScene,
   normalizeSceneWithDiagnostics,
+  normalizeTimelineEvent,
   normalizeTrack,
   type Scene3DConflict,
   type Scene3DDocument,
@@ -43,7 +49,12 @@ function isCameraProtected(scene: Scene3DDocument): 'locked' | 'human_modified' 
   return null;
 }
 
-function mergeObject(existing: Scene3DObject, patch: Partial<Scene3DObject> & { id: string }, index: number): Scene3DObject {
+function mergeObject(
+  existing: Scene3DObject,
+  patch: Partial<Scene3DObject> & { id: string },
+  index: number,
+  basePath?: string | null,
+): Scene3DObject {
   let mergedSubNodes = existing.subNodeOverrides;
   if (patch.subNodeOverrides) {
     const nextMap: Record<string, unknown> = { ...(existing.subNodeOverrides ?? {}) };
@@ -60,6 +71,19 @@ function mergeObject(existing: Scene3DObject, patch: Partial<Scene3DObject> & { 
     mergedSubNodes = nextMap as Scene3DObject['subNodeOverrides'];
   }
 
+  let mergedMorphs = existing.morphOverrides;
+  if (patch.morphOverrides) {
+    const nextMorphs: Record<string, number> = { ...(existing.morphOverrides ?? {}) };
+    for (const [k, v] of Object.entries(patch.morphOverrides)) {
+      if (v === null || v === undefined) {
+        delete nextMorphs[k];
+      } else if (typeof v === 'number' && Number.isFinite(v)) {
+        nextMorphs[k] = v;
+      }
+    }
+    mergedMorphs = Object.keys(nextMorphs).length > 0 ? nextMorphs : undefined;
+  }
+
   return normalizeObject(
     {
       ...existing,
@@ -68,15 +92,22 @@ function mergeObject(existing: Scene3DObject, patch: Partial<Scene3DObject> & { 
       material: patch.material ? { ...(existing.material ?? {}), ...patch.material } : existing.material,
       glbAnimation: patch.glbAnimation ? { ...(existing.glbAnimation ?? {}), ...patch.glbAnimation } : existing.glbAnimation,
       subNodeOverrides: mergedSubNodes,
+      morphOverrides: mergedMorphs,
       glbMeta: patch.glbMeta ?? existing.glbMeta,
       // Agent patches cannot silently unlock a human-locked object
       locked: existing.locked,
     },
     index,
+    undefined,
+    basePath,
   );
 }
 
-export function applyScenePatch(base: Scene3DDocument, patch: Scene3DPatchInput): ScenePatchOutcome {
+export function applyScenePatch(
+  base: Scene3DDocument,
+  patch: Scene3DPatchInput,
+  basePath?: string | null,
+): ScenePatchOutcome {
   const applied = cloneScene(base);
   const proposed = cloneScene(base);
   const conflicts: Scene3DConflict[] = [];
@@ -135,6 +166,64 @@ export function applyScenePatch(base: Scene3DDocument, patch: Scene3DPatchInput)
       proposed.cameras[name] = { ...nextCam };
     }
     appliedSummary.push(`updated camera presets (${Object.keys(patch.upsertCameras).join(', ')})`);
+  }
+
+  if (Array.isArray(patch.removeCameraIds)) {
+    for (const id of patch.removeCameraIds) {
+      delete applied.cameras[id];
+      delete proposed.cameras[id];
+    }
+    appliedSummary.push(`removed cameras (${patch.removeCameraIds.join(', ')})`);
+  }
+
+  if (patch.upsertPresets) {
+    const upsertP = (target: Scene3DDocument) => {
+      const map = { ...(target.presets ?? {}) };
+      for (const [k, v] of Object.entries(patch.upsertPresets!)) {
+        if (v === null) {
+          delete map[k];
+        } else {
+          const norm = normalizePreset(v);
+          if (norm) map[k] = JSON.parse(JSON.stringify(norm));
+        }
+      }
+      target.presets = Object.keys(map).length > 0 ? map : undefined;
+    };
+    upsertP(applied);
+    upsertP(proposed);
+    appliedSummary.push(`updated presets (${Object.keys(patch.upsertPresets).join(', ')})`);
+  }
+
+  if (Array.isArray(patch.removePresetIds)) {
+    for (const id of patch.removePresetIds) {
+      if (applied.presets) delete applied.presets[id];
+      if (proposed.presets) delete proposed.presets[id];
+    }
+    appliedSummary.push(`removed presets (${patch.removePresetIds.join(', ')})`);
+  }
+
+  if (Array.isArray(patch.upsertConstraints)) {
+    for (let i = 0; i < patch.upsertConstraints.length; i++) {
+      const norm = normalizeConstraint(patch.upsertConstraints[i], (applied.constraints?.length ?? 0) + i);
+      if (!norm) continue;
+      const upsertInto = (target: Scene3DDocument) => {
+        const list = [...(target.constraints ?? [])];
+        const idx = list.findIndex((c) => c.id === norm.id);
+        if (idx >= 0) list[idx] = JSON.parse(JSON.stringify(norm));
+        else list.push(JSON.parse(JSON.stringify(norm)));
+        target.constraints = list;
+      };
+      upsertInto(applied);
+      upsertInto(proposed);
+      appliedSummary.push(`upserted constraint ${norm.id}`);
+    }
+  }
+
+  if (Array.isArray(patch.removeConstraintIds)) {
+    const set = new Set(patch.removeConstraintIds);
+    if (applied.constraints) applied.constraints = applied.constraints.filter((c) => !set.has(c.id));
+    if (proposed.constraints) proposed.constraints = proposed.constraints.filter((c) => !set.has(c.id));
+    appliedSummary.push(`removed constraints (${patch.removeConstraintIds.join(', ')})`);
   }
 
   if (patch.updateCamera) {
@@ -204,7 +293,7 @@ export function applyScenePatch(base: Scene3DDocument, patch: Scene3DPatchInput)
       const existingIdx = applied.objects.findIndex((o) => o.id === item.id);
       if (existingIdx >= 0) {
         const existing = applied.objects[existingIdx]!;
-        const merged = mergeObject(existing, item, existingIdx);
+        const merged = mergeObject(existing, item, existingIdx, basePath);
         const propIdx = proposed.objects.findIndex((o) => o.id === item.id);
         if (propIdx >= 0) proposed.objects[propIdx] = merged;
 
@@ -223,7 +312,7 @@ export function applyScenePatch(base: Scene3DDocument, patch: Scene3DPatchInput)
           appliedSummary.push(`updated object ${existing.id}`);
         }
       } else {
-        const created = normalizeObject(item, applied.objects.length);
+        const created = normalizeObject(item, applied.objects.length, undefined, basePath);
         applied.objects.push(created);
         proposed.objects.push(JSON.parse(JSON.stringify(created)) as Scene3DObject);
         appliedSummary.push(`added object ${created.id}`);
@@ -258,6 +347,12 @@ export function applyScenePatch(base: Scene3DDocument, patch: Scene3DPatchInput)
       if (typeof patch.setTimeline?.duration === 'number') target.timeline.duration = patch.setTimeline.duration;
       if (typeof patch.setTimeline?.fps === 'number') target.timeline.fps = patch.setTimeline.fps;
       if (typeof patch.setTimeline?.loop === 'boolean') target.timeline.loop = patch.setTimeline.loop;
+      if (patch.setTimeline?.cameraPathMode === 'linear' || patch.setTimeline?.cameraPathMode === 'catmullRom') {
+        target.timeline.cameraPathMode = patch.setTimeline.cameraPathMode;
+      }
+      if (patch.setTimeline?.audioRef !== undefined) {
+        target.timeline.audioRef = normalizeAudioRef(patch.setTimeline.audioRef, basePath) ?? null;
+      }
     };
     mergeTl(applied);
     mergeTl(proposed);
@@ -293,6 +388,78 @@ export function applyScenePatch(base: Scene3DDocument, patch: Scene3DPatchInput)
     applied.timeline.tracks = applied.timeline.tracks.filter((t) => !set.has(t.id));
     proposed.timeline.tracks = proposed.timeline.tracks.filter((t) => !set.has(t.id));
     appliedSummary.push(`removed tracks (${patch.removeTrackIds.join(', ')})`);
+  }
+
+  if (Array.isArray(patch.upsertClipTracks)) {
+    for (let i = 0; i < patch.upsertClipTracks.length; i++) {
+      const norm = normalizeClipTrack(patch.upsertClipTracks[i], (applied.timeline.clipTracks?.length ?? 0) + i);
+      if (!norm) continue;
+      const upsertInto = (target: Scene3DDocument) => {
+        const list = [...(target.timeline.clipTracks ?? [])];
+        const idx = list.findIndex((c) => c.id === norm.id);
+        if (idx >= 0) list[idx] = { ...norm };
+        else list.push({ ...norm });
+        target.timeline.clipTracks = list;
+      };
+      upsertInto(applied);
+      upsertInto(proposed);
+      appliedSummary.push(`upserted clipTrack ${norm.id}`);
+    }
+  }
+
+  if (Array.isArray(patch.removeClipTrackIds)) {
+    const set = new Set(patch.removeClipTrackIds);
+    if (applied.timeline.clipTracks) applied.timeline.clipTracks = applied.timeline.clipTracks.filter((c) => !set.has(c.id));
+    if (proposed.timeline.clipTracks) proposed.timeline.clipTracks = proposed.timeline.clipTracks.filter((c) => !set.has(c.id));
+    appliedSummary.push(`removed clipTracks (${patch.removeClipTrackIds.join(', ')})`);
+  }
+
+  if (Array.isArray(patch.upsertEvents)) {
+    for (let i = 0; i < patch.upsertEvents.length; i++) {
+      const norm = normalizeTimelineEvent(patch.upsertEvents[i], (applied.timeline.events?.length ?? 0) + i);
+      if (!norm) continue;
+      const upsertInto = (target: Scene3DDocument) => {
+        const list = [...(target.timeline.events ?? [])];
+        const idx = list.findIndex((e) => e.id === norm.id);
+        if (idx >= 0) list[idx] = JSON.parse(JSON.stringify(norm));
+        else list.push(JSON.parse(JSON.stringify(norm)));
+        target.timeline.events = list;
+      };
+      upsertInto(applied);
+      upsertInto(proposed);
+      appliedSummary.push(`upserted event ${norm.id}`);
+    }
+  }
+
+  if (Array.isArray(patch.removeEventIds)) {
+    const set = new Set(patch.removeEventIds);
+    if (applied.timeline.events) applied.timeline.events = applied.timeline.events.filter((e) => !set.has(e.id));
+    if (proposed.timeline.events) proposed.timeline.events = proposed.timeline.events.filter((e) => !set.has(e.id));
+    appliedSummary.push(`removed events (${patch.removeEventIds.join(', ')})`);
+  }
+
+  if (Array.isArray(patch.upsertBeats)) {
+    for (let i = 0; i < patch.upsertBeats.length; i++) {
+      const norm = normalizeBeat(patch.upsertBeats[i], (applied.timeline.beats?.length ?? 0) + i);
+      if (!norm) continue;
+      const upsertInto = (target: Scene3DDocument) => {
+        const list = [...(target.timeline.beats ?? [])];
+        const idx = list.findIndex((b) => b.id === norm.id);
+        if (idx >= 0) list[idx] = { ...norm };
+        else list.push({ ...norm });
+        target.timeline.beats = list;
+      };
+      upsertInto(applied);
+      upsertInto(proposed);
+      appliedSummary.push(`upserted beat ${norm.id}`);
+    }
+  }
+
+  if (Array.isArray(patch.removeBeatIds)) {
+    const set = new Set(patch.removeBeatIds);
+    if (applied.timeline.beats) applied.timeline.beats = applied.timeline.beats.filter((b) => !set.has(b.id));
+    if (proposed.timeline.beats) proposed.timeline.beats = proposed.timeline.beats.filter((b) => !set.has(b.id));
+    appliedSummary.push(`removed beats (${patch.removeBeatIds.join(', ')})`);
   }
 
   if (Array.isArray(patch.upsertAmbientMotions)) {
@@ -339,8 +506,8 @@ export function applyScenePatch(base: Scene3DDocument, patch: Scene3DPatchInput)
     appliedSummary.push(`removed interactions (${patch.removeInteractionIds.join(', ')})`);
   }
 
-  const appliedRes = normalizeSceneWithDiagnostics(applied);
-  const proposedRes = normalizeSceneWithDiagnostics(proposed);
+  const appliedRes = normalizeSceneWithDiagnostics(applied, { basePath });
+  const proposedRes = normalizeSceneWithDiagnostics(proposed, { basePath });
   return {
     appliedScene: appliedRes.doc,
     proposedScene: proposedRes.doc,
@@ -350,15 +517,15 @@ export function applyScenePatch(base: Scene3DDocument, patch: Scene3DPatchInput)
   };
 }
 
-export function setCameraLock(scene: Scene3DDocument, locked: boolean): Scene3DDocument {
+export function setCameraLock(scene: Scene3DDocument, locked: boolean, basePath?: string | null): Scene3DDocument {
   const next = cloneScene(scene);
   next.camera.locked = locked;
   next.humanEdits.cameraLocked = locked;
   if (!locked) next.humanEdits.modifiedCamera = false;
-  return normalizeScene(next);
+  return normalizeScene(next, { basePath });
 }
 
-export function setObjectLock(scene: Scene3DDocument, objectId: string, locked: boolean): Scene3DDocument {
+export function setObjectLock(scene: Scene3DDocument, objectId: string, locked: boolean, basePath?: string | null): Scene3DDocument {
   const next = cloneScene(scene);
   const obj = next.objects.find((o) => o.id === objectId);
   if (obj) obj.locked = locked;
@@ -369,5 +536,5 @@ export function setObjectLock(scene: Scene3DDocument, objectId: string, locked: 
     next.humanEdits.modifiedObjectIds = next.humanEdits.modifiedObjectIds.filter((id) => id !== objectId);
   }
   next.humanEdits.lockedObjectIds = Array.from(set);
-  return normalizeScene(next);
+  return normalizeScene(next, { basePath });
 }

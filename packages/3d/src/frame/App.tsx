@@ -7,17 +7,21 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { setCameraLock, setObjectLock } from '../contract/merge.ts';
+import type { WorkspaceAssetCategory, WorkspaceAssetEntry } from '../contract/paths.ts';
 import {
   createStarterScene,
   type EnvironmentPreset,
   type RenderQualityPreset,
+  type Scene3DBeat,
   type Scene3DDocument,
   type Scene3DGlbMeta,
   type Scene3DObject,
   type Scene3DObjectType,
+  type Scene3DPreset,
   type Scene3DRecord,
   type Scene3DSubNodeOverride,
   type Scene3DSummary,
+  type Scene3DTrack,
   type StarterPresetId,
   type ToneMappingMode,
   type Vec3,
@@ -186,6 +190,45 @@ const COPY = {
     primTube: '管道样条',
     iso: '透视',
     fit: '聚焦',
+    assets: '资产',
+    assetsEmpty: '工作区暂无 3D/贴图/音频资产',
+    assetsUnsupported: '当前宿主暂不支持 workspace.list，可通过“打开 .pi3d”或直接拖入模型文件使用。',
+    assetsSearch: '搜索资产...',
+    assetOpen: '打开',
+    assetInsert: '插入',
+    assetApplyMap: '贴图',
+    assetSetIbl: '设 IBL',
+    assetSetAudio: '配参考音',
+    assetSelectMeshFirst: '请先选中一个基础模型物体再应用贴图',
+    catAll: '全部',
+    cameraMenu: '机位',
+    cameraMain: '主相机 (Main)',
+    saveCurrentCamera: '存当前机位',
+    cameraNamePlaceholder: '新机位名 (如 closeup)',
+    cutCameraAtTime: '在当前帧切到此机位',
+    morphTargetsTitle: '表情与形变 MorphTargets',
+    morphReset: '重置形变',
+    searchSubNodes: '过滤骨骼 / 子部件...',
+    searchMorphs: '过滤表情 / 形变...',
+    presetsTitle: '姿态与表情预设',
+    presetApply: '应用',
+    presetSave: '存为预设',
+    presetPlaceholder: '预设名 (如 smile)',
+    beatsTitle: '节拍',
+    addBeat: '+ 节拍',
+    lockCamAtTime: '锁定机位帧',
+    stepPrev: '上一帧 (-1f)',
+    stepNext: '下一帧 (+1f)',
+    frameLabel: '帧',
+    searchTracks: '搜索轨道...',
+    noTracksYet: '暂无关键帧轨道。点击“锁定机位帧”或让 Agent 编排动效。',
+    audioRefLabel: '参考音轨',
+    audioDecodeErr: '音频波形解码失败',
+    cameraGroup: '相机 (__camera__)',
+    eventsGroup: '事件触发 (Events)',
+    savedCameraToast: '已保存相机机位：',
+    appliedPresetToast: '已应用预设：',
+    lockedCamKeyToast: '已在当前时间写入相机关键帧：',
   },
   en: {
     brand: '3D Stage',
@@ -320,6 +363,45 @@ const COPY = {
     primTube: 'Tube',
     iso: 'Iso',
     fit: 'Fit',
+    assets: 'Assets',
+    assetsEmpty: 'No 3D/texture/audio assets found in workspace',
+    assetsUnsupported: 'Host does not expose workspace.list; use Open .pi3d or drag & drop files directly.',
+    assetsSearch: 'Filter assets...',
+    assetOpen: 'Open',
+    assetInsert: 'Insert',
+    assetApplyMap: 'Map',
+    assetSetIbl: 'IBL',
+    assetSetAudio: 'Audio',
+    assetSelectMeshFirst: 'Select a primitive mesh first to apply a texture map',
+    catAll: 'All',
+    cameraMenu: 'Cam',
+    cameraMain: 'Main Camera',
+    saveCurrentCamera: 'Save View',
+    cameraNamePlaceholder: 'Camera name (e.g. closeup)',
+    cutCameraAtTime: 'Cut to cam @ T',
+    morphTargetsTitle: 'Morph Targets / BlendShapes',
+    morphReset: 'Reset Morphs',
+    searchSubNodes: 'Filter bones / sub-parts...',
+    searchMorphs: 'Filter morphs...',
+    presetsTitle: 'Pose & Expression Presets',
+    presetApply: 'Apply',
+    presetSave: 'Save Pose',
+    presetPlaceholder: 'Preset name (e.g. smile)',
+    beatsTitle: 'Beats',
+    addBeat: '+ Beat',
+    lockCamAtTime: 'Lock Cam @ T',
+    stepPrev: 'Previous Frame (-1f)',
+    stepNext: 'Next Frame (+1f)',
+    frameLabel: 'F',
+    searchTracks: 'Filter tracks...',
+    noTracksYet: 'No keyframe tracks yet. Click "Lock Cam @ T" or ask the Agent to animate.',
+    audioRefLabel: 'Ref Audio',
+    audioDecodeErr: 'Failed to decode audio waveform',
+    cameraGroup: 'Camera (__camera__)',
+    eventsGroup: 'Timeline Events',
+    savedCameraToast: 'Saved camera preset: ',
+    appliedPresetToast: 'Applied preset: ',
+    lockedCamKeyToast: 'Locked camera keyframes at ',
   },
 } as const;
 
@@ -447,6 +529,32 @@ function createStandaloneRecord(preset: StarterPresetId = 'blank'): Scene3DRecor
 function formatNum(v: number): string {
   return Number.isFinite(v) ? String(Math.round(v * 100) / 100) : '0';
 }
+
+function formatTimecode(seconds: number, fps: number): string {
+  const safeFps = Math.max(1, Math.round(fps || 30));
+  const totalFrames = Math.max(0, Math.round(Math.max(0, seconds) * safeFps));
+  const ff = totalFrames % safeFps;
+  const totalSec = Math.floor(totalFrames / safeFps);
+  const ss = totalSec % 60;
+  const mm = Math.floor(totalSec / 60) % 60;
+  const hh = Math.floor(totalSec / 3600);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(hh)}:${pad(mm)}:${pad(ss)}:${pad(ff)}`;
+}
+
+const ASSET_CATEGORIES: Array<'all' | WorkspaceAssetCategory> = [
+  'all',
+  'scenes',
+  'characters',
+  'environments',
+  'props',
+  'materials',
+  'motions',
+  'expressions',
+  'cameras',
+  'audio',
+  'other',
+];
 
 /* Crisp inline SVG icons (zero external font/icon dependencies under strict CSP) */
 function Icon({ name, size = 14 }: { name: string; size?: number }) {
@@ -613,6 +721,40 @@ function Icon({ name, size = 14 }: { name: string; size?: number }) {
           <rect x="8" y="8" width="8" height="8" rx="1" strokeDasharray="2 2" />
         </svg>
       );
+    case 'camera':
+      return (
+        <svg {...props}>
+          <path d="M15 8h2a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2h2l1.5-2.5h5L15 8Z" />
+          <circle cx="11" cy="13" r="2.6" />
+        </svg>
+      );
+    case 'folder':
+      return (
+        <svg {...props}>
+          <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z" />
+        </svg>
+      );
+    case 'step-back':
+      return (
+        <svg {...props}>
+          <path d="M7 6v12" />
+          <path d="M17 6l-8 6 8 6V6Z" fill="currentColor" stroke="none" />
+        </svg>
+      );
+    case 'step-forward':
+      return (
+        <svg {...props}>
+          <path d="M17 6v12" />
+          <path d="M7 6l8 6-8 6V6Z" fill="currentColor" stroke="none" />
+        </svg>
+      );
+    case 'refresh':
+      return (
+        <svg {...props}>
+          <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+          <path d="M21 3v5h-5" />
+        </svg>
+      );
     default:
       return null;
   }
@@ -636,9 +778,24 @@ export function App() {
   const [playing, setPlaying] = useState(true);
   const [currentTime, setCurrentTime] = useState(0);
   const [outlinerOpen, setOutlinerOpen] = useState(false);
+  const [leftTab, setLeftTab] = useState<'scene' | 'assets'>('scene');
+  const [assetsSupported, setAssetsSupported] = useState<boolean | null>(null);
+  const [workspaceAssets, setWorkspaceAssets] = useState<WorkspaceAssetEntry[]>([]);
+  const [assetsLoading, setAssetsLoading] = useState(false);
+  const [assetSearch, setAssetSearch] = useState('');
+  const [assetCategory, setAssetCategory] = useState<'all' | WorkspaceAssetCategory>('all');
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [timelineExpanded, setTimelineExpanded] = useState(false);
-  const [openMenu, setOpenMenu] = useState<'stage' | 'add' | 'export' | null>(null);
+  const [openMenu, setOpenMenu] = useState<'stage' | 'add' | 'export' | 'camera' | null>(null);
+  const [activeCameraId, setActiveCameraId] = useState<string>('__main__');
+  const [newCameraName, setNewCameraName] = useState('');
+  const [subNodeSearch, setSubNodeSearch] = useState('');
+  const [morphSearch, setMorphSearch] = useState('');
+  const [newPresetName, setNewPresetName] = useState('');
+  const [trackSearch, setTrackSearch] = useState('');
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const [audioPeaks, setAudioPeaks] = useState<number[] | null>(null);
+  const [audioError, setAudioError] = useState<string | null>(null);
   const [cameraAxes, setCameraAxes] = useState<CameraAxesProjection>({
     x: [0.8, -0.2, 0.5],
     y: [0, 0.9, 0.3],
@@ -664,6 +821,11 @@ export function App() {
   const dirtyRef = useRef(false);
   const syncQueueRef = useRef<Promise<void>>(Promise.resolve());
   const toastTimerRef = useRef<number | null>(null);
+  const audioCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const audioBufferRef = useRef<AudioBuffer | null>(null);
+  const audioSourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const audioGainRef = useRef<GainNode | null>(null);
 
   recordRef.current = record;
 
@@ -677,6 +839,14 @@ export function App() {
     document.body.dataset.theme = theme;
     engineRef.current?.setHostTheme(theme);
   }, [theme]);
+
+  useEffect(() => {
+    engineRef.current?.setWorkspaceAssetBase(mount?.workspaceAssetBase ?? null);
+  }, [mount?.workspaceAssetBase]);
+
+  useEffect(() => {
+    engineRef.current?.setSceneWorkspacePath(record?.workspacePath ?? null);
+  }, [record?.workspacePath]);
 
   const showToast = useCallback((msg: string, isError = false) => {
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
@@ -756,6 +926,7 @@ export function App() {
         const prev = recordRef.current;
         setRecord(loaded);
         recordRef.current = loaded;
+        engineRef.current?.setSceneWorkspacePath(loaded.workspacePath ?? null);
         const preserveCamera =
           !forceApplyCamera && prev?.sceneId === loaded.sceneId && (draggingRef.current || loaded.scene.humanEdits.cameraLocked);
         engineRef.current?.applyDocument(loaded.scene, preserveCamera);
@@ -912,7 +1083,10 @@ export function App() {
         if (!obj) return;
         const prevMetaKey = JSON.stringify(obj.glbMeta ?? null);
         const nextMetaKey = JSON.stringify(meta);
-        if (prevMetaKey !== nextMetaKey && (meta.animations.length > 0 || meta.subNodes.length > 0)) {
+        if (
+          prevMetaKey !== nextMetaKey &&
+          (meta.animations.length > 0 || meta.subNodes.length > 0 || (meta.morphTargets?.length ?? 0) > 0)
+        ) {
           const nextScene: Scene3DDocument = {
             ...cur.scene,
             objects: cur.scene.objects.map((o) => (o.id === objectId ? { ...o, glbMeta: meta } : o)),
@@ -939,12 +1113,20 @@ export function App() {
       onAssetStatusChange: (statuses) => {
         setAssetStatuses(statuses);
       },
-      loadWorkspaceGlb: async (assetPath) => {
-        const res = await invokeAction<{ base64: string }>('read_glb', { path: assetPath });
+      workspaceAssetBase: hostState.mount?.workspaceAssetBase ?? null,
+      sceneWorkspacePath: recordRef.current?.workspacePath ?? null,
+      loadWorkspaceGlb: async (assetPath, scenePath) => {
+        const res = await invokeAction<{ base64: string }>('read_glb', {
+          path: assetPath,
+          ...(scenePath ? { scenePath } : {}),
+        });
         return base64ToArrayBuffer(res.base64);
       },
-      loadWorkspaceAsset: async (assetPath) => {
-        const res = await invokeAction<{ base64: string }>('read_asset', { path: assetPath });
+      loadWorkspaceAsset: async (assetPath, scenePath) => {
+        const res = await invokeAction<{ base64: string }>('read_asset', {
+          path: assetPath,
+          ...(scenePath ? { scenePath } : {}),
+        });
         return base64ToArrayBuffer(res.base64);
       },
     });
@@ -1359,6 +1541,7 @@ export function App() {
       const loaded = await invokeAction<Scene3DRecord>('open_file', { path: openPath.trim() });
       setRecord(loaded);
       recordRef.current = loaded;
+      engineRef.current?.setSceneWorkspacePath(loaded.workspacePath ?? null);
       engineRef.current?.applyDocument(loaded.scene, false);
       await refreshList(false);
     } catch (err) {
@@ -1522,6 +1705,531 @@ export function App() {
     return rows;
   }, [expandedIds, glbMetaMap, record?.scene.objects]);
 
+  const refreshWorkspaceAssets = useCallback(async () => {
+    if (!isHosted) {
+      setAssetsSupported(false);
+      setWorkspaceAssets([]);
+      return;
+    }
+    setAssetsLoading(true);
+    try {
+      const res = await invokeAction<{ supported: boolean; entries: WorkspaceAssetEntry[] }>('list_assets', {});
+      setAssetsSupported(Boolean(res.supported));
+      setWorkspaceAssets(Array.isArray(res.entries) ? res.entries : []);
+    } catch {
+      setAssetsSupported(false);
+      setWorkspaceAssets([]);
+    } finally {
+      setAssetsLoading(false);
+    }
+  }, []);
+
+  // Load & decode reference audio waveform when `timeline.audioRef` changes
+  const audioRefPath = record?.scene.timeline.audioRef?.path ?? null;
+  const audioRefOffset = record?.scene.timeline.audioRef?.offsetSec ?? 0;
+  const audioRefVolume = record?.scene.timeline.audioRef?.volume ?? 1;
+
+  useEffect(() => {
+    let cancelled = false;
+    audioBufferRef.current = null;
+    if (audioSourceRef.current) {
+      try { audioSourceRef.current.stop(); } catch { /* ignore */ }
+      audioSourceRef.current = null;
+    }
+    if (!audioRefPath || !shouldMountCanvas) {
+      setAudioPeaks(null);
+      setAudioError(null);
+      return;
+    }
+    const engine = engineRef.current;
+    if (!engine) return;
+
+    void (async () => {
+      try {
+        const buffer = await engine.loadWorkspaceBuffer(audioRefPath, false);
+        if (cancelled) return;
+        const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (!AudioCtx) {
+          setAudioError(t.audioDecodeErr);
+          return;
+        }
+        if (!audioCtxRef.current) {
+          audioCtxRef.current = new AudioCtx();
+        }
+        const decoded = await audioCtxRef.current.decodeAudioData(buffer.slice(0));
+        if (cancelled) return;
+        audioBufferRef.current = decoded;
+        const channel = decoded.getChannelData(0);
+        const bars = 200;
+        const stride = Math.max(1, Math.floor(channel.length / bars));
+        const peaks: number[] = [];
+        for (let i = 0; i < bars; i++) {
+          let peak = 0;
+          const start = i * stride;
+          const end = Math.min(channel.length, start + stride);
+          for (let j = start; j < end; j++) {
+            const v = Math.abs(channel[j]!);
+            if (v > peak) peak = v;
+          }
+          peaks.push(peak);
+        }
+        setAudioPeaks(peaks);
+        setAudioError(null);
+      } catch {
+        if (!cancelled) {
+          setAudioPeaks(null);
+          setAudioError(t.audioDecodeErr);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [audioRefPath, shouldMountCanvas, t.audioDecodeErr]);
+
+  // Draw reference audio waveform peaks onto <canvas>
+  useEffect(() => {
+    const canvas = audioCanvasRef.current;
+    if (!canvas || !audioPeaks || audioPeaks.length === 0) return;
+    const w = canvas.clientWidth || 400;
+    const h = canvas.clientHeight || 28;
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.clearRect(0, 0, w, h);
+    const barW = Math.max(1, w / audioPeaks.length);
+    const midY = h / 2;
+    ctx.fillStyle = theme === 'light' ? 'rgba(65, 118, 230, 0.72)' : 'rgba(103, 158, 254, 0.78)';
+    for (let i = 0; i < audioPeaks.length; i++) {
+      const amp = Math.max(0.08, audioPeaks[i]!) * (h * 0.84);
+      ctx.fillRect(i * barW, midY - amp / 2, Math.max(1, barW - 0.8), amp);
+    }
+  }, [audioPeaks, timelineExpanded, theme]);
+
+  // Sync reference audio playback with timeline play/pause
+  useEffect(() => {
+    const stopAudio = () => {
+      if (audioSourceRef.current) {
+        try { audioSourceRef.current.stop(); } catch { /* ignore */ }
+        audioSourceRef.current = null;
+      }
+    };
+    const ctx = audioCtxRef.current;
+    const buf = audioBufferRef.current;
+    if (!playing || !ctx || !buf || !audioRefPath) {
+      stopAudio();
+      return;
+    }
+    stopAudio();
+    try {
+      if (ctx.state === 'suspended') {
+        void ctx.resume().catch(() => undefined);
+      }
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      const gain = audioGainRef.current ?? ctx.createGain();
+      gain.gain.value = Math.max(0, Math.min(2, audioRefVolume));
+      gain.connect(ctx.destination);
+      audioGainRef.current = gain;
+      src.connect(gain);
+      const offset = Math.max(0, currentTime + audioRefOffset);
+      if (offset < buf.duration) {
+        src.start(0, offset);
+        audioSourceRef.current = src;
+      }
+    } catch {
+      // Ignore autoplay blocks cleanly under headless browsers
+    }
+    return stopAudio;
+  }, [playing, audioRefPath, audioRefOffset, audioRefVolume]);
+
+  const handleSelectCamera = (camId: string) => {
+    setActiveCameraId(camId);
+    setOpenMenu(null);
+    engineRef.current?.setActivePreviewCamera(camId, true);
+  };
+
+  const handleSaveCurrentCamera = () => {
+    const cur = recordRef.current;
+    const pose = engineRef.current?.getCameraPose();
+    if (!cur || !pose) return;
+    const existingCount = Object.keys(cur.scene.cameras).length;
+    const cleanName = newCameraName.trim().slice(0, 40) || `cam-${existingCount + 1}`;
+    const nextScene: Scene3DDocument = {
+      ...cur.scene,
+      cameras: {
+        ...cur.scene.cameras,
+        [cleanName]: { position: pose.position, target: pose.target, fov: pose.fov, locked: false },
+      },
+    };
+    setNewCameraName('');
+    setActiveCameraId(cleanName);
+    void syncSceneToBackend(nextScene, true);
+    showToast(`${t.savedCameraToast}${cleanName}`);
+  };
+
+  const handleKeyframeActiveCamera = (camId: string) => {
+    const cur = recordRef.current;
+    if (!cur) return;
+    const tNow = Math.round(currentTime * 100) / 100;
+    const existing = cur.scene.timeline.tracks.find((tr) => tr.targetId === '__camera__' && tr.property === 'activeCamera');
+    const nextTrack: Scene3DTrack = existing
+      ? {
+          ...existing,
+          keyframes: [
+            ...existing.keyframes.filter((k) => Math.abs(k.time - tNow) > 0.02),
+            { time: tNow, value: camId, easing: 'step' as const },
+          ].sort((a, b) => a.time - b.time),
+        }
+      : {
+          id: 'camera-cuts',
+          targetId: '__camera__',
+          property: 'activeCamera',
+          easing: 'step',
+          keyframes: [{ time: tNow, value: camId, easing: 'step' }],
+        };
+    const nextTracks = existing
+      ? cur.scene.timeline.tracks.map((tr) => (tr.id === existing.id ? nextTrack : tr))
+      : [...cur.scene.timeline.tracks, nextTrack];
+    const nextScene: Scene3DDocument = {
+      ...cur.scene,
+      timeline: { ...cur.scene.timeline, tracks: nextTracks },
+    };
+    setOpenMenu(null);
+    void syncSceneToBackend(nextScene, true);
+    showToast(`${t.lockedCamKeyToast}${tNow.toFixed(2)}s (${camId})`);
+  };
+
+  const handleApplyPreset = (presetId: string) => {
+    const cur = recordRef.current;
+    const preset = cur?.scene.presets?.[presetId];
+    if (!cur || !preset) return;
+    let nextObjects = [...cur.scene.objects];
+    for (const [targetKey, pt] of Object.entries(preset.targets)) {
+      const sep = targetKey.indexOf('::');
+      if (sep > 0) {
+        const objId = targetKey.slice(0, sep);
+        const subName = targetKey.slice(sep + 2);
+        nextObjects = nextObjects.map((o) => {
+          if (o.id !== objId) return o;
+          const prevSub = o.subNodeOverrides?.[subName] ?? {};
+          const nextMorphs = pt.morphs ? { ...(o.morphOverrides ?? {}), ...pt.morphs } : o.morphOverrides;
+          return {
+            ...o,
+            subNodeOverrides: {
+              ...(o.subNodeOverrides ?? {}),
+              [subName]: {
+                ...prevSub,
+                ...(pt.position ? { position: [...pt.position] as Vec3 } : {}),
+                ...(pt.rotation ? { rotation: [...pt.rotation] as Vec3 } : {}),
+                ...(pt.scale ? { scale: [...pt.scale] as Vec3 } : {}),
+              },
+            },
+            ...(nextMorphs ? { morphOverrides: nextMorphs } : {}),
+          };
+        });
+      } else {
+        nextObjects = nextObjects.map((o) => {
+          if (o.id !== targetKey) return o;
+          return {
+            ...o,
+            ...(pt.position ? { position: [...pt.position] as Vec3 } : {}),
+            ...(pt.rotation ? { rotation: [...pt.rotation] as Vec3 } : {}),
+            ...(pt.scale ? { scale: [...pt.scale] as Vec3 } : {}),
+            ...(pt.morphs ? { morphOverrides: { ...(o.morphOverrides ?? {}), ...pt.morphs } } : {}),
+          };
+        });
+      }
+    }
+    const nextScene: Scene3DDocument = {
+      ...cur.scene,
+      ...(preset.camera && !cur.scene.humanEdits.cameraLocked ? { camera: { ...cur.scene.camera, ...preset.camera } } : {}),
+      objects: nextObjects,
+    };
+    void syncSceneToBackend(nextScene, !preset.camera);
+    showToast(`${t.appliedPresetToast}${preset.label || presetId}`);
+  };
+
+  const handleSaveCurrentPreset = () => {
+    const cur = recordRef.current;
+    if (!cur || !selectedObject) return;
+    const count = Object.keys(cur.scene.presets ?? {}).length;
+    const id = newPresetName.trim().slice(0, 40) || `preset-${count + 1}`;
+    const targets: Scene3DPreset['targets'] = {
+      [selectedObject.id]: {
+        position: [...selectedObject.position] as Vec3,
+        rotation: [...selectedObject.rotation] as Vec3,
+        scale: [...selectedObject.scale] as Vec3,
+        ...(selectedObject.morphOverrides ? { morphs: { ...selectedObject.morphOverrides } } : {}),
+      },
+    };
+    if (selectedObject.subNodeOverrides) {
+      for (const [subName, ov] of Object.entries(selectedObject.subNodeOverrides)) {
+        targets[`${selectedObject.id}::${subName}`] = {
+          ...(ov.position ? { position: [...ov.position] as Vec3 } : {}),
+          ...(ov.rotation ? { rotation: [...ov.rotation] as Vec3 } : {}),
+          ...(ov.scale ? { scale: [...ov.scale] as Vec3 } : {}),
+        };
+      }
+    }
+    const nextScene: Scene3DDocument = {
+      ...cur.scene,
+      presets: {
+        ...(cur.scene.presets ?? {}),
+        [id]: {
+          label: id,
+          kind: selectedObject.morphOverrides ? 'expression' : 'pose',
+          targets,
+        },
+      },
+    };
+    setNewPresetName('');
+    void syncSceneToBackend(nextScene, true);
+  };
+
+  const handleStepFrame = (deltaFrames: number) => {
+    const cur = recordRef.current;
+    const fps = Math.max(1, Math.round(cur?.scene.timeline.fps ?? 30));
+    const dur = Math.max(0.5, cur?.scene.timeline.duration ?? 6);
+    const curFrame = Math.round(currentTime * fps);
+    const maxFrame = Math.round(dur * fps);
+    const nextFrame = Math.max(0, Math.min(maxFrame, curFrame + deltaFrames));
+    const nextTime = Math.min(dur, nextFrame / fps);
+    setPlaying(false);
+    engineRef.current?.setPlaying(false);
+    setCurrentTime(nextTime);
+    engineRef.current?.setTime(nextTime, true);
+  };
+
+  const handleJumpToFrame = (frameNum: number) => {
+    const cur = recordRef.current;
+    const fps = Math.max(1, Math.round(cur?.scene.timeline.fps ?? 30));
+    const dur = Math.max(0.5, cur?.scene.timeline.duration ?? 6);
+    if (!Number.isFinite(frameNum)) return;
+    const clampedFrame = Math.max(0, Math.min(Math.round(dur * fps), Math.round(frameNum)));
+    const nextTime = Math.min(dur, clampedFrame / fps);
+    setPlaying(false);
+    engineRef.current?.setPlaying(false);
+    setCurrentTime(nextTime);
+    engineRef.current?.setTime(nextTime, true);
+  };
+
+  const handleAddBeat = () => {
+    const cur = recordRef.current;
+    if (!cur) return;
+    const existing = cur.scene.timeline.beats ?? [];
+    const tNow = Math.round(currentTime * 100) / 100;
+    const beat: Scene3DBeat = {
+      id: `beat-${Date.now().toString(36).slice(-4)}`,
+      label: `Beat ${existing.length + 1}`,
+      time: tNow,
+    };
+    const nextScene: Scene3DDocument = {
+      ...cur.scene,
+      timeline: {
+        ...cur.scene.timeline,
+        beats: [...existing, beat].sort((a, b) => a.time - b.time),
+      },
+    };
+    void syncSceneToBackend(nextScene, true);
+  };
+
+  const handleLockCameraAtCurrentTime = () => {
+    const cur = recordRef.current;
+    const pose = engineRef.current?.getCameraPose();
+    if (!cur || !pose) return;
+    const tNow = Math.round(currentTime * 100) / 100;
+    const upsertCamTrack = (
+      tracks: Scene3DTrack[],
+      id: string,
+      property: 'cameraPosition' | 'cameraTarget' | 'cameraFov',
+      value: Vec3 | number,
+    ): Scene3DTrack[] => {
+      const existing = tracks.find((tr) => tr.targetId === '__camera__' && tr.property === property);
+      if (existing) {
+        const nextKfs = [
+          ...existing.keyframes.filter((k) => Math.abs(k.time - tNow) > 0.02),
+          { time: tNow, value },
+        ].sort((a, b) => a.time - b.time);
+        return tracks.map((tr) => (tr.id === existing.id ? { ...existing, keyframes: nextKfs } : tr));
+      }
+      return [
+        ...tracks,
+        { id, targetId: '__camera__', property, easing: 'easeInOut', keyframes: [{ time: tNow, value }] },
+      ];
+    };
+    let nextTracks = [...cur.scene.timeline.tracks];
+    nextTracks = upsertCamTrack(nextTracks, 'cam-pos', 'cameraPosition', pose.position);
+    nextTracks = upsertCamTrack(nextTracks, 'cam-target', 'cameraTarget', pose.target);
+    nextTracks = upsertCamTrack(nextTracks, 'cam-fov', 'cameraFov', pose.fov);
+    const nextScene: Scene3DDocument = {
+      ...cur.scene,
+      timeline: { ...cur.scene.timeline, tracks: nextTracks },
+    };
+    void syncSceneToBackend(nextScene, true);
+    showToast(`${t.lockedCamKeyToast}${formatTimecode(tNow, cur.scene.timeline.fps)}`);
+  };
+
+  const handleToggleTrackFlag = (trackId: string, flag: 'muted' | 'locked') => {
+    const cur = recordRef.current;
+    if (!cur) return;
+    const nextScene: Scene3DDocument = {
+      ...cur.scene,
+      timeline: {
+        ...cur.scene.timeline,
+        tracks: cur.scene.timeline.tracks.map((tr) =>
+          tr.id === trackId ? { ...tr, [flag]: !tr[flag] } : tr,
+        ),
+      },
+    };
+    void syncSceneToBackend(nextScene, true);
+  };
+
+  const handleAssetQuickAction = async (entry: WorkspaceAssetEntry) => {
+    const cur = recordRef.current;
+    if (entry.ext === '.pi3d') {
+      if (!isHosted) return;
+      try {
+        const loaded = await invokeAction<Scene3DRecord>('open_file', { path: entry.path });
+        setRecord(loaded);
+        recordRef.current = loaded;
+        engineRef.current?.setSceneWorkspacePath(loaded.workspacePath ?? null);
+        engineRef.current?.applyDocument(loaded.scene, false);
+        await refreshList(false);
+        showToast(entry.path);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), true);
+      }
+      return;
+    }
+    if (!cur) return;
+    if (entry.ext === '.glb' || entry.ext === '.gltf') {
+      const id = `glb-${Date.now().toString(36).slice(-4)}`;
+      const cleanName = entry.name.replace(/\.[^.]+$/, '').slice(0, 60) || 'Model';
+      const newObj: Scene3DObject = {
+        id,
+        name: cleanName,
+        type: 'glb',
+        parentId: null,
+        geometry: { assetPath: entry.path },
+        position: [0, 0, 0],
+        rotation: [0, 0, 0],
+        scale: [1, 1, 1],
+        castShadow: true,
+        receiveShadow: true,
+        visible: true,
+        locked: false,
+      };
+      const nextScene: Scene3DDocument = {
+        ...cur.scene,
+        objects: [...cur.scene.objects, newObj],
+      };
+      void syncSceneToBackend(nextScene, true);
+      setSelectedId(id);
+      setInspectorOpen(true);
+      showToast(`${t.importedToWorkspace}${entry.path}`);
+      return;
+    }
+    if (entry.ext === '.hdr') {
+      handleUpdateStage((s) => ({
+        ...s,
+        environment: { ...s.environment, hdrPath: entry.path },
+      }));
+      showToast(`IBL -> ${entry.path}`);
+      return;
+    }
+    if (['.png', '.jpg', '.jpeg', '.webp'].includes(entry.ext)) {
+      if (!selectedObject || selectedObject.type === 'glb' || selectedObject.type === 'group') {
+        showToast(t.assetSelectMeshFirst, true);
+        return;
+      }
+      handleUpdateSelectedObject((o) => ({
+        ...o,
+        material: { ...(o.material ?? {}), map: entry.path },
+      }));
+      showToast(`Texture -> ${entry.path}`);
+      return;
+    }
+    if (['.mp3', '.wav', '.ogg', '.m4a'].includes(entry.ext)) {
+      handleUpdateStage((s) => ({
+        ...s,
+        timeline: { ...s.timeline, audioRef: { path: entry.path, offsetSec: 0, volume: 1 } },
+      }));
+      setTimelineExpanded(true);
+      showToast(`${t.audioRefLabel} -> ${entry.path}`);
+    }
+  };
+
+  // Filtered workspace assets & Dope Sheet groups (must stay above early return)
+  const filteredAssets = useMemo(() => {
+    const q = assetSearch.trim().toLowerCase();
+    return workspaceAssets.filter((entry) => {
+      if (assetCategory !== 'all' && entry.category !== assetCategory) return false;
+      if (q && !entry.name.toLowerCase().includes(q) && !entry.path.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [assetCategory, assetSearch, workspaceAssets]);
+
+  const dopeGroups = useMemo(() => {
+    const sceneDoc = record?.scene;
+    if (!sceneDoc) return [] as Array<{ key: string; label: string; tracks: Scene3DTrack[]; clips: NonNullable<Scene3DDocument['timeline']['clipTracks']> }>;
+    const q = trackSearch.trim().toLowerCase();
+    const objNameById = new Map<string, string>();
+    for (const o of sceneDoc.objects) objNameById.set(o.id, o.name || o.id);
+
+    const groupMap = new Map<string, { key: string; label: string; tracks: Scene3DTrack[]; clips: NonNullable<Scene3DDocument['timeline']['clipTracks']> }>();
+    const ensureGroup = (key: string) => {
+      let g = groupMap.get(key);
+      if (!g) {
+        g = {
+          key,
+          label: key === '__camera__' ? t.cameraGroup : objNameById.get(key) ?? key,
+          tracks: [],
+          clips: [],
+        };
+        groupMap.set(key, g);
+      }
+      return g;
+    };
+
+    for (const tr of sceneDoc.timeline.tracks) {
+      const rootKey = tr.targetId === '__camera__' || tr.property === 'activeCamera' ? '__camera__' : tr.targetId.split('::')[0]!;
+      if (
+        q &&
+        !tr.id.toLowerCase().includes(q) &&
+        !tr.targetId.toLowerCase().includes(q) &&
+        !tr.property.toLowerCase().includes(q) &&
+        !(objNameById.get(rootKey) ?? '').toLowerCase().includes(q)
+      ) {
+        continue;
+      }
+      ensureGroup(rootKey).tracks.push(tr);
+    }
+
+    for (const ct of sceneDoc.timeline.clipTracks ?? []) {
+      const rootKey = ct.objectId;
+      if (
+        q &&
+        !ct.clip.toLowerCase().includes(q) &&
+        !ct.objectId.toLowerCase().includes(q) &&
+        !(objNameById.get(rootKey) ?? '').toLowerCase().includes(q)
+      ) {
+        continue;
+      }
+      ensureGroup(rootKey).clips.push(ct);
+    }
+
+    const groups = [...groupMap.values()];
+    groups.sort((a, b) => {
+      if (a.key === '__camera__') return -1;
+      if (b.key === '__camera__') return 1;
+      return a.label.localeCompare(b.label);
+    });
+    return groups;
+  }, [record?.scene, t.cameraGroup, trackSearch]);
+
   if (!shouldMountCanvas) {
     return null;
   }
@@ -1638,16 +2346,40 @@ export function App() {
 
       {/* Floating Top Chrome */}
       <div className="pi3d-top-chrome">
-        {/* Left Pill: Outliner Toggle + Stage Menu */}
+        {/* Left Pill: Outliner Toggle + Assets Toggle + Stage Menu */}
         <div className="pi3d-pill pi3d-glass">
           <button
-            className={`pi3d-btn ${outlinerOpen ? 'pi3d-btn-active' : ''}`}
-            onClick={() => setOutlinerOpen((v) => !v)}
+            className={`pi3d-btn ${outlinerOpen && leftTab === 'scene' ? 'pi3d-btn-active' : ''}`}
+            onClick={() => {
+              if (outlinerOpen && leftTab === 'scene') setOutlinerOpen(false);
+              else {
+                setLeftTab('scene');
+                setOutlinerOpen(true);
+              }
+            }}
             title={t.outliner}
           >
             <Icon name="layers" />
             <span className="pi3d-btn-label">{t.outliner}</span>
             <span className="pi3d-count-badge">{scene?.objects.length ?? 0}</span>
+          </button>
+
+          <button
+            className={`pi3d-btn ${outlinerOpen && leftTab === 'assets' ? 'pi3d-btn-active' : ''}`}
+            onClick={() => {
+              if (outlinerOpen && leftTab === 'assets') {
+                setOutlinerOpen(false);
+              } else {
+                setLeftTab('assets');
+                setOutlinerOpen(true);
+                void refreshWorkspaceAssets();
+              }
+            }}
+            title={t.assets}
+            data-action="toggle-assets-drawer"
+          >
+            <Icon name="folder" />
+            <span className="pi3d-btn-label">{t.assets}</span>
           </button>
 
           <span className="pi3d-sep" />
@@ -1867,6 +2599,77 @@ export function App() {
             <Icon name="frame" />
             <span className="pi3d-btn-label">{safeZone === 'off' ? t.safeZone : safeZone}</span>
           </button>
+
+          {/* Multi-Camera Selector Popover */}
+          <div className="pi3d-popover-wrap">
+            <button
+              className={`pi3d-btn ${openMenu === 'camera' || activeCameraId !== '__main__' ? 'pi3d-btn-active' : ''}`}
+              onClick={() => setOpenMenu((m) => (m === 'camera' ? null : 'camera'))}
+              title={t.cameraMenu}
+              data-action="open-camera-menu"
+              data-active-camera={activeCameraId}
+            >
+              <Icon name="camera" />
+              <span className="pi3d-btn-label">
+                {activeCameraId === '__main__' ? t.cameraMenu : activeCameraId}
+              </span>
+              {scene && Object.keys(scene.cameras).length > 0 && (
+                <span className="pi3d-count-badge">{Object.keys(scene.cameras).length + 1}</span>
+              )}
+            </button>
+            {openMenu === 'camera' && scene && (
+              <div className="pi3d-popover" style={{ minWidth: 232 }} data-camera-menu="true">
+                <div className="pi3d-menu-section">{t.cameraMenu}</div>
+                <button
+                  className={`pi3d-menu-item ${activeCameraId === '__main__' ? 'pi3d-menu-item-active' : ''}`}
+                  data-camera-option="__main__"
+                  onClick={() => handleSelectCamera('__main__')}
+                >
+                  <span>{t.cameraMain}</span>
+                  <span className="pi3d-tree-type">{Math.round(scene.camera.fov)}°</span>
+                </button>
+                {Object.entries(scene.cameras).map(([camName, cam]) => (
+                  <button
+                    key={camName}
+                    className={`pi3d-menu-item ${activeCameraId === camName ? 'pi3d-menu-item-active' : ''}`}
+                    data-camera-option={camName}
+                    onClick={() => handleSelectCamera(camName)}
+                  >
+                    <span>{camName}</span>
+                    <span className="pi3d-tree-type">{Math.round(cam.fov)}°</span>
+                  </button>
+                ))}
+                <div className="pi3d-menu-divider" />
+                <div className="pi3d-cam-save-row">
+                  <input
+                    className="pi3d-search-input"
+                    placeholder={t.cameraNamePlaceholder}
+                    value={newCameraName}
+                    onChange={(e) => setNewCameraName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') handleSaveCurrentCamera();
+                    }}
+                    data-action="camera-name-input"
+                  />
+                  <button
+                    className="pi3d-btn pi3d-btn-subtle"
+                    style={{ height: 25, padding: '0 8px' }}
+                    onClick={handleSaveCurrentCamera}
+                    data-action="save-camera-preset"
+                  >
+                    {t.saveCurrentCamera}
+                  </button>
+                </div>
+                <button
+                  className="pi3d-menu-item"
+                  onClick={() => handleKeyframeActiveCamera(activeCameraId)}
+                  data-action="keyframe-active-camera"
+                >
+                  <span>{t.cutCameraAtTime}</span>
+                </button>
+              </div>
+            )}
+          </div>
 
           {/* Lock Camera */}
           <button
@@ -2088,16 +2891,115 @@ export function App() {
         </div>
       </div>
 
-      {/* Collapsible Left Scene Outliner */}
+      {/* Collapsible Left Scene Outliner & Workspace Asset Browser */}
       {outlinerOpen && scene && (
-        <aside className="pi3d-outliner pi3d-glass">
+        <aside className="pi3d-outliner pi3d-glass" data-left-tab={leftTab}>
           <div className="pi3d-panel-header">
-            <span>{t.outliner}</span>
+            <div className="pi3d-drawer-tabs">
+              <button
+                className={`pi3d-drawer-tab ${leftTab === 'scene' ? 'active' : ''}`}
+                onClick={() => setLeftTab('scene')}
+                data-tab="scene"
+              >
+                {t.outliner}
+              </button>
+              <button
+                className={`pi3d-drawer-tab ${leftTab === 'assets' ? 'active' : ''}`}
+                onClick={() => {
+                  setLeftTab('assets');
+                  void refreshWorkspaceAssets();
+                }}
+                data-tab="assets"
+              >
+                {t.assets}
+              </button>
+            </div>
             <button className="pi3d-mini-btn" onClick={() => setOutlinerOpen(false)} aria-label="Close">
               <Icon name="x" size={13} />
             </button>
           </div>
-          <div className="pi3d-panel-body">
+          {leftTab === 'assets' ? (
+            <div className="pi3d-panel-body" data-assets-panel="true">
+              <div style={{ display: 'flex', gap: 4 }}>
+                <input
+                  className="pi3d-search-input"
+                  placeholder={t.assetsSearch}
+                  value={assetSearch}
+                  onChange={(e) => setAssetSearch(e.target.value)}
+                  data-action="asset-search-input"
+                />
+                <button
+                  className="pi3d-mini-btn"
+                  onClick={() => void refreshWorkspaceAssets()}
+                  title="Refresh"
+                  data-action="refresh-assets"
+                >
+                  <Icon name="refresh" size={12} />
+                </button>
+              </div>
+              <div className="pi3d-asset-cats">
+                {ASSET_CATEGORIES.filter(
+                  (cat) => cat === 'all' || workspaceAssets.some((a) => a.category === cat),
+                ).map((cat) => (
+                  <button
+                    key={cat}
+                    className={`pi3d-chip ${assetCategory === cat ? 'active' : ''}`}
+                    style={{ padding: '2px 6px', fontSize: 10 }}
+                    onClick={() => setAssetCategory(cat)}
+                    data-asset-category={cat}
+                  >
+                    {cat === 'all' ? t.catAll : cat}
+                  </button>
+                ))}
+              </div>
+              {assetsLoading ? (
+                <div className="pi3d-empty-outliner">{t.assetLoading}</div>
+              ) : assetsSupported === false ? (
+                <div className="pi3d-empty-outliner" data-assets-unsupported="true">
+                  {t.assetsUnsupported}
+                </div>
+              ) : filteredAssets.length === 0 ? (
+                <div className="pi3d-empty-outliner">{t.assetsEmpty}</div>
+              ) : (
+                filteredAssets.map((entry) => {
+                  const actionLabel =
+                    entry.ext === '.pi3d'
+                      ? t.assetOpen
+                      : entry.ext === '.glb' || entry.ext === '.gltf'
+                        ? t.assetInsert
+                        : entry.ext === '.hdr'
+                          ? t.assetSetIbl
+                          : ['.png', '.jpg', '.jpeg', '.webp'].includes(entry.ext)
+                            ? t.assetApplyMap
+                            : ['.mp3', '.wav', '.ogg', '.m4a'].includes(entry.ext)
+                              ? t.assetSetAudio
+                              : null;
+                  return (
+                    <div key={entry.path} className="pi3d-asset-row" data-asset-entry={entry.path}>
+                      <div className="pi3d-asset-meta">
+                        <span className="pi3d-asset-name" title={entry.name}>
+                          {entry.name}
+                        </span>
+                        <span className="pi3d-asset-path" title={entry.path}>
+                          {entry.path}
+                        </span>
+                      </div>
+                      {actionLabel && (
+                        <button
+                          className="pi3d-asset-action"
+                          onClick={() => void handleAssetQuickAction(entry)}
+                          data-asset-apply={entry.path}
+                        >
+                          {actionLabel}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          ) : (
+            <div className="pi3d-panel-body">
             {scene.objects.length === 0 ? (
               <div className="pi3d-empty-outliner">{t.emptyOutliner}</div>
             ) : (
@@ -2172,7 +3074,11 @@ export function App() {
                               <span className="pi3d-tree-name" style={{ opacity: subHidden ? 0.45 : 1 }}>
                                 {sub.name}
                               </span>
-                              <span className="pi3d-tree-type">{sub.isMesh ? 'mesh' : 'node'}</span>
+                              {sub.isBone ? (
+                                <span className="pi3d-bone-badge">bone</span>
+                              ) : (
+                                <span className="pi3d-tree-type">{sub.isMesh ? 'mesh' : 'node'}</span>
+                              )}
                             </div>
                           );
                         })}
@@ -2183,6 +3089,7 @@ export function App() {
               })
             )}
           </div>
+          )}
           <div className="pi3d-panel-footer">
             <button className="pi3d-btn pi3d-btn-subtle" style={{ flex: 1 }} onClick={() => handleAddPrimitive('box')}>
               <Icon name="plus" size={12} />
@@ -2311,6 +3218,47 @@ export function App() {
                           <span>{it.label}</span>
                         </button>
                       ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Sub-mesh Morph Targets (BlendShapes) when selected sub-node has morph targets */}
+                {selectedGlbMeta?.morphTargets?.some((mt) => mt.meshName === selectedSubNodeName) && (
+                  <div className="pi3d-section" data-morph-section="true">
+                    <div className="pi3d-section-title">
+                      <span>{t.morphTargetsTitle}</span>
+                    </div>
+                    <div className="pi3d-morph-list">
+                      {selectedGlbMeta.morphTargets
+                        .filter((mt) => mt.meshName === selectedSubNodeName)
+                        .flatMap((mt) =>
+                          mt.names.map((morphName) => {
+                            const key = `${mt.meshName}#${morphName}`;
+                            const val = selectedObject.morphOverrides?.[key] ?? 0;
+                            return (
+                              <div key={key} className="pi3d-slider-row">
+                                <span className="pi3d-field-label">
+                                  <span>{morphName}</span>
+                                  <span>{formatNum(val)}</span>
+                                </span>
+                                <input
+                                  type="range"
+                                  min={0}
+                                  max={1}
+                                  step={0.01}
+                                  value={val}
+                                  onChange={(e) => {
+                                    const nextV = Number(e.target.value);
+                                    handleUpdateSelectedObject((o) => ({
+                                      ...o,
+                                      morphOverrides: { ...(o.morphOverrides ?? {}), [key]: nextV },
+                                    }));
+                                  }}
+                                />
+                              </div>
+                            );
+                          }),
+                        )}
                     </div>
                   </div>
                 )}
@@ -2482,6 +3430,60 @@ export function App() {
                       </div>
                     )}
 
+                    {selectedGlbMeta && selectedGlbMeta.morphTargets && selectedGlbMeta.morphTargets.length > 0 && (
+                      <div className="pi3d-section" data-morph-section="true">
+                        <div className="pi3d-section-title">
+                          <span>{t.morphTargetsTitle}</span>
+                          <button
+                            className="pi3d-chip"
+                            style={{ padding: '1px 6px', fontSize: 10 }}
+                            onClick={() => handleUpdateSelectedObject((o) => ({ ...o, morphOverrides: undefined }))}
+                          >
+                            {t.morphReset}
+                          </button>
+                        </div>
+                        <input
+                          className="pi3d-search-input"
+                          placeholder={t.searchMorphs}
+                          value={morphSearch}
+                          onChange={(e) => setMorphSearch(e.target.value)}
+                        />
+                        <div className="pi3d-morph-list">
+                          {selectedGlbMeta.morphTargets.flatMap((mt) =>
+                            mt.names
+                              .filter((m) => !morphSearch.trim() || m.toLowerCase().includes(morphSearch.trim().toLowerCase()) || mt.meshName.toLowerCase().includes(morphSearch.trim().toLowerCase()))
+                              .map((morphName) => {
+                                const key = `${mt.meshName}#${morphName}`;
+                                const val = selectedObject.morphOverrides?.[key] ?? 0;
+                                return (
+                                  <div key={key} className="pi3d-slider-row">
+                                    <span className="pi3d-field-label">
+                                      <span title={key}>{morphName}</span>
+                                      <span>{formatNum(val)}</span>
+                                    </span>
+                                    <input
+                                      type="range"
+                                      min={0}
+                                      max={1}
+                                      step={0.01}
+                                      value={val}
+                                      data-morph-slider={key}
+                                      onChange={(e) => {
+                                        const nextV = Number(e.target.value);
+                                        handleUpdateSelectedObject((o) => ({
+                                          ...o,
+                                          morphOverrides: { ...(o.morphOverrides ?? {}), [key]: nextV },
+                                        }));
+                                      }}
+                                    />
+                                  </div>
+                                );
+                              }),
+                          )}
+                        </div>
+                      </div>
+                    )}
+
                     {selectedGlbMeta && selectedGlbMeta.subNodes.length > 0 && (
                       <div className="pi3d-section">
                         <div className="pi3d-section-title">
@@ -2491,19 +3493,69 @@ export function App() {
                         <div style={{ fontSize: 10, color: 'var(--text-subtle)', lineHeight: 1.4 }}>
                           {t.glbSubNodeHint}
                         </div>
+                        <input
+                          className="pi3d-search-input"
+                          placeholder={t.searchSubNodes}
+                          value={subNodeSearch}
+                          onChange={(e) => setSubNodeSearch(e.target.value)}
+                        />
                         <div className="pi3d-subnode-chips">
-                          {selectedGlbMeta.subNodes.slice(0, 28).map((sub) => (
-                            <button
-                              key={sub.name}
-                              className="pi3d-chip"
-                              onClick={() => handleSelectObject(`${selectedObject.id}::${sub.name}`)}
-                            >
-                              {sub.name}
-                            </button>
-                          ))}
+                          {selectedGlbMeta.subNodes
+                            .filter(
+                              (sub) =>
+                                !subNodeSearch.trim() ||
+                                sub.name.toLowerCase().includes(subNodeSearch.trim().toLowerCase()),
+                            )
+                            .map((sub) => (
+                              <button
+                                key={sub.name}
+                                className="pi3d-chip"
+                                onClick={() => handleSelectObject(`${selectedObject.id}::${sub.name}`)}
+                              >
+                                {sub.name}
+                                {sub.isBone ? ' · B' : ''}
+                              </button>
+                            ))}
                         </div>
                       </div>
                     )}
+
+                    {/* Pose & Expression Presets */}
+                    <div className="pi3d-section" data-presets-section="true">
+                      <div className="pi3d-section-title">
+                        <span>{t.presetsTitle}</span>
+                        <span>{Object.keys(scene.presets ?? {}).length}</span>
+                      </div>
+                      {scene.presets && Object.keys(scene.presets).length > 0 && (
+                        <div className="pi3d-subnode-chips">
+                          {Object.entries(scene.presets).map(([pid, p]) => (
+                            <button
+                              key={pid}
+                              className="pi3d-chip"
+                              data-preset-apply={pid}
+                              onClick={() => handleApplyPreset(pid)}
+                            >
+                              {p.label || pid}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      <div className="pi3d-cam-save-row">
+                        <input
+                          className="pi3d-search-input"
+                          placeholder={t.presetPlaceholder}
+                          value={newPresetName}
+                          onChange={(e) => setNewPresetName(e.target.value)}
+                        />
+                        <button
+                          className="pi3d-btn pi3d-btn-subtle"
+                          style={{ height: 25, padding: '0 8px' }}
+                          onClick={handleSaveCurrentPreset}
+                        >
+                          {t.presetSave}
+                        </button>
+                      </div>
+                    </div>
                   </>
                 )}
 
@@ -2553,6 +3605,47 @@ export function App() {
                       />
                       <span>{t.plateUnlit}</span>
                     </label>
+                  </div>
+                )}
+
+                {/* Sub-mesh Morph Targets (BlendShapes) when selected sub-node has morph targets */}
+                {selectedGlbMeta?.morphTargets?.some((mt) => mt.meshName === selectedSubNodeName) && (
+                  <div className="pi3d-section" data-morph-section="true">
+                    <div className="pi3d-section-title">
+                      <span>{t.morphTargetsTitle}</span>
+                    </div>
+                    <div className="pi3d-morph-list">
+                      {selectedGlbMeta.morphTargets
+                        .filter((mt) => mt.meshName === selectedSubNodeName)
+                        .flatMap((mt) =>
+                          mt.names.map((morphName) => {
+                            const key = `${mt.meshName}#${morphName}`;
+                            const val = selectedObject.morphOverrides?.[key] ?? 0;
+                            return (
+                              <div key={key} className="pi3d-slider-row">
+                                <span className="pi3d-field-label">
+                                  <span>{morphName}</span>
+                                  <span>{formatNum(val)}</span>
+                                </span>
+                                <input
+                                  type="range"
+                                  min={0}
+                                  max={1}
+                                  step={0.01}
+                                  value={val}
+                                  onChange={(e) => {
+                                    const nextV = Number(e.target.value);
+                                    handleUpdateSelectedObject((o) => ({
+                                      ...o,
+                                      morphOverrides: { ...(o.morphOverrides ?? {}), [key]: nextV },
+                                    }));
+                                  }}
+                                />
+                              </div>
+                            );
+                          }),
+                        )}
+                    </div>
                   </div>
                 )}
 
@@ -2976,6 +4069,27 @@ export function App() {
                   </label>
                 </div>
 
+                {scene.presets && Object.keys(scene.presets).length > 0 && (
+                  <div className="pi3d-section" data-presets-section="true">
+                    <div className="pi3d-section-title">
+                      <span>{t.presetsTitle}</span>
+                      <span>{Object.keys(scene.presets).length}</span>
+                    </div>
+                    <div className="pi3d-subnode-chips">
+                      {Object.entries(scene.presets).map(([pid, p]) => (
+                        <button
+                          key={pid}
+                          className="pi3d-chip"
+                          data-preset-apply={pid}
+                          onClick={() => handleApplyPreset(pid)}
+                        >
+                          {p.label || pid}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 <div className="pi3d-section">
                   <div className="pi3d-section-title">
                     <span>{t.cameraPose}</span>
@@ -3004,7 +4118,7 @@ export function App() {
         </aside>
       )}
 
-      {/* Collapsible Timeline */}
+      {/* Collapsible Timeline / Stratified Dope Sheet */}
       {!timelineExpanded ? (
         <div className="pi3d-timeline-dock pi3d-glass">
           <button
@@ -3022,53 +4136,350 @@ export function App() {
           <span className="pi3d-time-readout" style={{ minWidth: 56 }}>
             {currentTime.toFixed(1)}s / {duration.toFixed(0)}s
           </span>
-          <button className="pi3d-btn" onClick={() => setTimelineExpanded(true)}>
+          <button
+            className="pi3d-btn"
+            onClick={() => setTimelineExpanded(true)}
+            data-action="expand-timeline"
+          >
             <span>{t.timeline}</span>
           </button>
         </div>
       ) : (
-        <div className="pi3d-timeline-expanded pi3d-glass">
-          <button
-            className="pi3d-btn pi3d-btn-icon"
-            onClick={() => {
-              const next = !playing;
-              setPlaying(next);
-              engineRef.current?.setPlaying(next);
-            }}
-            title={playing ? t.pause : t.play}
-          >
-            <Icon name={playing ? 'pause' : 'play'} size={13} />
-          </button>
-          <button
-            className="pi3d-btn"
-            onClick={() => {
-              setCurrentTime(0);
-              engineRef.current?.setTime(0, true);
-            }}
-          >
-            {t.resetTime}
-          </button>
-          <input
-            type="range"
-            className="pi3d-timeline-slider"
-            min={0}
-            max={duration}
-            step={0.05}
-            value={Math.min(duration, currentTime)}
-            onChange={(e) => {
-              const val = Number(e.target.value);
-              setPlaying(false);
-              engineRef.current?.setPlaying(false);
-              setCurrentTime(val);
-              engineRef.current?.setTime(val, true);
-            }}
-          />
-          <span className="pi3d-time-readout">
-            {currentTime.toFixed(2)}s / {duration.toFixed(1)}s
-          </span>
-          <button className="pi3d-mini-btn" onClick={() => setTimelineExpanded(false)} aria-label="Collapse">
-            <Icon name="x" size={13} />
-          </button>
+        <div className="pi3d-dope-sheet pi3d-glass" data-dope-sheet="true">
+          {/* Row 1: Transport, Frame Step ±1f, Timecode HH:MM:SS:FF, Frame Input, Track Search */}
+          <div className="pi3d-dope-header">
+            <button
+              className="pi3d-btn pi3d-btn-icon"
+              onClick={() => {
+                const next = !playing;
+                setPlaying(next);
+                engineRef.current?.setPlaying(next);
+              }}
+              title={playing ? t.pause : t.play}
+              aria-label={playing ? t.pause : t.play}
+            >
+              <Icon name={playing ? 'pause' : 'play'} size={13} />
+            </button>
+            <button
+              className="pi3d-btn"
+              onClick={() => {
+                setPlaying(false);
+                engineRef.current?.setPlaying(false);
+                setCurrentTime(0);
+                engineRef.current?.setTime(0, true);
+              }}
+            >
+              {t.resetTime}
+            </button>
+            <button
+              className="pi3d-btn pi3d-btn-icon"
+              onClick={() => handleStepFrame(-1)}
+              title={t.stepPrev}
+              aria-label={t.stepPrev}
+              data-action="step-prev-frame"
+            >
+              <Icon name="step-back" size={12} />
+            </button>
+            <button
+              className="pi3d-btn pi3d-btn-icon"
+              onClick={() => handleStepFrame(1)}
+              title={t.stepNext}
+              aria-label={t.stepNext}
+              data-action="step-next-frame"
+            >
+              <Icon name="step-forward" size={12} />
+            </button>
+
+            <span className="pi3d-timecode" data-timecode="true">
+              {formatTimecode(currentTime, scene?.timeline.fps ?? 30)}
+            </span>
+
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 10.5, color: 'var(--text-muted)' }}>
+              <span>{t.frameLabel}</span>
+              <input
+                type="number"
+                className="pi3d-frame-input"
+                min={0}
+                max={Math.round(duration * (scene?.timeline.fps ?? 30))}
+                value={Math.round(currentTime * (scene?.timeline.fps ?? 30))}
+                onChange={(e) => handleJumpToFrame(Number(e.target.value))}
+                data-action="frame-number-input"
+              />
+            </label>
+
+            <span className="pi3d-tree-type">
+              {Math.round(scene?.timeline.fps ?? 30)}fps · {duration.toFixed(1)}s
+            </span>
+
+            <input
+              className="pi3d-search-input"
+              style={{ width: 150, marginLeft: 'auto' }}
+              placeholder={t.searchTracks}
+              value={trackSearch}
+              onChange={(e) => setTrackSearch(e.target.value)}
+              data-action="track-filter"
+            />
+            <button
+              className="pi3d-mini-btn"
+              onClick={() => setTimelineExpanded(false)}
+              aria-label="Collapse"
+              data-action="collapse-timeline"
+            >
+              <Icon name="x" size={13} />
+            </button>
+          </div>
+
+          {/* Row 2: Beat Markers Strip + Add Beat + Lock Cam @ Current Time */}
+          <div className="pi3d-beat-strip" data-beat-strip="true">
+            <button
+              className="pi3d-btn pi3d-btn-subtle"
+              style={{ height: 22, padding: '0 8px', fontSize: 11 }}
+              onClick={handleAddBeat}
+              data-action="add-beat"
+            >
+              {t.addBeat}
+            </button>
+            <button
+              className="pi3d-btn pi3d-btn-subtle"
+              style={{ height: 22, padding: '0 8px', fontSize: 11 }}
+              onClick={handleLockCameraAtCurrentTime}
+              data-action="lock-camera-beat"
+            >
+              {t.lockCamAtTime}
+            </button>
+            <div className="pi3d-beat-lane">
+              <div
+                className="pi3d-playhead-line"
+                style={{ left: `${Math.min(100, Math.max(0, (currentTime / duration) * 100))}%` }}
+              />
+              {(scene?.timeline.beats ?? []).map((beat) => (
+                <button
+                  key={beat.id}
+                  className="pi3d-beat-marker"
+                  style={{ left: `${Math.min(100, Math.max(0, (beat.time / duration) * 100))}%` }}
+                  title={`${beat.label} (${beat.time.toFixed(2)}s)`}
+                  data-beat-id={beat.id}
+                  onClick={() => {
+                    setPlaying(false);
+                    engineRef.current?.setPlaying(false);
+                    setCurrentTime(beat.time);
+                    engineRef.current?.setTime(beat.time, true);
+                  }}
+                >
+                  {beat.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Row 3: Master Scrubber */}
+          <div className="pi3d-dope-scrubber-row">
+            <span className="pi3d-time-readout" style={{ width: 152, textAlign: 'left', flexShrink: 0 }}>
+              {currentTime.toFixed(2)}s / {duration.toFixed(1)}s
+            </span>
+            <input
+              type="range"
+              className="pi3d-timeline-slider"
+              min={0}
+              max={duration}
+              step={1 / Math.max(12, scene?.timeline.fps ?? 30)}
+              value={Math.min(duration, currentTime)}
+              onChange={(e) => {
+                const val = Number(e.target.value);
+                setPlaying(false);
+                engineRef.current?.setPlaying(false);
+                setCurrentTime(val);
+                engineRef.current?.setTime(val, true);
+              }}
+            />
+          </div>
+
+          {/* Row 4: Reference Audio Waveform Strip (when timeline.audioRef is set) */}
+          {audioRefPath && (
+            <div className="pi3d-audio-strip" data-audio-strip="true">
+              <span className="pi3d-audio-label" title={audioRefPath}>
+                {t.audioRefLabel}: {audioRefPath.split('/').pop()}
+              </span>
+              <div
+                className="pi3d-audio-waveform-wrap"
+                onClick={(e) => {
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+                  const nextT = ratio * duration;
+                  setPlaying(false);
+                  engineRef.current?.setPlaying(false);
+                  setCurrentTime(nextT);
+                  engineRef.current?.setTime(nextT, true);
+                }}
+              >
+                <div
+                  className="pi3d-playhead-line"
+                  style={{ left: `${Math.min(100, Math.max(0, (currentTime / duration) * 100))}%` }}
+                />
+                {audioError ? (
+                  <div style={{ fontSize: 10, color: 'var(--text-subtle)', padding: '6px 8px' }}>{audioError}</div>
+                ) : (
+                  <canvas ref={audioCanvasRef} className="pi3d-audio-waveform" />
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Row 5: Grouped Collapsible Dope Sheet Track Rows */}
+          <div className="pi3d-dope-tracks" data-dope-tracks="true">
+            {dopeGroups.length === 0 && (scene?.timeline.events?.length ?? 0) === 0 ? (
+              <div className="pi3d-dope-empty">{t.noTracksYet}</div>
+            ) : (
+              <>
+                {dopeGroups.map((group) => {
+                  const isCollapsed = Boolean(collapsedGroups[group.key]);
+                  return (
+                    <div key={group.key}>
+                      <div
+                        className="pi3d-dope-group-header"
+                        data-track-group={group.key}
+                        onClick={() =>
+                          setCollapsedGroups((prev) => ({ ...prev, [group.key]: !prev[group.key] }))
+                        }
+                      >
+                        <span className={`pi3d-tree-expand ${!isCollapsed ? 'expanded' : ''}`}>
+                          <Icon name="chevron-right" size={11} />
+                        </span>
+                        <span>{group.label}</span>
+                        <span className="pi3d-count-badge">{group.tracks.length + group.clips.length}</span>
+                      </div>
+                      {!isCollapsed && (
+                        <>
+                          {group.tracks.map((tr) => (
+                            <div
+                              key={tr.id}
+                              className={`pi3d-dope-row ${tr.muted ? 'muted' : ''}`}
+                              data-track-row={tr.id}
+                            >
+                              <div className="pi3d-dope-row-meta">
+                                <span className="pi3d-dope-prop" title={`${tr.targetId}.${tr.property}`}>
+                                  {tr.targetId.includes('::')
+                                    ? `${tr.targetId.split('::')[1]}·${tr.property}`
+                                    : tr.property}
+                                </span>
+                                <div className="pi3d-dope-flags">
+                                  <button
+                                    className={`pi3d-flag-btn ${tr.muted ? 'active-mute' : ''}`}
+                                    title="Mute"
+                                    data-track-mute={tr.id}
+                                    onClick={() => handleToggleTrackFlag(tr.id, 'muted')}
+                                  >
+                                    M
+                                  </button>
+                                  <button
+                                    className={`pi3d-flag-btn ${tr.locked ? 'active-lock' : ''}`}
+                                    title="Lock"
+                                    data-track-lock={tr.id}
+                                    onClick={() => handleToggleTrackFlag(tr.id, 'locked')}
+                                  >
+                                    L
+                                  </button>
+                                </div>
+                              </div>
+                              <div className="pi3d-dope-lane">
+                                <div
+                                  className="pi3d-playhead-line"
+                                  style={{ left: `${Math.min(100, Math.max(0, (currentTime / duration) * 100))}%` }}
+                                />
+                                {tr.keyframes.map((kf, idx) => {
+                                  const easing = kf.easing ?? tr.easing ?? 'easeInOut';
+                                  const pct = Math.min(100, Math.max(0, (kf.time / duration) * 100));
+                                  return (
+                                    <button
+                                      key={`${tr.id}-${idx}-${kf.time}`}
+                                      className="pi3d-kf-diamond"
+                                      style={{ left: `${pct}%` }}
+                                      data-kf-time={kf.time}
+                                      data-kf-easing={easing}
+                                      title={`t=${kf.time.toFixed(2)}s (${easing})`}
+                                      onClick={() => {
+                                        setPlaying(false);
+                                        engineRef.current?.setPlaying(false);
+                                        setCurrentTime(kf.time);
+                                        engineRef.current?.setTime(kf.time, true);
+                                      }}
+                                    />
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          ))}
+                          {group.clips.map((ct) => {
+                            const leftPct = Math.min(100, Math.max(0, (ct.startTime / duration) * 100));
+                            const clipSpan = ct.duration ?? Math.max(0.5, duration - ct.startTime);
+                            const widthPct = Math.min(100 - leftPct, Math.max(4, (clipSpan / duration) * 100));
+                            return (
+                              <div key={ct.id} className={`pi3d-dope-row ${ct.muted ? 'muted' : ''}`}>
+                                <div className="pi3d-dope-row-meta">
+                                  <span className="pi3d-dope-prop">clip: {ct.clip}</span>
+                                </div>
+                                <div className="pi3d-dope-lane">
+                                  <div
+                                    className="pi3d-playhead-line"
+                                    style={{ left: `${Math.min(100, Math.max(0, (currentTime / duration) * 100))}%` }}
+                                  />
+                                  <div
+                                    className="pi3d-clip-bar"
+                                    style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
+                                    onClick={() => {
+                                      setPlaying(false);
+                                      engineRef.current?.setPlaying(false);
+                                      setCurrentTime(ct.startTime);
+                                      engineRef.current?.setTime(ct.startTime, true);
+                                    }}
+                                  >
+                                    {ct.clip}
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </>
+                      )}
+                    </div>
+                  );
+                })}
+                {scene?.timeline.events && scene.timeline.events.length > 0 && (
+                  <div>
+                    <div className="pi3d-dope-group-header" data-track-group="__events__">
+                      <span>{t.eventsGroup}</span>
+                      <span className="pi3d-count-badge">{scene.timeline.events.length}</span>
+                    </div>
+                    <div className="pi3d-dope-row">
+                      <div className="pi3d-dope-row-meta">
+                        <span className="pi3d-dope-prop">drivers</span>
+                      </div>
+                      <div className="pi3d-dope-lane">
+                        <div
+                          className="pi3d-playhead-line"
+                          style={{ left: `${Math.min(100, Math.max(0, (currentTime / duration) * 100))}%` }}
+                        />
+                        {scene.timeline.events.map((ev) => (
+                          <button
+                            key={ev.id}
+                            className="pi3d-event-pin"
+                            style={{ left: `${Math.min(100, Math.max(0, (ev.time / duration) * 100))}%` }}
+                            title={`${ev.label || ev.id} (${ev.time.toFixed(2)}s)`}
+                            onClick={() => {
+                              setPlaying(false);
+                              engineRef.current?.setPlaying(false);
+                              setCurrentTime(ev.time);
+                              engineRef.current?.setTime(ev.time, true);
+                            }}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
         </div>
       )}
 

@@ -1253,3 +1253,447 @@ body[data-theme='light'] .pi3d-toast-error {
   border-radius: 999px;
   background: var(--accent);
 }
+
+/* Left drawer tabs (Scene Outliner / Workspace Assets) */
+.pi3d-drawer-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.pi3d-drawer-tab {
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.pi3d-drawer-tab:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.pi3d-drawer-tab.active {
+  background: var(--accent-soft);
+  border-color: rgba(59, 130, 246, 0.35);
+  color: var(--accent);
+}
+
+.pi3d-search-input {
+  width: 100%;
+  height: 25px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--text);
+  font-size: 11px;
+  outline: none;
+}
+
+.pi3d-search-input:focus {
+  border-color: var(--accent);
+}
+
+/* Workspace Asset Browser rows */
+.pi3d-asset-cats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+
+.pi3d-asset-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 7px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: var(--surface-subtle);
+}
+
+.pi3d-asset-row:hover {
+  border-color: var(--border);
+  background: var(--surface-hover);
+}
+
+.pi3d-asset-meta {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.pi3d-asset-name {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pi3d-asset-path {
+  font-size: 9.5px;
+  color: var(--text-subtle);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pi3d-asset-action {
+  flex-shrink: 0;
+  padding: 2px 7px;
+  height: 22px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.pi3d-asset-action:hover {
+  background: var(--accent-soft);
+}
+
+/* Morph target & preset list in Inspector */
+.pi3d-morph-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 180px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.pi3d-bone-badge {
+  font-size: 9px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(168, 85, 247, 0.18);
+  color: #c084fc;
+  text-transform: uppercase;
+  font-weight: 600;
+}
+
+/* Stratified Collapsible Dope Sheet Timeline */
+.pi3d-dope-sheet {
+  position: absolute;
+  left: calc(12px + var(--pi3d-safe-left));
+  right: calc(12px + var(--pi3d-safe-right));
+  bottom: calc(12px + var(--pi3d-safe-bottom));
+  z-index: 22;
+  border-radius: var(--radius-panel);
+  display: flex;
+  flex-direction: column;
+  max-height: 310px;
+  overflow: hidden;
+}
+
+.pi3d-dope-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.pi3d-timecode {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 7px;
+  border-radius: 6px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.pi3d-frame-input {
+  width: 58px;
+  height: 24px;
+  padding: 0 5px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  outline: none;
+}
+
+.pi3d-frame-input:focus {
+  border-color: var(--accent);
+}
+
+.pi3d-beat-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-subtle);
+}
+
+.pi3d-beat-lane {
+  position: relative;
+  flex: 1;
+  height: 22px;
+  display: flex;
+  align-items: center;
+}
+
+.pi3d-beat-marker {
+  position: absolute;
+  top: 2px;
+  transform: translateX(-50%);
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  background: var(--amber-soft);
+  color: var(--amber);
+  font-size: 9.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pi3d-beat-marker:hover {
+  filter: brightness(1.12);
+}
+
+.pi3d-audio-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.pi3d-audio-label {
+  width: 152px;
+  flex-shrink: 0;
+  font-size: 10px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pi3d-audio-waveform-wrap {
+  position: relative;
+  flex: 1;
+  height: 28px;
+  border-radius: 6px;
+  background: var(--surface-subtle);
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.pi3d-audio-waveform {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.pi3d-dope-scrubber-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.pi3d-dope-tracks {
+  overflow-y: auto;
+  max-height: 170px;
+  display: flex;
+  flex-direction: column;
+}
+
+.pi3d-dope-group-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  background: var(--surface-subtle);
+  border-bottom: 1px solid var(--border);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.pi3d-dope-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 10px;
+  border-bottom: 1px solid var(--border);
+  min-height: 24px;
+}
+
+.pi3d-dope-row.muted {
+  opacity: 0.48;
+}
+
+.pi3d-dope-row-meta {
+  width: 152px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.pi3d-dope-prop {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pi3d-dope-flags {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.pi3d-flag-btn {
+  width: 17px;
+  height: 17px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-subtle);
+  font-size: 9px;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pi3d-flag-btn.active-mute {
+  background: var(--danger-soft);
+  border-color: rgba(242, 90, 90, 0.45);
+  color: var(--danger);
+}
+
+.pi3d-flag-btn.active-lock {
+  background: var(--amber-soft);
+  border-color: rgba(245, 158, 11, 0.45);
+  color: var(--amber);
+}
+
+.pi3d-dope-lane {
+  position: relative;
+  flex: 1;
+  height: 18px;
+  background: var(--surface-subtle);
+  border-radius: 4px;
+}
+
+.pi3d-playhead-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1.5px;
+  background: var(--accent);
+  pointer-events: none;
+  z-index: 3;
+}
+
+.pi3d-kf-diamond {
+  position: absolute;
+  top: 50%;
+  width: 9px;
+  height: 9px;
+  transform: translate(-50%, -50%) rotate(45deg);
+  border: 1.5px solid var(--accent);
+  background: var(--accent);
+  cursor: pointer;
+  padding: 0;
+  z-index: 2;
+}
+
+.pi3d-kf-diamond[data-kf-easing='linear'] {
+  background: var(--surface-strong);
+}
+
+.pi3d-kf-diamond[data-kf-easing='step'] {
+  transform: translate(-50%, -50%);
+  border-radius: 2px;
+  border-color: var(--amber);
+  background: var(--amber);
+}
+
+.pi3d-kf-diamond[data-kf-easing='bezier'] {
+  border-color: #c084fc;
+  background: #c084fc;
+}
+
+.pi3d-clip-bar {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent);
+  color: var(--text);
+  font-size: 9px;
+  padding: 0 5px;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.pi3d-event-pin {
+  position: absolute;
+  top: 50%;
+  width: 10px;
+  height: 10px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  border: 1.5px solid var(--amber);
+  background: var(--amber);
+  cursor: pointer;
+  padding: 0;
+  z-index: 2;
+}
+
+.pi3d-dope-empty {
+  padding: 10px;
+  text-align: center;
+  font-size: 11px;
+  color: var(--text-subtle);
+}
+
+/* Camera popover row */
+.pi3d-cam-save-row {
+  display: flex;
+  gap: 4px;
+  padding: 4px 2px 2px;
+}
