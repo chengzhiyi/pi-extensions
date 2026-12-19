@@ -2,32 +2,17 @@
  * Hosted v2 iframe handshake, MessagePort RPC, chunked uploads, composer/context bridges,
  * and lifecycle hooks for `@chengzhiyi/pi-canvas`.
  */
-import type { HostedFrameHandshake, HostedViewContribution, HostedViewMount } from '@chengzhiyi/pi-web-protocol';
+import type {
+  HostedFrameHandshake,
+  HostedPalette,
+  HostedSafeAreaInsets,
+  HostedViewContribution,
+  HostedViewMount,
+} from '@chengzhiyi/pi-web-protocol';
 
-export interface HostPalette {
-  background?: string;
-  surface?: string;
-  text?: string;
-  muted?: string;
-  border?: string;
-  hover?: string;
-  accent?: string;
-  accentText?: string;
-  danger?: string;
-}
-
-export interface SafeAreaInsets {
-  top?: number;
-  right?: number;
-  bottom?: number;
-  left?: number;
-}
-
-export interface ExtendedMount extends HostedViewMount {
-  palette?: HostPalette;
-  safeAreaInsets?: SafeAreaInsets;
-  workspaceAssetBase?: string;
-}
+export type HostPalette = HostedPalette;
+export type SafeAreaInsets = HostedSafeAreaInsets;
+export type ExtendedMount = HostedViewMount;
 
 export interface HostState {
   connected: boolean;

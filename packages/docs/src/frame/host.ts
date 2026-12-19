@@ -1,19 +1,15 @@
 /**
  * Hosted v2 iframe handshake, MessagePort RPC, chunked uploads, and lifecycle hooks for @chengzhiyi/pi-docs.
  */
-import type { HostedFrameHandshake, HostedViewContribution, HostedViewMount } from '@chengzhiyi/pi-web-protocol';
+import type {
+  HostedFrameHandshake,
+  HostedSafeAreaInsets,
+  HostedViewContribution,
+  HostedViewMount,
+} from '@chengzhiyi/pi-web-protocol';
 
-export interface SafeAreaInsets {
-  top?: number;
-  right?: number;
-  bottom?: number;
-  left?: number;
-}
-
-export type ExtendedDocsMount = HostedViewMount & {
-  palette?: Record<string, string>;
-  safeAreaInsets?: SafeAreaInsets;
-};
+export type SafeAreaInsets = HostedSafeAreaInsets;
+export type ExtendedDocsMount = HostedViewMount;
 
 export interface HostState {
   connected: boolean;
