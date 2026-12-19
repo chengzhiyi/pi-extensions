@@ -1,0 +1,154 @@
+{
+  "name": "@chengzhiyi/pi-docs",
+  "version": "0.1.0",
+  "description": "Self-contained hosted v2 collaborative Markdown document plugin for pi-webapp, built on Tiptap/ProseMirror",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/chengzhiyi/pi-extensions.git",
+    "directory": "packages/docs"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "main": "./dist/runtime.js",
+  "files": [
+    "dist",
+    "LICENSE",
+    "NOTICE.txt",
+    "README.md"
+  ],
+  "piWebapp": {
+    "apiVersion": 2,
+    "hostRange": ">=0.1.0",
+    "runtimeProtocol": 1,
+    "backend": {
+      "entry": "./dist/runtime.js"
+    },
+    "frontend": {
+      "document": "./dist/frame.html",
+      "controller": "./dist/frame.html"
+    },
+    "resourcesManifest": "./dist/resources.json",
+    "dataSchemaVersion": 1,
+    "supportedDataSchemas": [
+      1
+    ],
+    "capabilities": [
+      "state",
+      "workspace",
+      "panels",
+      "messages"
+    ],
+    "display": {
+      "name": "Docs",
+      "description": {
+        "zh": "类飞书协作文档工作台：块级 Markdown 编辑、大纲目录、划词批注一键召唤 AI，AI 局部修改以红绿修订呈现并支持逐条采纳，绝不静默覆盖你的手改，原生同步工作区 .md 文件。",
+        "en": "Feishu-style collaborative docs workbench: block Markdown editing, outline TOC, inline comments that dispatch directly to the agent, red/green AI suggestions with accept/reject that never silently overwrite hand edits, and native workspace .md sync."
+      },
+      "icon": "./dist/icon.svg",
+      "iconMode": "mask",
+      "artwork": "./dist/artwork.svg"
+    },
+    "contribution": {
+      "entry": {
+        "label": "Docs",
+        "description": {
+          "zh": "类飞书协作文档、划词批注与 AI 红绿修订",
+          "en": "Feishu-style collaborative docs, inline comments & AI suggestions"
+        },
+        "kind": "workspace",
+        "category": "workspace"
+      },
+      "panels": [
+        "workspace",
+        "editor"
+      ],
+      "artifactTools": [
+        "doc_create",
+        "doc_patch",
+        "doc_save"
+      ],
+      "toolViews": [],
+      "panelAlias": {
+        "prefix": "doc:",
+        "kind": "editor",
+        "title": "Docs"
+      }
+    },
+    "browser": {
+      "allow": [
+        "clipboard-read",
+        "clipboard-write"
+      ]
+    },
+    "workspace": {
+      "files": [
+        {
+          "extension": ".md",
+          "binary": false,
+          "maxBytes": 16777216,
+          "createDirectory": "docs"
+        },
+        {
+          "extension": ".markdown",
+          "binary": false,
+          "maxBytes": 16777216,
+          "createDirectory": "docs"
+        },
+        {
+          "extension": ".pidoc",
+          "binary": false,
+          "maxBytes": 16777216,
+          "createDirectory": "docs"
+        }
+      ]
+    },
+    "downloads": {
+      "extensions": [
+        "md",
+        "html",
+        "pidoc",
+        "json"
+      ]
+    },
+    "recovery": {
+      "draftPrefix": "pi-doc:",
+      "draftExtension": ".pidoc"
+    },
+    "runtime": {
+      "invokeTimeoutMs": 60000
+    }
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "check": "tsc --noEmit",
+    "test": "node --experimental-transform-types --test test/*.test.ts test/*.test.mjs",
+    "test:csp": "node test/csp.browser.mjs"
+  },
+  "devDependencies": {
+    "@blocknote/code-block": "^0.58.0",
+    "@blocknote/core": "^0.58.0",
+    "@blocknote/mantine": "^0.58.0",
+    "@blocknote/react": "^0.58.0",
+    "@chengzhiyi/pi-web-protocol": "workspace:*",
+    "@mantine/core": "^9.9.1",
+    "@mantine/hooks": "^9.9.1",
+    "@playwright/test": "1.63.0",
+    "@tiptap/core": "^3.0.0",
+    "@tiptap/pm": "^3.0.0",
+    "@types/diff": "^7.0.2",
+    "@types/node": "22.19.19",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "diff": "^7.0.0",
+    "esbuild": "0.28.2",
+    "lucide-react": "^1.94.0",
+    "marked": "^15.0.7",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "7.0.2",
+    "vite": "8.3.6"
+  }
+}

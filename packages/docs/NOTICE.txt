@@ -1,0 +1,3 @@
+@chengzhiyi/pi-docs bundles open-source dependencies including Tiptap (MIT),
+ProseMirror (MIT), Marked (MIT), diff (BSD-3-Clause), and React (MIT).
+See dist/THIRD-PARTY-NOTICES.txt for full license texts of bundled packages.

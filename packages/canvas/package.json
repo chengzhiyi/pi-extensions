@@ -1,0 +1,187 @@
+{
+  "name": "@chengzhiyi/pi-canvas",
+  "version": "0.1.0",
+  "description": "Self-contained hosted v2 infinite canvas & Four-Gate storyboard studio plugin for pi-webapp (JSON Canvas compatible, built on React Flow)",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/chengzhiyi/pi-extensions.git",
+    "directory": "packages/canvas"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "main": "./dist/runtime.js",
+  "files": [
+    "dist",
+    "LICENSE",
+    "NOTICE.txt",
+    "README.md"
+  ],
+  "piWebapp": {
+    "apiVersion": 2,
+    "hostRange": ">=0.1.0",
+    "runtimeProtocol": 1,
+    "backend": {
+      "entry": "./dist/runtime.js"
+    },
+    "frontend": {
+      "document": "./dist/frame.html",
+      "controller": "./dist/frame.html"
+    },
+    "resourcesManifest": "./dist/resources.json",
+    "dataSchemaVersion": 1,
+    "supportedDataSchemas": [
+      1
+    ],
+    "capabilities": [
+      "state",
+      "workspace",
+      "workspace.binary",
+      "panels",
+      "messages"
+    ],
+    "display": {
+      "name": "Canvas",
+      "description": {
+        "zh": "本地无限画布与四闸门故事板审片台：兼容 Obsidian .canvas，支持 Markdown、文件、图片、视频与音频卡片，9:16 安全区检查、零渲染 Animatic 预演、上游连线驱动 Agent 重跑与人类锁定防覆盖。",
+        "en": "Local infinite canvas & Four-Gate storyboard review studio: Obsidian .canvas compatible with Markdown, file, image, video and audio cards, 9:16 safe-zone overlays, offline Animatic preview, upstream-driven Agent reruns, and human-priority locks."
+      },
+      "icon": "./dist/icon.svg",
+      "iconMode": "mask",
+      "artwork": "./dist/artwork.svg"
+    },
+    "contribution": {
+      "entry": {
+        "label": "Canvas",
+        "description": {
+          "zh": "无限画布、知识整理与四闸门故事板审片",
+          "en": "Infinite canvas for spatial thinking and Four-Gate storyboards"
+        },
+        "kind": "workspace",
+        "category": "design"
+      },
+      "panels": [
+        "workspace",
+        "editor"
+      ],
+      "artifactTools": [
+        "canvas_create",
+        "canvas_patch",
+        "canvas_layout"
+      ],
+      "toolViews": [],
+      "panelAlias": {
+        "prefix": "canvas:",
+        "kind": "editor",
+        "title": "Canvas"
+      }
+    },
+    "browser": {
+      "allow": [
+        "clipboard-read",
+        "clipboard-write",
+        "fullscreen"
+      ]
+    },
+    "workspace": {
+      "files": [
+        {
+          "extension": ".canvas",
+          "binary": false,
+          "maxBytes": 8388608,
+          "createDirectory": "canvases"
+        },
+        {
+          "extension": ".md",
+          "binary": false,
+          "maxBytes": 4194304,
+          "createDirectory": "canvases"
+        },
+        {
+          "extension": ".png",
+          "binary": true,
+          "maxBytes": 33554432,
+          "createDirectory": "canvases"
+        },
+        {
+          "extension": ".jpg",
+          "binary": true,
+          "maxBytes": 33554432,
+          "createDirectory": "canvases"
+        },
+        {
+          "extension": ".webp",
+          "binary": true,
+          "maxBytes": 33554432,
+          "createDirectory": "canvases"
+        },
+        {
+          "extension": ".svg",
+          "binary": false,
+          "maxBytes": 4194304,
+          "createDirectory": "canvases"
+        },
+        {
+          "extension": ".mp4",
+          "binary": true,
+          "maxBytes": 67108864,
+          "createDirectory": "canvases"
+        },
+        {
+          "extension": ".webm",
+          "binary": true,
+          "maxBytes": 67108864,
+          "createDirectory": "canvases"
+        },
+        {
+          "extension": ".mp3",
+          "binary": true,
+          "maxBytes": 33554432,
+          "createDirectory": "canvases"
+        },
+        {
+          "extension": ".wav",
+          "binary": true,
+          "maxBytes": 67108864,
+          "createDirectory": "canvases"
+        }
+      ]
+    },
+    "downloads": {
+      "extensions": [
+        "canvas",
+        "json",
+        "md",
+        "png",
+        "svg"
+      ]
+    },
+    "recovery": {
+      "draftPrefix": "pi-canvas:",
+      "draftExtension": ".canvas"
+    },
+    "runtime": {
+      "invokeTimeoutMs": 60000
+    }
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "check": "tsc --noEmit",
+    "test": "node --experimental-transform-types --test test/*.test.ts",
+    "test:csp": "node test/csp.browser.mjs"
+  },
+  "devDependencies": {
+    "@chengzhiyi/pi-web-protocol": "workspace:*",
+    "@playwright/test": "1.63.0",
+    "@types/node": "22.19.19",
+    "@types/react": "18.3.1",
+    "@types/react-dom": "18.3.0",
+    "@xyflow/react": "12.6.0",
+    "esbuild": "0.28.2",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "typescript": "7.0.2"
+  }
+}
