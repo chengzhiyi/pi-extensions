@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { ACTION_REQUEST, defineWebPlugin, invokeWebAction, isPiWebManifest, registerWebActions } from "../dist/index.js";
 
 function bus() {
@@ -183,4 +188,256 @@ test("hosted manifest supports self-declared display, contribution, downloads, r
   assert.equal(isHostedDeclarativeView(view), true);
   assert.equal(isHostedDeclarativeView({ ...view, body: [{ type: "image", src: "https://evil.example/a.png" }] }), false);
   assert.equal(isHostedDeclarativeView({ ...view, body: [{ type: "unknown" }] }), false);
+});
+
+test("hosted manifest: browser.media validation and manifest roundtrip", async () => {
+  const { isHostedPluginManifest, HOSTED_CAPABILITIES } = await import("../dist/index.js");
+  const base = {
+    apiVersion: 2,
+    hostRange: ">=0.1.0",
+    runtimeProtocol: 1,
+    backend: { entry: "./dist/runtime.js" },
+    frontend: { mode: "iframe", document: "./dist/frame.html", controller: "./dist/frame.html" },
+    resourcesManifest: "./dist/resources.json",
+    dataSchemaVersion: 1,
+    supportedDataSchemas: [1],
+    capabilities: [HOSTED_CAPABILITIES.panels, HOSTED_CAPABILITIES.workspace, HOSTED_CAPABILITIES.media],
+  };
+
+  assert.equal(HOSTED_CAPABILITIES.media, "browser.media");
+  assert.equal(isHostedPluginManifest(base), true);
+  assert.equal(isHostedPluginManifest({ ...base, browser: {} }), true);
+  assert.equal(isHostedPluginManifest({ ...base, browser: { media: true } }), true);
+  assert.equal(isHostedPluginManifest({ ...base, browser: { media: false } }), true);
+  assert.equal(
+    isHostedPluginManifest({
+      ...base,
+      browser: { wasm: true, media: true, frames: ["studio"], allow: ["fullscreen", "clipboard-write"] },
+    }),
+    true,
+  );
+
+  for (const media of ["true", "false", "yes", 1, 0, null, {}, []]) {
+    assert.equal(
+      isHostedPluginManifest({ ...base, browser: { media } }),
+      false,
+      `expected browser.media=${JSON.stringify(media)} to be rejected`,
+    );
+  }
+
+  const fullManifest = {
+    ...base,
+    display: {
+      name: "Media Workbench",
+      description: { zh: "媒体工作台", en: "Media workbench" },
+      icon: "./dist/icon.svg",
+      iconMode: "image",
+      artwork: "./dist/artwork.svg",
+    },
+    contribution: {
+      entry: {
+        label: "Media",
+        description: { zh: "打开媒体工作台", en: "Open media workbench" },
+        kind: "workspace",
+        category: "design",
+        requiresWorkspace: true,
+        multiple: false,
+      },
+      panels: ["workspace", "editor"],
+      artifactTools: ["media_create"],
+      toolViews: ["media_preview"],
+      panelAlias: { prefix: "media:", kind: "editor", title: "Media" },
+    },
+    browser: {
+      wasm: false,
+      media: true,
+      frames: ["preview"],
+      allow: ["fullscreen"],
+    },
+    workspace: {
+      files: [{ extension: ".json", binary: false, maxBytes: 1024 * 1024, createDirectory: "media" }],
+    },
+    downloads: { extensions: ["mp4", "png"], maxBytes: 16 * 1024 * 1024 },
+    recovery: { draftPrefix: "pi-media:", draftExtension: ".json" },
+    runtime: { invokeTimeoutMs: 30000 },
+  };
+  const roundtripped = JSON.parse(JSON.stringify(fullManifest));
+  assert.deepEqual(roundtripped, fullManifest);
+  assert.equal(isHostedPluginManifest(roundtripped), true);
+});
+
+test("protocol TypeScript contracts: safeAreaInsets, palette, workspace.list, scoped state, and expanded HostedUiRequest", async () => {
+  const pkgRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+  const tscBin = join(pkgRoot, "node_modules", ".bin", "tsc");
+  const distEntry = join(pkgRoot, "dist", "index.js");
+  const scratchDir = await mkdtemp(join(tmpdir(), "pi-web-protocol-types-"));
+  try {
+    const typeTestSource = `
+import type {
+  HostedBroker,
+  HostedBrowserPermissions,
+  HostedPalette,
+  HostedSafeAreaInsets,
+  HostedStateCompareAndSwapInput,
+  HostedStateReadInput,
+  HostedStateRecord,
+  HostedStateScope,
+  HostedUiRequest,
+  HostedViewMount,
+  HostedWorkspaceListEntry,
+  HostedWorkspaceListInput,
+  HostedWorkspaceListResult,
+} from ${JSON.stringify(distEntry)};
+
+// 1. HostedViewMount backward compatibility + safeAreaInsets + palette
+const legacyMount: HostedViewMount = {
+  kind: "workspace",
+  sessionId: "s-1",
+  locale: "en",
+  theme: "light",
+};
+const insets: HostedSafeAreaInsets = { top: 44, right: 16, bottom: 84, left: 0 };
+const palette: HostedPalette = {
+  background: "#ffffff",
+  surface: "#f8fafc",
+  text: "#0f172a",
+  muted: "#64748b",
+  border: "#e2e8f0",
+  hover: "#f1f5f9",
+  accent: "#2563eb",
+  accentText: "#ffffff",
+  danger: "#dc2626",
+};
+const fullMount: HostedViewMount = {
+  ...legacyMount,
+  safeAreaInsets: insets,
+  palette,
+};
+void fullMount;
+
+const badInsets: HostedSafeAreaInsets = {
+  top: 10,
+  right: 10,
+  bottom: 10,
+  // @ts-expect-error left must be a number
+  left: "0",
+};
+void badInsets;
+
+// 2. HostedBrowserPermissions.media
+const mediaPerm: HostedBrowserPermissions = { media: true, wasm: false };
+const badMediaPerm: HostedBrowserPermissions = {
+  // @ts-expect-error media must be boolean
+  media: "yes",
+};
+void mediaPerm;
+void badMediaPerm;
+
+// 3. HostedBroker["workspace.list"] & scoped state.read / state.compareAndSwap
+async function checkBroker(broker: HostedBroker) {
+  const defaultList: HostedWorkspaceListResult = await broker.call("workspace.list");
+  const emptyList: HostedWorkspaceListResult = await broker.call("workspace.list", {});
+  const listInput: HostedWorkspaceListInput = { prefix: "scenes/", maxDepth: 3, maxEntries: 100 };
+  const filteredList: HostedWorkspaceListResult = await broker.call("workspace.list", listInput);
+  const first: HostedWorkspaceListEntry | undefined = filteredList.entries[0];
+  const meta: [string, number, number, string, boolean] | null = first
+    ? [first.path, first.size, first.mtimeMs, first.extension, filteredList.truncated]
+    : null;
+  void defaultList;
+  void emptyList;
+  void meta;
+
+  // @ts-expect-error maxDepth must be a number
+  await broker.call("workspace.list", { maxDepth: "3" });
+
+  const scope: HostedStateScope = "workspace";
+  const readInput: HostedStateReadInput = { key: "index", scope };
+  const rec: HostedStateRecord | null = await broker.call("state.read", readInput);
+  const sessionRec: HostedStateRecord | null = await broker.call("state.read", { key: "index", scope: "session" });
+  const casInput: HostedStateCompareAndSwapInput = {
+    key: "index",
+    expectedRevision: rec?.revision ?? 0,
+    schema: 1,
+    value: { ok: true },
+    scope: "workspace",
+  };
+  const next: HostedStateRecord = await broker.call("state.compareAndSwap", casInput);
+  const nextWithoutSchema: HostedStateRecord = await broker.call("state.compareAndSwap", {
+    key: "index",
+    expectedRevision: next.revision,
+    value: { ok: true },
+    scope: "session",
+  });
+  // Legacy widened-scope spread remains accepted via fallback overload
+  const widened = { scope: "workspace" };
+  const legacyRead: unknown = await broker.call("state.read", { key: "index", ...widened });
+  void sessionRec;
+  void nextWithoutSchema;
+  void legacyRead;
+
+  const invalidReadInput: HostedStateReadInput = {
+    key: "index",
+    // @ts-expect-error scope must be "session" | "workspace"
+    scope: "global",
+  };
+  void invalidReadInput;
+}
+void checkBroker;
+
+// 4. Expanded HostedUiRequest union
+const uiRequests: HostedUiRequest[] = [
+  { method: "toolPresentation", input: { title: "Preview" } },
+  { method: "resize", input: { height: 320 } },
+  { method: "notify", input: { message: "Saved", level: "info" } },
+  { method: "downloadFile", input: { blob: new Blob(["ok"]), name: "out.txt" } },
+  { method: "toggleComposer" },
+  { method: "pointerActivity" },
+  { method: "pointerActivity", input: { kind: "down" } },
+  { method: "pointerActivity", input: { kind: "drag" } },
+  { method: "pointerActivity", input: { kind: "up" } },
+  { method: "sendMessage", input: { text: "Render final cut" } },
+  { method: "fillComposer", input: { text: "Adjust camera angle" } },
+  { method: "reportContext", input: { detail: "Scene 1", reference: "scenes/demo.pi3d" } },
+  { method: "reportContext", input: { detail: "Selection" } },
+  { method: "reportContext", input: null },
+  { method: "openPanel", input: { kind: "editor", contentId: "doc-1" } },
+  { method: "openPanel", input: { kind: "editor", contentId: "doc-1", title: "Doc 1" } },
+];
+void uiRequests;
+
+const badPointer: HostedUiRequest = {
+  method: "pointerActivity",
+  // @ts-expect-error kind must be "down" | "drag" | "up"
+  input: { kind: "hover" },
+};
+const badPanel: HostedUiRequest = {
+  method: "openPanel",
+  // @ts-expect-error contentId is required
+  input: { kind: "editor" },
+};
+void badPointer;
+void badPanel;
+`;
+    const tsconfig = {
+      compilerOptions: {
+        target: "ES2022",
+        module: "NodeNext",
+        moduleResolution: "NodeNext",
+        lib: ["ES2022", "DOM"],
+        strict: true,
+        noEmit: true,
+        skipLibCheck: true,
+      },
+      include: ["type-check.ts"],
+    };
+    await writeFile(join(scratchDir, "type-check.ts"), typeTestSource, "utf8");
+    await writeFile(join(scratchDir, "tsconfig.json"), JSON.stringify(tsconfig, null, 2), "utf8");
+    execFileSync(tscBin, ["-p", join(scratchDir, "tsconfig.json")], {
+      cwd: scratchDir,
+      encoding: "utf8",
+      stdio: "pipe",
+    });
+  } finally {
+    await rm(scratchDir, { recursive: true, force: true });
+  }
 });
