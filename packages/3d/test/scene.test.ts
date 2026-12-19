@@ -7,7 +7,14 @@ import {
   scanTransparentDepthWriteHazards,
 } from '../src/contract/inspect.ts';
 import { applyScenePatch, setCameraLock, setObjectLock } from '../src/contract/merge.ts';
-import { evaluateGlbClipTime, evaluateSceneAt } from '../src/contract/timeline.ts';
+import { classifyWorkspaceAssetCategory, resolveSceneAssetCandidates } from '../src/contract/paths.ts';
+import {
+  applyEasing,
+  evaluateClipTracksAt,
+  evaluateGlbClipTime,
+  evaluateSceneAt,
+  solveCubicBezier,
+} from '../src/contract/timeline.ts';
 import { createStarterScene, normalizeScene, normalizeSceneWithDiagnostics } from '../src/contract/types.ts';
 
 test('createStarterScene defaults to a clean blank stage with 0 objects and theme-synced auto background', () => {
@@ -563,4 +570,265 @@ test('normalizeSceneWithDiagnostics preserves photoPlate, collects imageSrc asse
   const assets = collectReferencedWorkspaceAssets(res.doc);
   assert.ok(assets.some((a) => a.kind === 'texture' && a.path === 'scenes/backdrop.png' && a.usedBy === 'backdrop-plate.geometry.imageSrc'));
   assert.ok(!assets.some((a) => a.path.startsWith('data:')));
+});
+
+test('MorphTargets, Bone tracks, and reusable Pose/Expression presets evaluate & patch cleanly', () => {
+  const base = normalizeScene({
+    title: 'Character Stage',
+    presets: {
+      smile: {
+        label: 'Warm Smile',
+        kind: 'expression',
+        targets: {
+          'actor::Head': { rotation: [0, 0.2, 0], morphs: { 'HeadMesh#smile': 0.9 } },
+        },
+      },
+      surprised: {
+        label: 'Surprised',
+        kind: 'expression',
+        targets: {
+          'actor::Head': { rotation: [-0.1, 0, 0], morphs: { 'HeadMesh#smile': 0, 'HeadMesh#jawOpen': 0.8 } },
+        },
+      },
+    },
+    objects: [
+      {
+        id: 'actor',
+        type: 'glb',
+        geometry: { assetPath: './actor.glb' },
+        position: [0, 0, 0],
+        morphOverrides: { 'HeadMesh#blink': 0.1 },
+        glbMeta: {
+          animations: [{ name: 'Idle', duration: 2 }, { name: 'Wave', duration: 1.5 }],
+          subNodes: [
+            { name: 'Head', parentName: 'Spine', isMesh: false, isBone: true },
+            { name: 'HeadMesh', parentName: null, isMesh: true },
+          ],
+          morphTargets: [{ meshName: 'HeadMesh', names: ['smile', 'blink', 'jawOpen'] }],
+        },
+      },
+    ],
+    timeline: {
+      duration: 4,
+      fps: 24,
+      loop: false,
+      tracks: [
+        {
+          id: 'expr-preset',
+          targetId: 'actor',
+          property: 'preset',
+          easing: 'linear',
+          keyframes: [
+            { time: 0, value: 'smile' },
+            { time: 2, value: 'surprised' },
+          ],
+        },
+        {
+          id: 'bone-arm',
+          targetId: 'actor::UpperArm_R',
+          property: 'rotation',
+          easing: 'linear',
+          keyframes: [
+            { time: 0, value: [0, 0, 0] },
+            { time: 2, value: [0, 0, 1.2] },
+          ],
+        },
+        {
+          id: 'brow-morph',
+          targetId: 'actor::HeadMesh#blink',
+          property: 'morphWeight',
+          easing: 'linear',
+          keyframes: [
+            { time: 0, value: 0 },
+            { time: 2, value: 1 },
+          ],
+        },
+      ],
+    },
+  });
+
+  assert.equal(base.objects[0]!.glbMeta?.subNodes[0]?.isBone, true);
+  assert.deepEqual(base.objects[0]!.glbMeta?.morphTargets?.[0]?.names, ['smile', 'blink', 'jawOpen']);
+
+  const t0 = evaluateSceneAt(base, 0);
+  assert.ok(Math.abs((t0.morphWeights['actor::HeadMesh#smile'] ?? 0) - 0.9) < 1e-5);
+  assert.ok(Math.abs((t0.morphWeights['actor::HeadMesh#blink'] ?? 0) - 0) < 1e-5);
+
+  // At t=1 (midpoint between smile and surprised): blended preset + Bone track + MorphWeight track
+  const t1 = evaluateSceneAt(base, 1);
+  assert.ok(Math.abs((t1.morphWeights['actor::HeadMesh#smile'] ?? 0) - 0.45) < 1e-4);
+  assert.ok(Math.abs((t1.morphWeights['actor::HeadMesh#jawOpen'] ?? 0) - 0.4) < 1e-4);
+  assert.ok(Math.abs((t1.morphWeights['actor::HeadMesh#blink'] ?? 0) - 0.5) < 1e-5);
+  assert.ok(Math.abs(t1.subNodes['actor::UpperArm_R']!.rotation[2] - 0.6) < 1e-5);
+});
+
+test('multi-clip clipTracks crossfade envelopes evaluate deterministically in arbitrary order', () => {
+  const clipTracks = [
+    { id: 'c-idle', objectId: 'hero', clip: 'Idle', startTime: 0, duration: 3, fadeIn: 0, fadeOut: 1, weight: 1, speed: 1, loop: true },
+    { id: 'c-wave', objectId: 'hero', clip: 'Wave', startTime: 2, duration: 2, fadeIn: 1, fadeOut: 0.5, weight: 0.8, speed: 1, loop: true },
+  ];
+  const durations = { Idle: 2, Wave: 1.5 };
+
+  // At t=2.5 (middle of crossfade): Idle fading out (0.5), Wave fading in (0.5 * 0.8 = 0.4)
+  const mid1 = evaluateClipTracksAt(clipTracks, 'hero', 2.5, durations);
+  const start = evaluateClipTracksAt(clipTracks, 'hero', 0.5, durations);
+  const mid2 = evaluateClipTracksAt(clipTracks, 'hero', 2.5, durations);
+
+  assert.deepEqual(mid1, mid2, 'Multi-clip evaluation must be 100% order-independent');
+  assert.equal(start.length, 1);
+  assert.equal(start[0]!.clip, 'Idle');
+  assert.equal(start[0]!.weight, 1);
+
+  assert.equal(mid1.length, 2);
+  assert.ok(Math.abs(mid1[0]!.weight - 0.5) < 1e-6);
+  assert.ok(Math.abs(mid1[1]!.weight - 0.4) < 1e-6);
+  assert.ok(Math.abs(mid1[0]!.clipTime - 0.5) < 1e-6);
+  assert.ok(Math.abs(mid1[1]!.clipTime - 0.5) < 1e-6);
+});
+
+test('multi-camera switching, Catmull-Rom camera splines, cameraRoll, per-keyframe step/bezier easing, and track mute', () => {
+  // Cubic bezier endpoints & monotone check
+  assert.equal(solveCubicBezier(0, 0.25, 0.1, 0.25, 1), 0);
+  assert.equal(solveCubicBezier(1, 0.25, 0.1, 0.25, 1), 1);
+  const easeMid = applyEasing(0.5, 'bezier', [0.25, 0.1, 0.25, 1]);
+  assert.ok(easeMid > 0.7 && easeMid < 0.9, `Standard ease bezier at u=0.5 should be ~0.8, got ${easeMid}`);
+  assert.equal(applyEasing(0.99, 'step'), 0);
+  assert.equal(applyEasing(1.0, 'step'), 1);
+
+  // Multi-camera hard cut (`step`) + smooth transition + cameraRoll
+  const camDoc = normalizeScene({
+    camera: { position: [0, 2, 8], target: [0, 1, 0], fov: 45 },
+    cameras: {
+      closeup: { position: [0, 1.6, 2.5], target: [0, 1.5, 0], fov: 32 },
+      wide: { position: [8, 5, 10], target: [0, 0.5, 0], fov: 55 },
+    },
+    timeline: {
+      duration: 6,
+      fps: 24,
+      loop: false,
+      tracks: [
+        {
+          id: 'cam-cut',
+          targetId: '__camera__',
+          property: 'activeCamera',
+          easing: 'step',
+          keyframes: [
+            { time: 0, value: '__main__', easing: 'step' },
+            { time: 2, value: 'closeup', easing: 'linear' },
+            { time: 4, value: 'wide' },
+          ],
+        },
+        {
+          id: 'cam-roll',
+          targetId: '__camera__',
+          property: 'cameraRoll',
+          easing: 'linear',
+          keyframes: [
+            { time: 0, value: 0 },
+            { time: 2, value: 0.4 },
+          ],
+        },
+      ],
+    },
+  });
+
+  // t=1.5 is before hard cut at 2.0 -> still exactly __main__
+  const beforeCut = evaluateSceneAt(camDoc, 1.5);
+  assert.equal(beforeCut.camera.activeCameraId, '__main__');
+  assert.deepEqual(beforeCut.camera.position, [0, 2, 8]);
+  assert.ok(Math.abs((beforeCut.camera.roll ?? 0) - 0.3) < 1e-5);
+
+  // t=2.0 snaps immediately to closeup
+  const atCut = evaluateSceneAt(camDoc, 2.0);
+  assert.equal(atCut.camera.activeCameraId, 'closeup');
+  assert.deepEqual(atCut.camera.position, [0, 1.6, 2.5]);
+  assert.equal(atCut.camera.fov, 32);
+
+  // t=3.0 smoothly blends halfway from closeup -> wide (per-keyframe easing='linear' on t=2 keyframe!)
+  const midBlend = evaluateSceneAt(camDoc, 3.0);
+  assert.deepEqual(midBlend.camera.position, [4, 3.3, 6.25]);
+  assert.equal(midBlend.camera.fov, 43.5);
+
+  // Catmull-Rom curved dolly differs from straight linear midpoint on bent 3-point curve
+  const splineDoc = normalizeScene({
+    timeline: {
+      duration: 4,
+      fps: 24,
+      loop: false,
+      cameraPathMode: 'catmullRom',
+      tracks: [
+        {
+          id: 'cam-spline',
+          targetId: '__camera__',
+          property: 'cameraPosition',
+          easing: 'linear',
+          keyframes: [
+            { time: 0, value: [0, 0, 0] },
+            { time: 1, value: [0, 0, 4] },
+            { time: 2, value: [4, 0, 4] },
+            { time: 3, value: [4, 0, 0] },
+          ],
+        },
+      ],
+    },
+  });
+  const splineMid = evaluateSceneAt(splineDoc, 1.5).camera.position;
+  assert.ok(splineMid[2] > 4.2, `Catmull-Rom spline should bow smoothly outward (z > 4.2), got z=${splineMid[2]}`);
+
+  // Track mute suppresses evaluation cleanly
+  const mutedDoc = normalizeScene({
+    ...splineDoc,
+    timeline: {
+      ...splineDoc.timeline,
+      tracks: splineDoc.timeline.tracks.map((tr) => ({ ...tr, muted: true })),
+    },
+  });
+  assert.deepEqual(evaluateSceneAt(mutedDoc, 1.5).camera.position, mutedDoc.camera.position);
+});
+
+test('relative-to-scene .pi3d path resolution stays strictly inside workspace and survives directory moves', () => {
+  const shotPath = 'episodes/ep01/scenes/shot01.pi3d';
+  assert.deepEqual(resolveSceneAssetCandidates('../characters/hero.glb', shotPath), ['episodes/ep01/characters/hero.glb']);
+  assert.deepEqual(resolveSceneAssetCandidates('./textures/skin.png', shotPath), ['episodes/ep01/scenes/textures/skin.png']);
+  assert.deepEqual(resolveSceneAssetCandidates('prop.glb', shotPath), ['episodes/ep01/scenes/prop.glb', 'prop.glb']);
+  // Strict workspace root boundary enforcement
+  assert.deepEqual(resolveSceneAssetCandidates('../../../../etc/passwd.png', shotPath), []);
+  assert.deepEqual(resolveSceneAssetCandidates('../escape.png', null), []);
+
+  // Moving scene folder anywhere in workspace automatically resolves relative links with zero rewrites!
+  const movedPath = 'archive/season2/ep01/scenes/shot01.pi3d';
+  assert.deepEqual(resolveSceneAssetCandidates('../characters/hero.glb', movedPath), ['archive/season2/ep01/characters/hero.glb']);
+
+  // normalizeScene with basePath accepts valid in-workspace ../ texture, hdr, and audioRef while rejecting escapes
+  const nestedDoc = normalizeScene(
+    {
+      environment: { hdrPath: '../lighting/studio.hdr' },
+      objects: [
+        {
+          id: 'wall',
+          type: 'plane',
+          material: {
+            map: './textures/paint.png',
+            normalMap: '../shared/normal.png',
+            aoMap: '../../../../escape.png',
+          },
+        },
+      ],
+      timeline: {
+        audioRef: { path: '../audio/narration.mp3', offsetSec: 0.5, volume: 0.8 },
+      },
+    },
+    { basePath: shotPath },
+  );
+  assert.equal(nestedDoc.environment.hdrPath, '../lighting/studio.hdr');
+  assert.equal(nestedDoc.objects[0]!.material?.map, './textures/paint.png');
+  assert.equal(nestedDoc.objects[0]!.material?.normalMap, '../shared/normal.png');
+  assert.equal(nestedDoc.objects[0]!.material?.aoMap, undefined);
+  assert.equal(nestedDoc.timeline.audioRef?.path, '../audio/narration.mp3');
+
+  const refs = collectReferencedWorkspaceAssets(nestedDoc);
+  assert.ok(refs.some((r) => r.kind === 'audio' && r.path === '../audio/narration.mp3'));
+  assert.equal(classifyWorkspaceAssetCategory('episodes/ep01/characters/hero.glb'), 'characters');
+  assert.equal(classifyWorkspaceAssetCategory('episodes/ep01/audio/vo.mp3'), 'audio');
+  assert.equal(classifyWorkspaceAssetCategory('scenes/shot01.pi3d'), 'scenes');
 });

@@ -15,15 +15,29 @@ import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
 import { Muxer as Mp4Muxer, ArrayBufferTarget as Mp4ArrayBufferTarget } from 'mp4-muxer';
 import { Muxer as WebmMuxer, ArrayBufferTarget as WebmArrayBufferTarget } from 'webm-muxer';
-import { applyEasing, evaluateGlbClipTime, evaluateSceneAt } from '../contract/timeline.ts';
+import { encodeWorkspaceAssetUrl, resolveSceneAssetCandidates } from '../contract/paths.ts';
+import {
+  applyWorldDeltaQuatToLocalEuler,
+  computeConstraintWeight,
+  getOrComputeSpringTrajectory,
+  sampleSpringTrajectory,
+  solveLookAtEuler,
+  solveTwoBoneIk,
+  vec3Add,
+  type Quat,
+  type SpringSampleInput,
+} from '../contract/rig.ts';
+import { applyEasing, evaluateClipTracksAt, evaluateGlbClipTime, evaluateSceneAt } from '../contract/timeline.ts';
 import type {
   EnvironmentPreset,
   RenderQualityPreset,
   RenderSupersample,
   Scene3DDocument,
   Scene3DGlbMeta,
+  Scene3DGlbMorphTargetInfo,
   Scene3DGlbSubNodeInfo,
   Scene3DInteraction,
+  Scene3DLight,
   Scene3DObject,
   ToneMappingMode,
   Vec3,
@@ -67,8 +81,12 @@ export interface StageEngineCallbacks {
   onHoverInteraction?: (interaction: { id: string; label: string; active: boolean } | null, clientX: number, clientY: number) => void;
   onDragStateChange?: (dragging: boolean) => void;
   onAssetStatusChange?: (statuses: AssetLoadStatus[]) => void;
-  loadWorkspaceGlb?: (assetPath: string) => Promise<ArrayBuffer>;
-  loadWorkspaceAsset?: (assetPath: string) => Promise<ArrayBuffer>;
+  loadWorkspaceGlb?: (assetPath: string, sceneWorkspacePath?: string | null) => Promise<ArrayBuffer>;
+  loadWorkspaceAsset?: (assetPath: string, sceneWorkspacePath?: string | null) => Promise<ArrayBuffer>;
+  /** Optional same-origin URL prefix for streaming workspace assets directly. */
+  workspaceAssetBase?: string | null;
+  /** Optional workspace path of the opened `.pi3d` scene for relative `./` and `../` resolution. */
+  sceneWorkspacePath?: string | null;
   /** Set `false` for headless deterministic frame-by-frame callers to skip the live RAF loop. */
   autoStartLoop?: boolean;
 }
@@ -451,9 +469,12 @@ interface GlbRuntime {
   root: THREE.Object3D;
   mixer: THREE.AnimationMixer | null;
   clips: THREE.AnimationClip[];
+  clipDurations: Record<string, number>;
+  clipActions: Map<string, THREE.AnimationAction>;
   activeClipName: string | null;
   activeAction: THREE.AnimationAction | null;
   subNodes: Map<string, SubNodeRest>;
+  morphMeshes: Map<string, THREE.Mesh>;
   meta: Scene3DGlbMeta;
 }
 
@@ -478,9 +499,11 @@ function indexGlbNodes(
   root: THREE.Object3D,
   clips: THREE.AnimationClip[],
   objectId?: string,
-): { subNodes: Map<string, SubNodeRest>; meta: Scene3DGlbMeta } {
+): { subNodes: Map<string, SubNodeRest>; morphMeshes: Map<string, THREE.Mesh>; meta: Scene3DGlbMeta } {
   const subNodes = new Map<string, SubNodeRest>();
+  const morphMeshes = new Map<string, THREE.Mesh>();
   const subNodeInfos: Scene3DGlbSubNodeInfo[] = [];
+  const morphTargets: Scene3DGlbMorphTargetInfo[] = [];
   const usedNames = new Map<string, number>();
   const assignedNameByObj = new WeakMap<THREE.Object3D, string>();
 
@@ -497,9 +520,12 @@ function indexGlbNodes(
     }
     if (child === root) return;
     const isMesh = Boolean((child as THREE.Mesh).isMesh);
+    const isBone = Boolean((child as THREE.Bone).isBone);
     const rawName = (child.name || '').trim();
-    if (!rawName && !isMesh) return;
-    const uniqueName = allocateName(rawName || `Mesh_${subNodeInfos.length + 1}`);
+    if (!rawName && !isMesh && !isBone) return;
+    const uniqueName = allocateName(
+      rawName || (isBone ? `Bone_${subNodeInfos.length + 1}` : `Mesh_${subNodeInfos.length + 1}`),
+    );
     assignedNameByObj.set(child, uniqueName);
     let parentName: string | null = null;
     let p = child.parent;
@@ -517,8 +543,13 @@ function indexGlbNodes(
       child.userData.subNodePath = `${objectId}::${uniqueName}`;
     }
 
-    if (subNodeInfos.length < 120) {
-      subNodeInfos.push({ name: uniqueName, parentName, isMesh });
+    if (subNodeInfos.length < 300) {
+      subNodeInfos.push({
+        name: uniqueName,
+        parentName,
+        isMesh,
+        ...(isBone ? { isBone: true } : {}),
+      });
     }
     subNodes.set(uniqueName, {
       node: child,
@@ -527,6 +558,23 @@ function indexGlbNodes(
       scale: [child.scale.x, child.scale.y, child.scale.z],
       visible: child.visible,
     });
+
+    if (isMesh) {
+      const mesh = child as THREE.Mesh;
+      const dict = mesh.morphTargetDictionary;
+      if (dict && mesh.morphTargetInfluences && Object.keys(dict).length > 0) {
+        const names = Object.entries(dict)
+          .sort((a, b) => a[1] - b[1])
+          .map(([k]) => k)
+          .slice(0, 128);
+        if (names.length > 0) {
+          morphMeshes.set(uniqueName, mesh);
+          if (morphTargets.length < 64) {
+            morphTargets.push({ meshName: uniqueName, names });
+          }
+        }
+      }
+    }
   });
 
   const animations = clips.slice(0, 64).map((clip, i) => ({
@@ -536,7 +584,12 @@ function indexGlbNodes(
 
   return {
     subNodes,
-    meta: { animations, subNodes: subNodeInfos },
+    morphMeshes,
+    meta: {
+      animations,
+      subNodes: subNodeInfos,
+      ...(morphTargets.length > 0 ? { morphTargets } : {}),
+    },
   };
 }
 
@@ -726,6 +779,7 @@ export class Stage3DEngine {
   private readonly rgbeLoader = new RGBELoader();
   private readonly contentGroup = new THREE.Group();
   private readonly lightsGroup = new THREE.Group();
+  private readonly lightMap = new Map<string, { light: THREE.Light; spec: Scene3DLight }>();
   private readonly helpersGroup = new THREE.Group();
   private readonly objectMap = new Map<string, THREE.Object3D>();
   private readonly glbRuntimes = new Map<string, GlbRuntime>();
@@ -743,6 +797,12 @@ export class Stage3DEngine {
   private readonly tempColorB = new THREE.Color();
   private readonly tempVecA = new THREE.Vector3();
   private readonly tempVecB = new THREE.Vector3();
+  private readonly tempVecC = new THREE.Vector3();
+  private readonly tempQuatA = new THREE.Quaternion();
+  private readonly tempQuatB = new THREE.Quaternion();
+  private workspaceAssetBase: string | null = null;
+  private sceneWorkspacePath: string | null = null;
+  private activeCameraId = '__main__';
 
   // Unified WebGL2 post-processing composer (zero external deps, strict CSP)
   private readonly depthPackMaterial: THREE.ShaderMaterial;
@@ -791,6 +851,8 @@ export class Stage3DEngine {
   constructor(container: HTMLElement, callbacks: StageEngineCallbacks = {}) {
     this.container = container;
     this.callbacks = callbacks;
+    this.workspaceAssetBase = callbacks.workspaceAssetBase ?? null;
+    this.sceneWorkspacePath = callbacks.sceneWorkspacePath ?? null;
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
@@ -1132,6 +1194,52 @@ export class Stage3DEngine {
     };
   }
 
+  setSceneWorkspacePath(path: string | null) {
+    this.sceneWorkspacePath = path && path.trim() ? path.trim() : null;
+  }
+
+  setWorkspaceAssetBase(base: string | null) {
+    this.workspaceAssetBase = base && base.trim() ? base.trim().replace(/\/+$/, '') : null;
+  }
+
+  setActivePreviewCamera(cameraId: string, animate = false) {
+    const doc = this.currentDoc;
+    if (!doc) return;
+    const cam = cameraId === '__main__' || cameraId === 'main' ? doc.camera : doc.cameras[cameraId] ?? doc.camera;
+    this.activeCameraId = cameraId === 'main' ? '__main__' : cameraId;
+    if (animate) {
+      this.cameraTransition = {
+        startPos: this.camera.position.clone(),
+        startTarget: this.orbit.target.clone(),
+        startFov: this.camera.fov,
+        endPos: new THREE.Vector3(...cam.position),
+        endTarget: new THREE.Vector3(...cam.target),
+        endFov: cam.fov,
+        elapsed: 0,
+        duration: 0.45,
+      };
+      return;
+    }
+    this.cameraTransition = null;
+    this.camera.up.set(0, 1, 0);
+    this.camera.position.set(...cam.position);
+    this.orbit.target.set(...cam.target);
+    this.camera.fov = cam.fov;
+    this.camera.updateProjectionMatrix();
+    this.orbit.update();
+    this.emitCameraAxes(true);
+    if (!this.exporting) this.renderCurrentFrame();
+  }
+
+  getActiveCameraId(): string {
+    return this.activeCameraId;
+  }
+
+  /** Public asset loader (streaming workspace URL first, then relative-to-scene & broker fallback). */
+  async loadWorkspaceBuffer(assetPath: string, preferGlbCallback = false): Promise<ArrayBuffer> {
+    return this.readWorkspaceBuffer(assetPath, preferGlbCallback);
+  }
+
   primeGlbCache(assetPath: string, buffer: ArrayBuffer) {
     this.glbCache.set(assetPath, buffer.slice(0));
   }
@@ -1223,7 +1331,10 @@ export class Stage3DEngine {
         name: cleanName,
         position: placement.position,
         scale: placement.scale,
-        glbMeta: meta.animations.length > 0 || meta.subNodes.length > 0 ? meta : undefined,
+        glbMeta:
+          meta.animations.length > 0 || meta.subNodes.length > 0 || (meta.morphTargets?.length ?? 0) > 0
+            ? meta
+            : undefined,
       };
     }
 
@@ -1323,32 +1434,59 @@ export class Stage3DEngine {
   }
 
   private async readWorkspaceBuffer(assetPath: string, preferGlbCallback = false): Promise<ArrayBuffer> {
+    const cacheKey = this.sceneWorkspacePath ? `${this.sceneWorkspacePath}::${assetPath}` : assetPath;
     if (preferGlbCallback) {
-      const cachedGlb = this.glbCache.get(assetPath);
-      if (cachedGlb) return cachedGlb;
+      const cachedDirect = this.glbCache.get(assetPath);
+      if (cachedDirect) return cachedDirect;
+      const cachedScoped = this.glbCache.get(cacheKey);
+      if (cachedScoped) return cachedScoped;
     }
-    const cached = this.assetBufferCache.get(assetPath);
+    const cached = this.assetBufferCache.get(cacheKey) ?? this.assetBufferCache.get(assetPath);
     if (cached) return cached;
 
+    const candidates = resolveSceneAssetCandidates(assetPath, this.sceneWorkspacePath);
     let buf: ArrayBuffer | null = null;
-    if (preferGlbCallback && this.callbacks.loadWorkspaceGlb) {
-      buf = await this.callbacks.loadWorkspaceGlb(assetPath);
-    } else if (this.callbacks.loadWorkspaceAsset) {
-      buf = await this.callbacks.loadWorkspaceAsset(assetPath);
-    } else if (preferGlbCallback && !assetPath.includes('://')) {
-      const res = await fetch(assetPath);
-      if (!res.ok) throw new Error(`HTTP ${res.status} loading ${assetPath}`);
-      buf = await res.arrayBuffer();
-    } else if (!assetPath.includes('://')) {
-      const res = await fetch(assetPath);
-      if (!res.ok) throw new Error(`HTTP ${res.status} loading ${assetPath}`);
-      buf = await res.arrayBuffer();
-    } else {
-      throw new Error(`No workspace loader available for ${assetPath}`);
+
+    // 1. Prefer same-origin streaming workspace asset URL when host provides `workspaceAssetBase`
+    if (this.workspaceAssetBase && candidates.length > 0) {
+      for (const candidate of candidates) {
+        try {
+          const res = await fetch(encodeWorkspaceAssetUrl(this.workspaceAssetBase, candidate));
+          if (res.ok) {
+            buf = await res.arrayBuffer();
+            break;
+          }
+        } catch {
+          // Fall through cleanly to next candidate or broker fallback
+        }
+      }
     }
 
-    if (preferGlbCallback) this.glbCache.set(assetPath, buf);
-    else this.assetBufferCache.set(assetPath, buf);
+    // 2. Fallback to broker actions / custom callbacks / standalone relative fetch
+    if (!buf) {
+      if (preferGlbCallback && this.callbacks.loadWorkspaceGlb) {
+        buf = await this.callbacks.loadWorkspaceGlb(assetPath, this.sceneWorkspacePath);
+      } else if (this.callbacks.loadWorkspaceAsset) {
+        buf = await this.callbacks.loadWorkspaceAsset(assetPath, this.sceneWorkspacePath);
+      } else if (!assetPath.includes('://')) {
+        const fetchList = candidates.length > 0 ? candidates : [assetPath];
+        let lastStatus = 0;
+        for (const candidate of fetchList) {
+          const res = await fetch(candidate);
+          if (res.ok) {
+            buf = await res.arrayBuffer();
+            break;
+          }
+          lastStatus = res.status;
+        }
+        if (!buf) throw new Error(`HTTP ${lastStatus || 404} loading ${assetPath}`);
+      } else {
+        throw new Error(`No workspace loader available for ${assetPath}`);
+      }
+    }
+
+    if (preferGlbCallback) this.glbCache.set(cacheKey, buf);
+    else this.assetBufferCache.set(cacheKey, buf);
     return buf;
   }
 
@@ -1551,6 +1689,7 @@ export class Stage3DEngine {
     if (lightsKey !== this.lastLightsKey) {
       this.lastLightsKey = lightsKey;
       this.clearGroup(this.lightsGroup);
+      this.lightMap.clear();
       for (const lightSpec of doc.lights) {
         let light: THREE.Light;
         if (lightSpec.type === 'ambient') {
@@ -1601,6 +1740,7 @@ export class Stage3DEngine {
           light = dl;
         }
         this.lightsGroup.add(light);
+        this.lightMap.set(lightSpec.id, { light, spec: lightSpec });
       }
     }
 
@@ -2090,7 +2230,12 @@ export class Stage3DEngine {
       if (this.disposed || this.objectMap.get(objectId) !== holder) return;
       holder.remove(placeholder);
       const clips = gltf.animations ?? [];
-      const { subNodes, meta } = indexGlbNodes(gltf.scene, clips, objectId);
+      const { subNodes, morphMeshes, meta } = indexGlbNodes(gltf.scene, clips, objectId);
+      const clipDurations: Record<string, number> = {};
+      clips.forEach((c, i) => {
+        const name = (c.name || '').trim() || `Animation_${i + 1}`;
+        clipDurations[name] = Math.max(0, c.duration || 0);
+      });
       gltf.scene.traverse((child) => {
         child.userData.sceneObjectId = objectId;
         if ((child as THREE.Mesh).isMesh) {
@@ -2115,9 +2260,12 @@ export class Stage3DEngine {
         root: gltf.scene,
         mixer: clips.length > 0 ? new THREE.AnimationMixer(gltf.scene) : null,
         clips,
+        clipDurations,
+        clipActions: new Map(),
         activeClipName: null,
         activeAction: null,
         subNodes,
+        morphMeshes,
         meta,
       };
       this.glbRuntimes.set(objectId, runtime);
@@ -2200,7 +2348,7 @@ export class Stage3DEngine {
           }
           if ('emissive' in std && std.emissive) {
             std.emissive.set(baseMat.emissive ?? '#000000');
-            std.emissiveIntensity = baseMat.emissiveIntensity ?? 0;
+            std.emissiveIntensity = frame.emissiveIntensities[id] ?? baseMat.emissiveIntensity ?? 0;
           }
           if ('opacity' in std) {
             std.opacity = tr.opacity;
@@ -2212,6 +2360,17 @@ export class Stage3DEngine {
           }
         }
       }
+    }
+
+    // 1b. Apply event-driven light intensity overrides (or restore rest intensity)
+    for (const [lightId, entry] of this.lightMap) {
+      const intensity = frame.lightIntensities[lightId] ?? entry.spec.intensity;
+      entry.light.intensity =
+        entry.spec.type === 'point'
+          ? intensity * 10
+          : entry.spec.type === 'spot'
+            ? intensity * 12
+            : intensity;
     }
 
     // 2. Collect interaction-driven GLB clip overrides
@@ -2227,41 +2386,119 @@ export class Stage3DEngine {
       }
     }
 
-    // 3. Evaluate GLB AnimationMixers deterministically & apply sub-node overrides / tracks
+    // 3. Evaluate GLB AnimationMixers deterministically (multi-clip layering OR single clip) & apply sub-nodes + morph targets
     for (const [objectId, runtime] of this.glbRuntimes) {
       const spec = objSpecMap.get(objectId);
       const glbAnim = spec?.glbAnimation;
       const overrideClip = interactionGlbClips.has(objectId) ? interactionGlbClips.get(objectId) : undefined;
-      const clipSelector = overrideClip !== undefined
-        ? overrideClip
-        : glbAnim && glbAnim.enabled !== false
-          ? glbAnim.clip
-          : null;
-      const clip = this.resolveGlbClip(runtime, clipSelector);
+      const objectClipTracks = (doc.timeline.clipTracks ?? []).filter((ct) => !ct.muted && ct.objectId === objectId);
 
       let mixerActive = false;
-      if (runtime.mixer && clip) {
-        mixerActive = true;
-        const resolvedName = (clip.name || '').trim() || clipSelector || 'clip';
-        if (runtime.activeClipName !== resolvedName || !runtime.activeAction) {
-          runtime.mixer.stopAllAction();
-          const action = runtime.mixer.clipAction(clip);
-          const loop = glbAnim?.loop !== false;
-          action.setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce, Infinity);
-          action.clampWhenFinished = !loop;
-          action.reset().play();
-          runtime.activeAction = action;
-          runtime.activeClipName = resolvedName;
+      if (runtime.mixer && overrideClip === undefined && objectClipTracks.length > 0) {
+        const evaluatedClips = evaluateClipTracksAt(
+          objectClipTracks,
+          objectId,
+          timeSeconds,
+          runtime.clipDurations,
+        );
+        // Zero out all previously created actions so inactive clips never bleed into deterministic frames
+        for (const act of runtime.clipActions.values()) {
+          act.setEffectiveWeight(0);
+          act.enabled = false;
+          act.paused = true;
         }
-        const speed = glbAnim?.speed ?? 1;
-        const startOffset = glbAnim?.startOffset ?? 0;
-        const loop = glbAnim?.loop !== false;
-        const clipTime = evaluateGlbClipTime(timeSeconds, clip.duration, speed, startOffset, loop);
-        runtime.mixer.setTime(clipTime);
-      } else if (runtime.mixer && runtime.activeAction) {
-        runtime.mixer.stopAllAction();
         runtime.activeAction = null;
         runtime.activeClipName = null;
+
+        for (const item of evaluatedClips) {
+          const threeClip = this.resolveGlbClip(runtime, item.clip);
+          if (!threeClip) continue;
+          const key = (threeClip.name || '').trim() || item.clip;
+          let action = runtime.clipActions.get(key);
+          if (!action) {
+            action = runtime.mixer.clipAction(threeClip);
+            runtime.clipActions.set(key, action);
+          }
+          action.enabled = true;
+          action.paused = false;
+          action.setLoop(item.loop ? THREE.LoopRepeat : THREE.LoopOnce, Infinity);
+          action.clampWhenFinished = !item.loop;
+          action.setEffectiveTimeScale(1);
+          action.setEffectiveWeight(item.weight);
+          action.time = item.clipTime;
+          action.play();
+          mixerActive = true;
+        }
+        if (mixerActive) {
+          runtime.mixer.update(0);
+        } else {
+          runtime.mixer.stopAllAction();
+        }
+      } else {
+        const clipSelector = overrideClip !== undefined
+          ? overrideClip
+          : glbAnim && glbAnim.enabled !== false
+            ? glbAnim.clip
+            : null;
+        const clip = this.resolveGlbClip(runtime, clipSelector);
+
+        if (runtime.mixer && clip) {
+          mixerActive = true;
+          const resolvedName = (clip.name || '').trim() || clipSelector || 'clip';
+          if (runtime.activeClipName !== resolvedName || !runtime.activeAction) {
+            runtime.mixer.stopAllAction();
+            const action = runtime.mixer.clipAction(clip);
+            const loop = glbAnim?.loop !== false;
+            action.setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce, Infinity);
+            action.clampWhenFinished = !loop;
+            action.setEffectiveWeight(1);
+            action.reset().play();
+            runtime.activeAction = action;
+            runtime.activeClipName = resolvedName;
+          }
+          const speed = glbAnim?.speed ?? 1;
+          const startOffset = glbAnim?.startOffset ?? 0;
+          const loop = glbAnim?.loop !== false;
+          const clipTime = evaluateGlbClipTime(timeSeconds, clip.duration, speed, startOffset, loop);
+          runtime.mixer.setTime(clipTime);
+        } else if (runtime.mixer && (runtime.activeAction || runtime.clipActions.size > 0)) {
+          runtime.mixer.stopAllAction();
+          runtime.activeAction = null;
+          runtime.activeClipName = null;
+        }
+      }
+
+      // Reset & apply morph targets (BlendShapes)
+      if (runtime.morphMeshes.size > 0) {
+        if (!mixerActive) {
+          for (const mesh of runtime.morphMeshes.values()) {
+            if (mesh.morphTargetInfluences) {
+              mesh.morphTargetInfluences.fill(0);
+            }
+          }
+        }
+        const prefix = `${objectId}::`;
+        for (const [key, weight] of Object.entries(frame.morphWeights)) {
+          if (!key.startsWith(prefix)) continue;
+          const restKey = key.slice(prefix.length);
+          const hashIdx = restKey.indexOf('#');
+          if (hashIdx > 0) {
+            const meshName = restKey.slice(0, hashIdx);
+            const morphName = restKey.slice(hashIdx + 1);
+            const mesh = runtime.morphMeshes.get(meshName);
+            const idx = mesh?.morphTargetDictionary?.[morphName];
+            if (mesh?.morphTargetInfluences && typeof idx === 'number') {
+              mesh.morphTargetInfluences[idx] = weight;
+            }
+          } else {
+            for (const mesh of runtime.morphMeshes.values()) {
+              const idx = mesh.morphTargetDictionary?.[restKey];
+              if (mesh.morphTargetInfluences && typeof idx === 'number') {
+                mesh.morphTargetInfluences[idx] = weight;
+              }
+            }
+          }
+        }
       }
 
       for (const [subName, rest] of runtime.subNodes) {
@@ -2275,7 +2512,8 @@ export class Stage3DEngine {
           rest.node.rotation.set(...rest.rotation);
           rest.node.scale.set(...rest.scale);
         }
-        rest.node.visible = ov?.visible !== undefined ? ov.visible : rest.visible;
+        const evVis = frame.visibilityOverrides[subKey];
+        rest.node.visible = evVis !== undefined ? evVis : ov?.visible !== undefined ? ov.visible : rest.visible;
 
         if (evaluated) {
           rest.node.position.x += evaluated.position[0];
@@ -2291,6 +2529,13 @@ export class Stage3DEngine {
 
         this.setNodeTintColor(rest.node, ov?.color ?? null, ov?.color ? 1 : 0);
       }
+    }
+
+    // Apply event-driven visibility overrides on top-level objects
+    for (const [targetId, vis] of Object.entries(frame.visibilityOverrides)) {
+      if (targetId.includes('::')) continue;
+      const obj3d = this.objectMap.get(targetId);
+      if (obj3d) obj3d.visible = vis;
     }
 
     // 4. Apply smooth interactive state transitions (doors, hoods, headlights, toggles)
@@ -2389,18 +2634,161 @@ export class Stage3DEngine {
       }
     }
 
+    // 5. Apply GLB sub-node / bone constraints (`spring`, `lookAt`, `twoBoneIk`) after mixer & interactions
+    this.applyGlbConstraints(doc, frame.time);
+
     this.evaluatedFocusDistance = frame.camera.focusDistance;
     this.evaluatedAperture = frame.camera.aperture;
 
-    const hasCameraTrack = doc.timeline.tracks.some((t) => t.targetId === '__camera__');
+    const hasCameraTrack =
+      doc.timeline.tracks.some((t) => !t.muted && (t.targetId === '__camera__' || t.property === 'activeCamera')) ||
+      Boolean(doc.timeline.events?.some((e) => e.actions.some((a) => a.property === 'activeCamera')));
     if (allowCameraTrack && hasCameraTrack && !this.isOrbiting && !this.cameraTransition && !doc.camera.locked && !doc.humanEdits.cameraLocked) {
+      if (frame.camera.activeCameraId) {
+        this.activeCameraId = frame.camera.activeCameraId;
+      }
       this.camera.position.set(...frame.camera.position);
       this.orbit.target.set(...frame.camera.target);
       if (Math.abs(this.camera.fov - frame.camera.fov) > 0.01) {
         this.camera.fov = frame.camera.fov;
         this.camera.updateProjectionMatrix();
       }
-      this.orbit.update();
+      const roll = frame.camera.roll ?? 0;
+      if (Math.abs(roll) > 1e-5) {
+        this.tempVecA.copy(this.orbit.target).sub(this.camera.position).normalize();
+        this.tempVecB.set(0, 1, 0);
+        if (Math.abs(this.tempVecA.dot(this.tempVecB)) > 0.999) {
+          this.tempVecB.set(0, 0, -1);
+        }
+        this.tempVecB.applyAxisAngle(this.tempVecA, roll).normalize();
+        this.camera.up.copy(this.tempVecB);
+        this.camera.lookAt(this.orbit.target);
+      } else {
+        this.camera.up.set(0, 1, 0);
+        this.orbit.update();
+      }
+    }
+  }
+
+  private applyGlbConstraints(doc: Scene3DDocument, timeSeconds: number) {
+    const constraints = doc.constraints;
+    if (!constraints || constraints.length === 0) return;
+
+    const hasGlbRef = (c: NonNullable<Scene3DDocument['constraints']>[number]): boolean => {
+      if (c.type === 'spring') return c.targetId.includes('::');
+      if (c.type === 'lookAt') return c.sourceId.includes('::') || Boolean(c.targetId?.includes('::'));
+      return (
+        c.upperId.includes('::') ||
+        c.lowerId.includes('::') ||
+        c.endId.includes('::') ||
+        c.targetId.includes('::')
+      );
+    };
+
+    const glbConstraints = constraints.filter(hasGlbRef);
+    if (glbConstraints.length === 0) return;
+
+    const toQuat = (q: THREE.Quaternion): Quat => [q.x, q.y, q.z, q.w];
+
+    // 1. Deterministic 60Hz Spring Secondary Motion on GLB bones/sub-nodes
+    for (const c of glbConstraints) {
+      if (c.type !== 'spring' || c.enabled === false) continue;
+      const node = this.resolveTargetObject3D(c.targetId);
+      if (!node) continue;
+      const { objectId } = splitTargetId(c.targetId);
+      const traj = getOrComputeSpringTrajectory(doc, c, (t): SpringSampleInput => {
+        const ev = evaluateSceneAt(doc, t);
+        const tr = ev.objects[objectId];
+        return tr ? { position: tr.position, rotation: tr.rotation } : { position: [0, 0, 0], rotation: [0, 0, 0] };
+      });
+      const offset = sampleSpringTrajectory(traj, timeSeconds);
+      node.rotation.x += offset[0];
+      node.rotation.y += offset[1];
+      node.rotation.z += offset[2];
+    }
+
+    // 2. LookAt Constraints involving GLB bones/sub-nodes
+    for (const c of glbConstraints) {
+      if (c.type !== 'lookAt') continue;
+      const w = computeConstraintWeight(c.weight, c.activeRange, timeSeconds, c.enabled);
+      if (w <= 0) continue;
+      const srcNode = this.resolveTargetObject3D(c.sourceId);
+      if (!srcNode) continue;
+      this.contentGroup.updateMatrixWorld(true);
+      srcNode.getWorldPosition(this.tempVecA);
+
+      let targetPos: Vec3 | null = null;
+      if (c.targetId) {
+        const tgtNode = this.resolveTargetObject3D(c.targetId);
+        if (tgtNode) {
+          tgtNode.getWorldPosition(this.tempVecB);
+          targetPos = [this.tempVecB.x, this.tempVecB.y, this.tempVecB.z];
+        }
+      }
+      if (!targetPos && c.targetPoint) targetPos = c.targetPoint;
+      if (!targetPos) continue;
+
+      const parentQuat: Quat = srcNode.parent
+        ? (srcNode.parent.getWorldQuaternion(this.tempQuatA), toQuat(this.tempQuatA))
+        : [0, 0, 0, 1];
+      const nextEuler = solveLookAtEuler({
+        sourceWorldPos: [this.tempVecA.x, this.tempVecA.y, this.tempVecA.z],
+        targetWorldPos: targetPos,
+        parentWorldQuat: parentQuat,
+        restLocalEuler: [srcNode.rotation.x, srcNode.rotation.y, srcNode.rotation.z],
+        weight: w,
+        maxYawDeg: c.maxYawDeg,
+        maxPitchDeg: c.maxPitchDeg,
+      });
+      srcNode.rotation.set(nextEuler[0], nextEuler[1], nextEuler[2], 'XYZ');
+    }
+
+    // 3. 2-Bone Analytic IK + Contact Pin involving GLB bones/sub-nodes
+    for (const c of glbConstraints) {
+      if (c.type !== 'twoBoneIk') continue;
+      const w = computeConstraintWeight(c.weight, c.activeRange, timeSeconds, c.enabled);
+      if (w <= 0) continue;
+      const upperNode = this.resolveTargetObject3D(c.upperId);
+      const lowerNode = this.resolveTargetObject3D(c.lowerId);
+      const endNode = this.resolveTargetObject3D(c.endId);
+      const targetNode = this.resolveTargetObject3D(c.targetId);
+      if (!upperNode || !lowerNode || !endNode || !targetNode) continue;
+
+      this.contentGroup.updateMatrixWorld(true);
+      upperNode.getWorldPosition(this.tempVecA);
+      lowerNode.getWorldPosition(this.tempVecB);
+      endNode.getWorldPosition(this.tempVecC);
+      const upperPos: Vec3 = [this.tempVecA.x, this.tempVecA.y, this.tempVecA.z];
+      const lowerPos: Vec3 = [this.tempVecB.x, this.tempVecB.y, this.tempVecB.z];
+      const endPos: Vec3 = [this.tempVecC.x, this.tempVecC.y, this.tempVecC.z];
+
+      targetNode.getWorldPosition(this.tempVecA);
+      const rawTarget: Vec3 = [this.tempVecA.x, this.tempVecA.y, this.tempVecA.z];
+      const targetPos = c.targetOffset ? vec3Add(rawTarget, c.targetOffset) : rawTarget;
+
+      const solved = solveTwoBoneIk({
+        upperWorldPos: upperPos,
+        lowerWorldPos: lowerPos,
+        endWorldPos: endPos,
+        targetWorldPos: targetPos,
+        poleHint: c.poleHint,
+        weight: w,
+      });
+
+      upperNode.getWorldQuaternion(this.tempQuatA);
+      const upperParentQ: Quat = upperNode.parent
+        ? (upperNode.parent.getWorldQuaternion(this.tempQuatB), toQuat(this.tempQuatB))
+        : [0, 0, 0, 1];
+      const upperEuler = applyWorldDeltaQuatToLocalEuler(upperParentQ, toQuat(this.tempQuatA), solved.upperDeltaWorldQuat);
+      upperNode.rotation.set(upperEuler[0], upperEuler[1], upperEuler[2], 'XYZ');
+
+      this.contentGroup.updateMatrixWorld(true);
+      lowerNode.getWorldQuaternion(this.tempQuatA);
+      const lowerParentQ: Quat = lowerNode.parent
+        ? (lowerNode.parent.getWorldQuaternion(this.tempQuatB), toQuat(this.tempQuatB))
+        : [0, 0, 0, 1];
+      const lowerEuler = applyWorldDeltaQuatToLocalEuler(lowerParentQ, toQuat(this.tempQuatA), solved.lowerDeltaWorldQuat);
+      lowerNode.rotation.set(lowerEuler[0], lowerEuler[1], lowerEuler[2], 'XYZ');
     }
   }
 

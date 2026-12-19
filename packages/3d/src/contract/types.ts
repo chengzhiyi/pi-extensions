@@ -2,6 +2,7 @@
  * Declarative `.pi3d` v1 scene & motion schema, validation, and built-in starter templates.
  * Zero eval / zero external CDN assumptions — pure JSON for local-first Git workflows.
  */
+import { isSafeSceneAssetRef } from './paths.ts';
 
 export type Vec3 = [number, number, number];
 
@@ -133,11 +134,18 @@ export interface Scene3DGlbSubNodeInfo {
   name: string;
   parentName?: string | null;
   isMesh?: boolean;
+  isBone?: boolean;
+}
+
+export interface Scene3DGlbMorphTargetInfo {
+  meshName: string;
+  names: string[];
 }
 
 export interface Scene3DGlbMeta {
   animations: Array<{ name: string; duration: number }>;
   subNodes: Scene3DGlbSubNodeInfo[];
+  morphTargets?: Scene3DGlbMorphTargetInfo[];
 }
 
 export interface Scene3DObject {
@@ -154,7 +162,9 @@ export interface Scene3DObject {
   glbAnimation?: Scene3DGlbAnimation;
   /** Per-sub-node transform/visibility/color overrides for `glb` objects, keyed by sub-node name. */
   subNodeOverrides?: Record<string, Scene3DSubNodeOverride>;
-  /** Discovered embedded animations & named sub-nodes for `glb` objects (populated on import/load). */
+  /** Static morph target / blendshape weight overrides (`[0, 1]`), keyed by `"meshName#morphName"` or `"morphName"`. */
+  morphOverrides?: Record<string, number>;
+  /** Discovered embedded animations, named sub-nodes/bones, & morph targets for `glb` objects. */
   glbMeta?: Scene3DGlbMeta;
   castShadow?: boolean;
   receiveShadow?: boolean;
@@ -248,34 +258,50 @@ export interface Scene3DRenderSettings {
   grade?: Scene3DGradeSettings;
 }
 
-export type TrackEasing = 'linear' | 'easeIn' | 'easeOut' | 'easeInOut';
+export type TrackEasing = 'linear' | 'easeIn' | 'easeOut' | 'easeInOut' | 'step' | 'bezier';
+
+export type CameraPathMode = 'linear' | 'catmullRom';
 
 export type TrackProperty =
   | 'position'
   | 'rotation'
   | 'scale'
   | 'opacity'
+  | 'morphWeight'
+  | 'preset'
+  | 'activeCamera'
   | 'cameraPosition'
   | 'cameraTarget'
   | 'cameraFov'
+  | 'cameraRoll'
   | 'cameraFocusDistance'
   | 'cameraAperture';
 
+export type Scene3DKeyframeValue = Vec3 | number | string | Record<string, number>;
+
 export interface Scene3DKeyframe {
   time: number;
-  value: Vec3 | number;
+  value: Scene3DKeyframeValue;
+  /** Optional per-keyframe easing controlling the segment from this keyframe to the next. */
+  easing?: TrackEasing;
+  /** Cubic Bezier control points `[x1, y1, x2, y2]` when easing is `'bezier'`. */
+  bezier?: [number, number, number, number];
 }
 
 export interface Scene3DTrack {
   id: string;
-  /** Node id, or `"__camera__"` for camera tracks. */
+  /** Node id, `"<objectId>::<subNodeOrBone>"`, `"<objectId>::<mesh>#<morph>"`, or `"__camera__"` for camera tracks. */
   targetId: string;
   property: TrackProperty;
   easing?: TrackEasing;
+  bezier?: [number, number, number, number];
+  cameraPathMode?: CameraPathMode;
+  muted?: boolean;
+  locked?: boolean;
   keyframes: Scene3DKeyframe[];
 }
 
-export type AmbientMotionKind = 'float' | 'spin' | 'orbit' | 'pulse';
+export type AmbientMotionKind = 'float' | 'spin' | 'orbit' | 'pulse' | 'breathe' | 'autoBlink';
 
 export interface Scene3DAmbientMotion {
   id: string;
@@ -284,15 +310,129 @@ export interface Scene3DAmbientMotion {
   speed?: number;
   amplitude?: number;
   axis?: 'x' | 'y' | 'z';
+  /** Deterministic PRNG seed for `autoBlink`. */
+  seed?: number;
+  /** Average seconds between blinks for `autoBlink` (default `3.4`). */
+  interval?: number;
+  /** Blink close+open duration in seconds for `autoBlink` (default `0.16`). */
+  blinkDuration?: number;
+  /** Optional morph target name (e.g. `"blink"` or `"Head#eyeBlinkLeft"`) driven by `autoBlink`. */
+  morphName?: string;
+}
+
+export interface Scene3DClipTrack {
+  id: string;
+  objectId: string;
+  clip: string;
+  startTime: number;
+  duration?: number;
+  fadeIn?: number;
+  fadeOut?: number;
+  weight?: number;
+  speed?: number;
+  loop?: boolean;
+  muted?: boolean;
+}
+
+export interface Scene3DTimelineEventAction {
+  targetId: string;
+  property: string;
+  delta?: number | Vec3;
+  value?: number | Vec3 | boolean | string;
+  attackSec?: number;
+  holdSec?: number;
+  releaseSec?: number;
+}
+
+export interface Scene3DTimelineEvent {
+  id: string;
+  time: number;
+  label?: string;
+  actions: Scene3DTimelineEventAction[];
+}
+
+export interface Scene3DBeat {
+  id: string;
+  label: string;
+  time: number;
+}
+
+export interface Scene3DAudioRef {
+  path: string;
+  offsetSec?: number;
+  volume?: number;
 }
 
 export interface Scene3DTimeline {
   duration: number;
   fps: number;
   loop: boolean;
+  cameraPathMode?: CameraPathMode;
   tracks: Scene3DTrack[];
   ambientMotions: Scene3DAmbientMotion[];
+  clipTracks?: Scene3DClipTrack[];
+  events?: Scene3DTimelineEvent[];
+  beats?: Scene3DBeat[];
+  audioRef?: Scene3DAudioRef | null;
 }
+
+export interface Scene3DPresetTarget {
+  position?: Vec3;
+  rotation?: Vec3;
+  scale?: Vec3;
+  morphs?: Record<string, number>;
+}
+
+export interface Scene3DPreset {
+  label?: string;
+  kind?: 'pose' | 'expression' | 'camera';
+  targets: Record<string, Scene3DPresetTarget>;
+  camera?: Scene3DCamera;
+}
+
+export interface Scene3DLookAtConstraint {
+  id: string;
+  type: 'lookAt';
+  sourceId: string;
+  targetId?: string;
+  targetPoint?: Vec3;
+  weight?: number;
+  maxYawDeg?: number;
+  maxPitchDeg?: number;
+  activeRange?: [number, number];
+  enabled?: boolean;
+}
+
+export interface Scene3DTwoBoneIkConstraint {
+  id: string;
+  type: 'twoBoneIk';
+  upperId: string;
+  lowerId: string;
+  endId: string;
+  targetId: string;
+  targetOffset?: Vec3;
+  poleHint?: Vec3;
+  weight?: number;
+  activeRange?: [number, number];
+  enabled?: boolean;
+}
+
+export interface Scene3DSpringConstraint {
+  id: string;
+  type: 'spring';
+  targetId: string;
+  axis?: 'x' | 'y' | 'z' | 'all';
+  stiffness?: number;
+  damping?: number;
+  amplitude?: number;
+  maxAngleRad?: number;
+  enabled?: boolean;
+}
+
+export type Scene3DConstraint =
+  | Scene3DLookAtConstraint
+  | Scene3DTwoBoneIkConstraint
+  | Scene3DSpringConstraint;
 
 export interface Scene3DInteractionAction {
   /** Target node id (`"door_fl_hinge"`) or GLB sub-node (`"car::Door_FL"`). */
@@ -354,11 +494,18 @@ export interface Scene3DDocument {
   render?: Scene3DRenderSettings;
   camera: Scene3DCamera;
   cameras: Record<string, Scene3DCamera>;
+  presets?: Record<string, Scene3DPreset>;
+  constraints?: Scene3DConstraint[];
   lights: Scene3DLight[];
   objects: Scene3DObject[];
   timeline: Scene3DTimeline;
   interactions: Scene3DInteraction[];
   humanEdits: Scene3DHumanEdits;
+}
+
+export interface NormalizeSceneOptions {
+  /** Workspace-relative path of the `.pi3d` file (e.g. `episodes/ep01/scenes/shot01.pi3d`) used to validate `../` relative asset paths strictly inside workspace root. */
+  basePath?: string | null;
 }
 
 export interface NormalizeSceneDiagnostics {
@@ -434,6 +581,11 @@ export interface Scene3DPatchInput {
   note?: string;
   updateCamera?: Partial<Scene3DCamera>;
   upsertCameras?: Record<string, Partial<Scene3DCamera>>;
+  removeCameraIds?: string[];
+  upsertPresets?: Record<string, Scene3DPreset | null>;
+  removePresetIds?: string[];
+  upsertConstraints?: Scene3DConstraint[];
+  removeConstraintIds?: string[];
   updateEnvironment?: Partial<Omit<Scene3DEnvironment, 'floor'>> & {
     floor?: Partial<Scene3DEnvironment['floor']>;
   };
@@ -442,9 +594,15 @@ export interface Scene3DPatchInput {
   removeLightIds?: string[];
   upsertObjects?: (Partial<Scene3DObject> & { id: string })[];
   removeObjectIds?: string[];
-  setTimeline?: Partial<Pick<Scene3DTimeline, 'duration' | 'fps' | 'loop'>>;
+  setTimeline?: Partial<Pick<Scene3DTimeline, 'duration' | 'fps' | 'loop' | 'cameraPathMode' | 'audioRef'>>;
   upsertTracks?: Scene3DTrack[];
   removeTrackIds?: string[];
+  upsertClipTracks?: Scene3DClipTrack[];
+  removeClipTrackIds?: string[];
+  upsertEvents?: Scene3DTimelineEvent[];
+  removeEventIds?: string[];
+  upsertBeats?: Scene3DBeat[];
+  removeBeatIds?: string[];
   upsertAmbientMotions?: Scene3DAmbientMotion[];
   removeAmbientMotionIds?: string[];
   upsertInteractions?: Scene3DInteraction[];
@@ -494,14 +652,21 @@ const VALID_TRACK_PROPS = new Set<TrackProperty>([
   'rotation',
   'scale',
   'opacity',
+  'morphWeight',
+  'preset',
+  'activeCamera',
   'cameraPosition',
   'cameraTarget',
   'cameraFov',
+  'cameraRoll',
   'cameraFocusDistance',
   'cameraAperture',
 ]);
-const VALID_EASINGS = new Set<TrackEasing>(['linear', 'easeIn', 'easeOut', 'easeInOut']);
-const VALID_AMBIENT_KINDS = new Set<AmbientMotionKind>(['float', 'spin', 'orbit', 'pulse']);
+const VALID_EASINGS = new Set<TrackEasing>(['linear', 'easeIn', 'easeOut', 'easeInOut', 'step', 'bezier']);
+const VALID_AMBIENT_KINDS = new Set<AmbientMotionKind>(['float', 'spin', 'orbit', 'pulse', 'breathe', 'autoBlink']);
+const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp']);
+const HDR_EXTS = new Set(['.hdr']);
+const AUDIO_EXTS = new Set(['.mp3', '.wav', '.ogg', '.m4a']);
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
@@ -586,6 +751,17 @@ export function normalizeSubNodeOverrides(raw: unknown): Record<string, Scene3DS
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+export function normalizeMorphOverrides(raw: unknown): Record<string, number> | undefined {
+  if (!isRecord(raw)) return undefined;
+  const out: Record<string, number> = {};
+  for (const [key, val] of Object.entries(raw).slice(0, 200)) {
+    const cleanKey = key.trim().slice(0, 160);
+    if (!cleanKey || typeof val !== 'number' || !Number.isFinite(val)) continue;
+    out[cleanKey] = finiteNumber(val, 0, 0, 1);
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 export function normalizeGlbMeta(raw: unknown): Scene3DGlbMeta | undefined {
   if (!isRecord(raw)) return undefined;
   const animations: Array<{ name: string; duration: number }> = [];
@@ -600,7 +776,7 @@ export function normalizeGlbMeta(raw: unknown): Scene3DGlbMeta | undefined {
   }
   const subNodes: Scene3DGlbSubNodeInfo[] = [];
   if (Array.isArray(raw.subNodes)) {
-    for (const item of raw.subNodes.slice(0, 120)) {
+    for (const item of raw.subNodes.slice(0, 300)) {
       if (!isRecord(item) || typeof item.name !== 'string' || !item.name.trim()) continue;
       subNodes.push({
         name: item.name.trim().slice(0, 120),
@@ -608,11 +784,31 @@ export function normalizeGlbMeta(raw: unknown): Scene3DGlbMeta | undefined {
           ? { parentName: item.parentName.trim().slice(0, 120) }
           : { parentName: null }),
         ...(typeof item.isMesh === 'boolean' ? { isMesh: item.isMesh } : {}),
+        ...(typeof item.isBone === 'boolean' ? { isBone: item.isBone } : {}),
       });
     }
   }
-  if (animations.length === 0 && subNodes.length === 0) return undefined;
-  return { animations, subNodes };
+  const morphTargets: Scene3DGlbMorphTargetInfo[] = [];
+  if (Array.isArray(raw.morphTargets)) {
+    for (const item of raw.morphTargets.slice(0, 64)) {
+      if (!isRecord(item) || typeof item.meshName !== 'string' || !item.meshName.trim() || !Array.isArray(item.names)) {
+        continue;
+      }
+      const names = item.names
+        .filter((n): n is string => typeof n === 'string' && n.trim().length > 0)
+        .map((n) => n.trim().slice(0, 120))
+        .slice(0, 128);
+      if (names.length > 0) {
+        morphTargets.push({ meshName: item.meshName.trim().slice(0, 120), names });
+      }
+    }
+  }
+  if (animations.length === 0 && subNodes.length === 0 && morphTargets.length === 0) return undefined;
+  return {
+    animations,
+    subNodes,
+    ...(morphTargets.length > 0 ? { morphTargets } : {}),
+  };
 }
 
 export function normalizeInteractionAction(raw: unknown): Scene3DInteractionAction | null {
@@ -705,34 +901,256 @@ export function normalizeCamera(raw: unknown, fallback?: Scene3DCamera): Scene3D
   };
 }
 
-function normalizeTextureSource(value: unknown): string | undefined {
+function normalizeTextureSource(value: unknown, basePath?: string | null): string | undefined {
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();
   if (!trimmed) return undefined;
   if (/^data:image\/(png|jpeg|jpg|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
     return trimmed.length <= 6_000_000 ? trimmed : undefined;
   }
-  if (trimmed.length > 512 || /^[a-z]+:/i.test(trimmed) || trimmed.startsWith('/') || /[\\\x00-\x1f]/.test(trimmed)) {
-    return undefined;
-  }
-  const parts = trimmed.split('/');
-  if (parts.some((p) => !p || p === '.' || p === '..')) return undefined;
-  if (!/\.(png|jpe?g|webp)$/i.test(trimmed)) return undefined;
-  return trimmed;
+  return isSafeSceneAssetRef(trimmed, IMAGE_EXTS, basePath) ? trimmed : undefined;
 }
 
-function normalizeHdrPath(value: unknown): string | null | undefined {
+function normalizeHdrPath(value: unknown, basePath?: string | null): string | null | undefined {
   if (value === null) return null;
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();
   if (!trimmed) return null;
-  if (trimmed.length > 512 || /^[a-z]+:/i.test(trimmed) || trimmed.startsWith('/') || /[\\\x00-\x1f]/.test(trimmed)) {
-    return undefined;
+  return isSafeSceneAssetRef(trimmed, HDR_EXTS, basePath) ? trimmed : undefined;
+}
+
+export function normalizeAudioRef(raw: unknown, basePath?: string | null): Scene3DAudioRef | null | undefined {
+  if (raw === null) return null;
+  if (!isRecord(raw) || typeof raw.path !== 'string') return undefined;
+  const trimmed = raw.path.trim();
+  if (!trimmed) return null;
+  if (!isSafeSceneAssetRef(trimmed, AUDIO_EXTS, basePath)) return undefined;
+  return {
+    path: trimmed,
+    ...(typeof raw.offsetSec === 'number' && Number.isFinite(raw.offsetSec)
+      ? { offsetSec: finiteNumber(raw.offsetSec, 0, -600, 600) }
+      : {}),
+    ...(typeof raw.volume === 'number' && Number.isFinite(raw.volume)
+      ? { volume: finiteNumber(raw.volume, 1, 0, 2) }
+      : {}),
+  };
+}
+
+function normalizeBezier(raw: unknown): [number, number, number, number] | undefined {
+  if (!Array.isArray(raw) || raw.length < 4) return undefined;
+  if (!raw.slice(0, 4).every((v) => typeof v === 'number' && Number.isFinite(v))) return undefined;
+  return [
+    finiteNumber(raw[0], 0.25, 0, 1),
+    finiteNumber(raw[1], 0.1, -5, 5),
+    finiteNumber(raw[2], 0.25, 0, 1),
+    finiteNumber(raw[3], 1, -5, 5),
+  ];
+}
+
+export function normalizePreset(raw: unknown): Scene3DPreset | null {
+  if (!isRecord(raw)) return null;
+  const kind = raw.kind === 'pose' || raw.kind === 'expression' || raw.kind === 'camera' ? raw.kind : undefined;
+  const targets: Record<string, Scene3DPresetTarget> = {};
+  if (isRecord(raw.targets)) {
+    for (const [targetKey, val] of Object.entries(raw.targets).slice(0, 120)) {
+      const cleanKey = targetKey.trim().slice(0, 160);
+      if (!cleanKey || !isRecord(val)) continue;
+      const entry: Scene3DPresetTarget = {};
+      if (Array.isArray(val.position) && val.position.length >= 3) entry.position = normalizeVec3(val.position, [0, 0, 0]);
+      if (Array.isArray(val.rotation) && val.rotation.length >= 3) entry.rotation = normalizeVec3(val.rotation, [0, 0, 0]);
+      if (Array.isArray(val.scale) && val.scale.length >= 3) entry.scale = normalizeVec3(val.scale, [1, 1, 1]);
+      const morphs = normalizeMorphOverrides(val.morphs);
+      if (morphs) entry.morphs = morphs;
+      if (Object.keys(entry).length > 0) targets[cleanKey] = entry;
+    }
   }
-  const parts = trimmed.split('/');
-  if (parts.some((p) => !p || p === '.' || p === '..')) return undefined;
-  if (!/\.hdr$/i.test(trimmed)) return undefined;
-  return trimmed;
+  const camera = isRecord(raw.camera) ? normalizeCamera(raw.camera) : undefined;
+  if (Object.keys(targets).length === 0 && !camera) return null;
+  return {
+    ...(typeof raw.label === 'string' && raw.label.trim() ? { label: raw.label.trim().slice(0, 80) } : {}),
+    ...(kind ? { kind } : {}),
+    targets,
+    ...(camera ? { camera } : {}),
+  };
+}
+
+export function normalizePresets(raw: unknown): Record<string, Scene3DPreset> | undefined {
+  if (!isRecord(raw)) return undefined;
+  const out: Record<string, Scene3DPreset> = {};
+  for (const [key, val] of Object.entries(raw).slice(0, 64)) {
+    const cleanKey = key.trim().slice(0, 80);
+    if (!cleanKey) continue;
+    const norm = normalizePreset(val);
+    if (norm) out[cleanKey] = norm;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+export function normalizeConstraint(raw: unknown, index: number): Scene3DConstraint | null {
+  if (!isRecord(raw) || typeof raw.type !== 'string') return null;
+  const id = normalizeId(raw.id, `constraint-${index + 1}`);
+  const enabled = typeof raw.enabled === 'boolean' ? raw.enabled : true;
+  const activeRange =
+    Array.isArray(raw.activeRange) &&
+    raw.activeRange.length >= 2 &&
+    typeof raw.activeRange[0] === 'number' &&
+    typeof raw.activeRange[1] === 'number' &&
+    Number.isFinite(raw.activeRange[0]) &&
+    Number.isFinite(raw.activeRange[1])
+      ? ([
+          finiteNumber(raw.activeRange[0], 0, 0, 600),
+          finiteNumber(raw.activeRange[1], 600, 0, 600),
+        ] as [number, number])
+      : undefined;
+
+  if (raw.type === 'lookAt') {
+    const sourceId = normalizeId(raw.sourceId, '');
+    if (!sourceId) return null;
+    const targetId = typeof raw.targetId === 'string' && raw.targetId.trim() ? raw.targetId.trim().slice(0, 160) : undefined;
+    const targetPoint = Array.isArray(raw.targetPoint) && raw.targetPoint.length >= 3 ? normalizeVec3(raw.targetPoint, [0, 0, 0]) : undefined;
+    if (!targetId && !targetPoint) return null;
+    return {
+      id,
+      type: 'lookAt',
+      sourceId,
+      ...(targetId ? { targetId } : {}),
+      ...(targetPoint ? { targetPoint } : {}),
+      weight: finiteNumber(raw.weight, 1, 0, 1),
+      ...(typeof raw.maxYawDeg === 'number' && Number.isFinite(raw.maxYawDeg)
+        ? { maxYawDeg: finiteNumber(raw.maxYawDeg, 180, 0, 180) }
+        : {}),
+      ...(typeof raw.maxPitchDeg === 'number' && Number.isFinite(raw.maxPitchDeg)
+        ? { maxPitchDeg: finiteNumber(raw.maxPitchDeg, 89, 0, 89) }
+        : {}),
+      ...(activeRange ? { activeRange } : {}),
+      enabled,
+    };
+  }
+
+  if (raw.type === 'twoBoneIk') {
+    const upperId = normalizeId(raw.upperId, '');
+    const lowerId = normalizeId(raw.lowerId, '');
+    const endId = normalizeId(raw.endId, '');
+    const targetId = normalizeId(raw.targetId, '');
+    if (!upperId || !lowerId || !endId || !targetId) return null;
+    return {
+      id,
+      type: 'twoBoneIk',
+      upperId,
+      lowerId,
+      endId,
+      targetId,
+      ...(Array.isArray(raw.targetOffset) && raw.targetOffset.length >= 3
+        ? { targetOffset: normalizeVec3(raw.targetOffset, [0, 0, 0]) }
+        : {}),
+      ...(Array.isArray(raw.poleHint) && raw.poleHint.length >= 3
+        ? { poleHint: normalizeVec3(raw.poleHint, [0, 0, 1]) }
+        : {}),
+      weight: finiteNumber(raw.weight, 1, 0, 1),
+      ...(activeRange ? { activeRange } : {}),
+      enabled,
+    };
+  }
+
+  if (raw.type === 'spring') {
+    const targetId = normalizeId(raw.targetId, '');
+    if (!targetId) return null;
+    const axis = raw.axis === 'x' || raw.axis === 'y' || raw.axis === 'z' || raw.axis === 'all' ? raw.axis : 'all';
+    return {
+      id,
+      type: 'spring',
+      targetId,
+      axis,
+      stiffness: finiteNumber(raw.stiffness, 60, 1, 1000),
+      damping: finiteNumber(raw.damping, 8, 0.1, 200),
+      amplitude: finiteNumber(raw.amplitude, 0.35, 0, 5),
+      maxAngleRad: finiteNumber(raw.maxAngleRad, 0.65, 0.01, Math.PI),
+      enabled,
+    };
+  }
+
+  return null;
+}
+
+export function normalizeClipTrack(raw: unknown, index: number): Scene3DClipTrack | null {
+  if (!isRecord(raw)) return null;
+  const objectId = normalizeId(raw.objectId, '');
+  const clip = typeof raw.clip === 'string' && raw.clip.trim() ? raw.clip.trim().slice(0, 120) : '';
+  if (!objectId || !clip) return null;
+  return {
+    id: normalizeId(raw.id, `clip-${index + 1}`),
+    objectId,
+    clip,
+    startTime: finiteNumber(raw.startTime, 0, 0, 600),
+    ...(typeof raw.duration === 'number' && Number.isFinite(raw.duration)
+      ? { duration: finiteNumber(raw.duration, 1, 0.01, 600) }
+      : {}),
+    ...(typeof raw.fadeIn === 'number' && Number.isFinite(raw.fadeIn)
+      ? { fadeIn: finiteNumber(raw.fadeIn, 0, 0, 60) }
+      : {}),
+    ...(typeof raw.fadeOut === 'number' && Number.isFinite(raw.fadeOut)
+      ? { fadeOut: finiteNumber(raw.fadeOut, 0, 0, 60) }
+      : {}),
+    weight: finiteNumber(raw.weight, 1, 0, 1),
+    speed: finiteNumber(raw.speed, 1, -10, 10),
+    loop: typeof raw.loop === 'boolean' ? raw.loop : true,
+    ...(raw.muted === true ? { muted: true } : {}),
+  };
+}
+
+export function normalizeTimelineEvent(raw: unknown, index: number): Scene3DTimelineEvent | null {
+  if (!isRecord(raw) || typeof raw.time !== 'number' || !Number.isFinite(raw.time)) return null;
+  const rawActions = Array.isArray(raw.actions) ? raw.actions : [];
+  const actions: Scene3DTimelineEventAction[] = [];
+  for (const act of rawActions.slice(0, 32)) {
+    if (!isRecord(act)) continue;
+    const targetId = normalizeId(act.targetId, '');
+    const property = typeof act.property === 'string' && act.property.trim() ? act.property.trim().slice(0, 64) : '';
+    if (!targetId || !property) continue;
+    const out: Scene3DTimelineEventAction = { targetId, property };
+    if (Array.isArray(act.delta) && act.delta.length >= 3) {
+      out.delta = normalizeVec3(act.delta, [0, 0, 0]);
+    } else if (typeof act.delta === 'number' && Number.isFinite(act.delta)) {
+      out.delta = finiteNumber(act.delta, 0, -10_000, 10_000);
+    }
+    if (Array.isArray(act.value) && act.value.length >= 3) {
+      out.value = normalizeVec3(act.value, [0, 0, 0]);
+    } else if (typeof act.value === 'number' && Number.isFinite(act.value)) {
+      out.value = finiteNumber(act.value, 0, -10_000, 10_000);
+    } else if (typeof act.value === 'boolean') {
+      out.value = act.value;
+    } else if (typeof act.value === 'string' && act.value.trim()) {
+      out.value = act.value.trim().slice(0, 120);
+    }
+    if (out.delta === undefined && out.value === undefined) continue;
+    if (typeof act.attackSec === 'number' && Number.isFinite(act.attackSec)) {
+      out.attackSec = finiteNumber(act.attackSec, 0, 0, 60);
+    }
+    if (typeof act.holdSec === 'number' && Number.isFinite(act.holdSec)) {
+      out.holdSec = finiteNumber(act.holdSec, 0, 0, 600);
+    }
+    if (typeof act.releaseSec === 'number' && Number.isFinite(act.releaseSec)) {
+      out.releaseSec = finiteNumber(act.releaseSec, 0, 0, 60);
+    }
+    actions.push(out);
+  }
+  if (actions.length === 0) return null;
+  return {
+    id: normalizeId(raw.id, `event-${index + 1}`),
+    time: finiteNumber(raw.time, 0, 0, 600),
+    ...(typeof raw.label === 'string' && raw.label.trim() ? { label: raw.label.trim().slice(0, 80) } : {}),
+    actions,
+  };
+}
+
+export function normalizeBeat(raw: unknown, index: number): Scene3DBeat | null {
+  if (!isRecord(raw) || typeof raw.time !== 'number' || !Number.isFinite(raw.time)) return null;
+  const label = typeof raw.label === 'string' && raw.label.trim() ? raw.label.trim().slice(0, 80) : `Beat ${index + 1}`;
+  return {
+    id: normalizeId(raw.id, `beat-${index + 1}`),
+    label,
+    time: finiteNumber(raw.time, 0, 0, 600),
+  };
 }
 
 function normalizeVec2(value: unknown, fallback: [number, number], min: number, max: number): [number, number] {
@@ -833,7 +1251,7 @@ export function normalizeLight(raw: unknown, index: number): Scene3DLight {
   };
 }
 
-export function normalizeObject(raw: unknown, index: number, warnings?: string[]): Scene3DObject {
+export function normalizeObject(raw: unknown, index: number, warnings?: string[], basePath?: string | null): Scene3DObject {
   const obj = isRecord(raw) ? raw : {};
   const objIdForWarn = normalizeId(obj.id, `obj-${index + 1}`);
   const hasKnownType = typeof obj.type === 'string' && VALID_OBJECT_TYPES.has(obj.type as Scene3DObjectType);
@@ -922,7 +1340,7 @@ export function normalizeObject(raw: unknown, index: number, warnings?: string[]
     if (typeof obj.geometry.bgColor === 'string') geometry.bgColor = normalizeColor(obj.geometry.bgColor, '#0f172a');
     if (typeof obj.geometry.textColor === 'string') geometry.textColor = normalizeColor(obj.geometry.textColor, '#f8fafc');
     if (typeof obj.geometry.imageSrc === 'string' && obj.geometry.imageSrc.trim()) {
-      const normalizedImg = normalizeTextureSource(obj.geometry.imageSrc);
+      const normalizedImg = normalizeTextureSource(obj.geometry.imageSrc, basePath);
       if (normalizedImg) {
         geometry.imageSrc = normalizedImg;
       } else {
@@ -936,12 +1354,12 @@ export function normalizeObject(raw: unknown, index: number, warnings?: string[]
   let material: Scene3DMaterial | undefined;
   if (isRecord(obj.material)) {
     const m = obj.material;
-    const map = normalizeTextureSource(m.map);
-    const normalMap = normalizeTextureSource(m.normalMap);
-    const roughnessMap = normalizeTextureSource(m.roughnessMap);
-    const metalnessMap = normalizeTextureSource(m.metalnessMap);
-    const aoMap = normalizeTextureSource(m.aoMap);
-    const emissiveMap = normalizeTextureSource(m.emissiveMap);
+    const map = normalizeTextureSource(m.map, basePath);
+    const normalMap = normalizeTextureSource(m.normalMap, basePath);
+    const roughnessMap = normalizeTextureSource(m.roughnessMap, basePath);
+    const metalnessMap = normalizeTextureSource(m.metalnessMap, basePath);
+    const aoMap = normalizeTextureSource(m.aoMap, basePath);
+    const emissiveMap = normalizeTextureSource(m.emissiveMap, basePath);
     const sheenColor = typeof m.sheenColor === 'string' ? normalizeColor(m.sheenColor, '') : '';
     material = {
       color: normalizeColor(m.color, type === 'photoPlate' ? '#ffffff' : '#6366f1'),
@@ -991,6 +1409,7 @@ export function normalizeObject(raw: unknown, index: number, warnings?: string[]
 
   const glbAnimation = normalizeGlbAnimation(obj.glbAnimation);
   const subNodeOverrides = normalizeSubNodeOverrides(obj.subNodeOverrides);
+  const morphOverrides = normalizeMorphOverrides(obj.morphOverrides);
   const glbMeta = normalizeGlbMeta(obj.glbMeta);
 
   return {
@@ -1005,6 +1424,7 @@ export function normalizeObject(raw: unknown, index: number, warnings?: string[]
     ...(material ? { material } : {}),
     ...(glbAnimation ? { glbAnimation } : {}),
     ...(subNodeOverrides ? { subNodeOverrides } : {}),
+    ...(morphOverrides ? { morphOverrides } : {}),
     ...(glbMeta ? { glbMeta } : {}),
     castShadow: typeof obj.castShadow === 'boolean' ? obj.castShadow : true,
     receiveShadow: typeof obj.receiveShadow === 'boolean' ? obj.receiveShadow : true,
@@ -1019,39 +1439,78 @@ export function normalizeTrack(raw: unknown, index: number): Scene3DTrack | null
     ? (raw.property as TrackProperty)
     : null;
   if (!property) return null;
-  const targetId = normalizeId(raw.targetId, property.startsWith('camera') ? '__camera__' : '');
+  const defaultTarget = property.startsWith('camera') || property === 'activeCamera' ? '__camera__' : '';
+  const targetId = normalizeId(raw.targetId, defaultTarget);
   if (!targetId) return null;
   const isScalar =
     property === 'opacity' ||
+    property === 'morphWeight' ||
     property === 'cameraFov' ||
+    property === 'cameraRoll' ||
     property === 'cameraFocusDistance' ||
     property === 'cameraAperture';
+  const isStringOrWeights = property === 'preset' || property === 'activeCamera';
   const rawFrames = Array.isArray(raw.keyframes) ? raw.keyframes : [];
   const keyframes: Scene3DKeyframe[] = [];
   for (const frame of rawFrames) {
     if (!isRecord(frame) || typeof frame.time !== 'number' || !Number.isFinite(frame.time)) continue;
     const time = Math.max(0, Math.min(600, frame.time));
-    let value: Vec3 | number;
-    if (isScalar) {
+    let value: Scene3DKeyframeValue;
+    if (isStringOrWeights) {
+      if (typeof frame.value === 'string' && frame.value.trim()) {
+        value = frame.value.trim().slice(0, 120);
+      } else if (property === 'preset' && isRecord(frame.value)) {
+        const weights: Record<string, number> = {};
+        for (const [k, v] of Object.entries(frame.value).slice(0, 16)) {
+          const ck = k.trim().slice(0, 80);
+          if (ck && typeof v === 'number' && Number.isFinite(v)) {
+            weights[ck] = finiteNumber(v, 0, 0, 1);
+          }
+        }
+        if (Object.keys(weights).length === 0) continue;
+        value = weights;
+      } else {
+        continue;
+      }
+    } else if (isScalar) {
       if (property === 'cameraFov') value = finiteNumber(frame.value, 42, 15, 110);
+      else if (property === 'cameraRoll') value = finiteNumber(frame.value, 0, -Math.PI * 4, Math.PI * 4);
       else if (property === 'cameraFocusDistance') value = finiteNumber(frame.value, 6, 0.1, 500);
       else if (property === 'cameraAperture') value = finiteNumber(frame.value, 0.02, 0, 0.2);
-      else value = finiteNumber(frame.value, 1, 0, 1);
+      else value = finiteNumber(frame.value, property === 'morphWeight' ? 0 : 1, 0, 1);
     } else {
       value = normalizeVec3(frame.value, [0, 0, 0]);
     }
-    keyframes.push({ time, value });
+    const kfEasing =
+      typeof frame.easing === 'string' && VALID_EASINGS.has(frame.easing as TrackEasing)
+        ? (frame.easing as TrackEasing)
+        : undefined;
+    const kfBezier = normalizeBezier(frame.bezier);
+    keyframes.push({
+      time,
+      value,
+      ...(kfEasing ? { easing: kfEasing } : {}),
+      ...(kfBezier ? { bezier: kfBezier } : {}),
+    });
   }
   keyframes.sort((a, b) => a.time - b.time);
   if (keyframes.length === 0) return null;
   const easing = typeof raw.easing === 'string' && VALID_EASINGS.has(raw.easing as TrackEasing)
     ? (raw.easing as TrackEasing)
-    : 'easeInOut';
+    : property === 'activeCamera'
+      ? 'step'
+      : 'easeInOut';
+  const bezier = normalizeBezier(raw.bezier);
+  const cameraPathMode = raw.cameraPathMode === 'catmullRom' || raw.cameraPathMode === 'linear' ? raw.cameraPathMode : undefined;
   return {
     id: normalizeId(raw.id, `track-${index + 1}`),
     targetId,
     property,
     easing,
+    ...(bezier ? { bezier } : {}),
+    ...(cameraPathMode ? { cameraPathMode } : {}),
+    ...(raw.muted === true ? { muted: true } : {}),
+    ...(raw.locked === true ? { locked: true } : {}),
     keyframes,
   };
 }
@@ -1064,13 +1523,24 @@ export function normalizeAmbientMotion(raw: unknown, index: number): Scene3DAmbi
   const targetId = normalizeId(raw.targetId, '');
   if (!kind || !targetId) return null;
   const axis = raw.axis === 'x' || raw.axis === 'y' || raw.axis === 'z' ? raw.axis : 'y';
+  const defaultAmp = kind === 'pulse' ? 0.08 : kind === 'breathe' ? 0.03 : kind === 'autoBlink' ? 1 : 0.25;
   return {
     id: normalizeId(raw.id, `motion-${index + 1}`),
     targetId,
     kind,
     speed: finiteNumber(raw.speed, 1, -20, 20),
-    amplitude: finiteNumber(raw.amplitude, kind === 'pulse' ? 0.08 : 0.25, 0, 20),
+    amplitude: finiteNumber(raw.amplitude, defaultAmp, 0, 20),
     axis,
+    ...(typeof raw.seed === 'number' && Number.isFinite(raw.seed) ? { seed: Math.round(raw.seed) } : {}),
+    ...(typeof raw.interval === 'number' && Number.isFinite(raw.interval)
+      ? { interval: finiteNumber(raw.interval, 3.4, 0.4, 30) }
+      : {}),
+    ...(typeof raw.blinkDuration === 'number' && Number.isFinite(raw.blinkDuration)
+      ? { blinkDuration: finiteNumber(raw.blinkDuration, 0.16, 0.04, 1.5) }
+      : {}),
+    ...(typeof raw.morphName === 'string' && raw.morphName.trim()
+      ? { morphName: raw.morphName.trim().slice(0, 120) }
+      : {}),
   };
 }
 
@@ -1082,8 +1552,9 @@ export function defaultLights(): Scene3DLight[] {
   ];
 }
 
-export function normalizeSceneWithDiagnostics(raw: unknown): NormalizeSceneResult {
+export function normalizeSceneWithDiagnostics(raw: unknown, options: NormalizeSceneOptions = {}): NormalizeSceneResult {
   const input = isRecord(raw) ? raw : {};
+  const basePath = options.basePath ?? null;
   const warnings: string[] = [];
   const diagnostics: NormalizeSceneDiagnostics = {
     truncatedObjects: 0,
@@ -1103,7 +1574,7 @@ export function normalizeSceneWithDiagnostics(raw: unknown): NormalizeSceneResul
     typeof envRaw.toneMapping === 'string' && VALID_TONE_MAPPINGS.has(envRaw.toneMapping as ToneMappingMode)
       ? (envRaw.toneMapping as ToneMappingMode)
       : 'aces';
-  const hdrPath = normalizeHdrPath(envRaw.hdrPath);
+  const hdrPath = normalizeHdrPath(envRaw.hdrPath, basePath);
   const render = normalizeRenderSettings(input.render);
 
   const camera = normalizeCamera(input.camera);
@@ -1112,6 +1583,20 @@ export function normalizeSceneWithDiagnostics(raw: unknown): NormalizeSceneResul
     for (const [key, val] of Object.entries(input.cameras)) {
       const k = key.trim().slice(0, 60);
       if (k) cameras[k] = normalizeCamera(val, camera);
+    }
+  }
+  const presets = normalizePresets(input.presets);
+  const constraints: Scene3DConstraint[] = [];
+  if (Array.isArray(input.constraints)) {
+    const seenC = new Set<string>();
+    for (let i = 0; i < Math.min(input.constraints.length, 64); i++) {
+      const c = normalizeConstraint(input.constraints[i], i);
+      if (!c) continue;
+      let cid = c.id;
+      let sfx = 2;
+      while (seenC.has(cid)) cid = `${c.id}-${sfx++}`;
+      seenC.add(cid);
+      constraints.push({ ...c, id: cid });
     }
   }
 
@@ -1134,7 +1619,7 @@ export function normalizeSceneWithDiagnostics(raw: unknown): NormalizeSceneResul
       warnings.push(`Dropped ${diagnostics.truncatedObjects} object(s): scene exceeded maximum of 300 objects (received ${input.objects.length}).`);
     }
     for (let i = 0; i < Math.min(input.objects.length, 300); i++) {
-      const obj = normalizeObject(input.objects[i], i, warnings);
+      const obj = normalizeObject(input.objects[i], i, warnings, basePath);
       let uniqueId = obj.id;
       let suffix = 2;
       while (seenIds.has(uniqueId)) uniqueId = `${obj.id}-${suffix++}`;
@@ -1168,6 +1653,34 @@ export function normalizeSceneWithDiagnostics(raw: unknown): NormalizeSceneResul
       if (m) ambientMotions.push(m);
     }
   }
+  const clipTracks: Scene3DClipTrack[] = [];
+  if (Array.isArray(tlRaw.clipTracks)) {
+    for (let i = 0; i < Math.min(tlRaw.clipTracks.length, 64); i++) {
+      const ct = normalizeClipTrack(tlRaw.clipTracks[i], i);
+      if (ct) clipTracks.push(ct);
+    }
+  }
+  const events: Scene3DTimelineEvent[] = [];
+  if (Array.isArray(tlRaw.events)) {
+    for (let i = 0; i < Math.min(tlRaw.events.length, 100); i++) {
+      const ev = normalizeTimelineEvent(tlRaw.events[i], i);
+      if (ev) events.push(ev);
+    }
+    events.sort((a, b) => a.time - b.time);
+  }
+  const beats: Scene3DBeat[] = [];
+  if (Array.isArray(tlRaw.beats)) {
+    for (let i = 0; i < Math.min(tlRaw.beats.length, 128); i++) {
+      const b = normalizeBeat(tlRaw.beats[i], i);
+      if (b) beats.push(b);
+    }
+    beats.sort((a, b) => a.time - b.time);
+  }
+  const audioRef = normalizeAudioRef(tlRaw.audioRef, basePath);
+  const cameraPathMode =
+    tlRaw.cameraPathMode === 'catmullRom' || tlRaw.cameraPathMode === 'linear'
+      ? tlRaw.cameraPathMode
+      : undefined;
 
   const interactions: Scene3DInteraction[] = [];
   const seenInteractionIds = new Set<string>();
@@ -1237,14 +1750,21 @@ export function normalizeSceneWithDiagnostics(raw: unknown): NormalizeSceneResul
     ...(render ? { render } : {}),
     camera,
     cameras,
+    ...(presets ? { presets } : {}),
+    ...(constraints.length > 0 ? { constraints } : {}),
     lights,
     objects,
     timeline: {
       duration: finiteNumber(tlRaw.duration, 6, 0.5, 120),
       fps: finiteNumber(tlRaw.fps, 30, 12, 60),
       loop: typeof tlRaw.loop === 'boolean' ? tlRaw.loop : true,
+      ...(cameraPathMode ? { cameraPathMode } : {}),
       tracks,
       ambientMotions,
+      ...(clipTracks.length > 0 ? { clipTracks } : {}),
+      ...(events.length > 0 ? { events } : {}),
+      ...(beats.length > 0 ? { beats } : {}),
+      ...(audioRef !== undefined ? { audioRef } : {}),
     },
     interactions,
     humanEdits: {
@@ -1258,8 +1778,8 @@ export function normalizeSceneWithDiagnostics(raw: unknown): NormalizeSceneResul
   return { doc, warnings, diagnostics };
 }
 
-export function normalizeScene(raw: unknown): Scene3DDocument {
-  return normalizeSceneWithDiagnostics(raw).doc;
+export function normalizeScene(raw: unknown, options?: NormalizeSceneOptions): Scene3DDocument {
+  return normalizeSceneWithDiagnostics(raw, options).doc;
 }
 
 export type StarterPresetId = 'blank' | 'hero-stage' | 'arch-layers' | 'kinetic-showcase';

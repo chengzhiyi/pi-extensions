@@ -139,6 +139,36 @@
           "binary": true,
           "maxBytes": 67108864,
           "createDirectory": "scenes"
+        },
+        {
+          "extension": ".mp3",
+          "binary": true,
+          "maxBytes": 67108864,
+          "createDirectory": "scenes"
+        },
+        {
+          "extension": ".wav",
+          "binary": true,
+          "maxBytes": 67108864,
+          "createDirectory": "scenes"
+        },
+        {
+          "extension": ".ogg",
+          "binary": true,
+          "maxBytes": 67108864,
+          "createDirectory": "scenes"
+        },
+        {
+          "extension": ".m4a",
+          "binary": true,
+          "maxBytes": 67108864,
+          "createDirectory": "scenes"
+        },
+        {
+          "extension": ".json",
+          "binary": false,
+          "maxBytes": 4194304,
+          "createDirectory": "scenes"
         }
       ]
     },

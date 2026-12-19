@@ -45,9 +45,21 @@ export {
 
 export {
   applyEasing,
+  evaluateClipTracksAt,
   evaluateGlbClipTime,
   evaluateSceneAt,
+  sampleCatmullRomVec3,
+  solveCubicBezier,
   type EvaluatedCameraState,
+  type EvaluatedClipWeight,
   type EvaluatedObjectTransform,
   type EvaluatedSceneFrame,
 } from '../contract/timeline.ts';
+
+export {
+  evaluateAutoBlink,
+  evaluateEventEnvelope,
+  simulateDeterministicSpring,
+  solveLookAtEuler,
+  solveTwoBoneIk,
+} from '../contract/rig.ts';

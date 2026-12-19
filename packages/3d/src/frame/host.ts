@@ -1,18 +1,34 @@
 /**
  * Hosted v2 iframe handshake, MessagePort RPC, chunked uploads, and lifecycle hooks for `@chengzhiyi/pi-3d`.
  */
-import type { HostedFrameHandshake, HostedViewContribution, HostedViewMount } from '@chengzhiyi/pi-web-protocol';
+import type {
+  HostedFrameHandshake,
+  HostedSafeAreaInsets,
+  HostedViewContribution,
+  HostedViewMount,
+} from '@chengzhiyi/pi-web-protocol';
 
-export interface SafeAreaInsets {
-  top?: number;
-  right?: number;
-  bottom?: number;
-  left?: number;
+export type SafeAreaInsets = HostedSafeAreaInsets;
+
+export type ExtendedHostedViewMount = HostedViewMount;
+
+function sanitizeWorkspaceAssetBase(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed || trimmed.length > 1024 || /[\x00-\x1f\\]/.test(trimmed)) return undefined;
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.origin === window.location.origin) {
+      return `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, '');
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
 }
-
-export type ExtendedHostedViewMount = HostedViewMount & {
-  safeAreaInsets?: SafeAreaInsets;
-};
 
 export interface HostState {
   connected: boolean;
@@ -41,10 +57,10 @@ function sanitizeSafeAreaInsets(raw: unknown): SafeAreaInsets | undefined {
   const left = clampPx(r.left);
   if (top === undefined && right === undefined && bottom === undefined && left === undefined) return undefined;
   return {
-    ...(top !== undefined ? { top } : {}),
-    ...(right !== undefined ? { right } : {}),
-    ...(bottom !== undefined ? { bottom } : {}),
-    ...(left !== undefined ? { left } : {}),
+    top: top ?? 0,
+    right: right ?? 0,
+    bottom: bottom ?? 0,
+    left: left ?? 0,
   };
 }
 
@@ -224,15 +240,18 @@ async function handleHostRequest(method: string, input: unknown): Promise<unknow
         throw new Error('Invalid mount payload');
       }
       const safeAreaInsets = sanitizeSafeAreaInsets(m.safeAreaInsets);
-      hostState.mount = {
+      const workspaceAssetBase = sanitizeWorkspaceAssetBase(m.workspaceAssetBase);
+      const nextMount: ExtendedHostedViewMount = {
         ...m,
         locale: m.locale === 'zh' ? 'zh' : 'en',
         theme: m.theme === 'dark' ? 'dark' : 'light',
         ...(safeAreaInsets ? { safeAreaInsets } : {}),
+        ...(workspaceAssetBase ? { workspaceAssetBase } : {}),
       };
+      hostState.mount = nextMount;
       hostState.connected = true;
       emitHostChange();
-      lifecycle.onMountChange?.(hostState.mount);
+      lifecycle.onMountChange?.(nextMount);
       await reportStatus();
       return CONTRIBUTION;
     }
@@ -243,16 +262,19 @@ async function handleHostRequest(method: string, input: unknown): Promise<unknow
         throw new Error('Session cannot change');
       }
       const safeAreaInsets = sanitizeSafeAreaInsets(patch.safeAreaInsets);
-      hostState.mount = {
+      const workspaceAssetBase = sanitizeWorkspaceAssetBase(patch.workspaceAssetBase);
+      const nextMount: ExtendedHostedViewMount = {
         ...hostState.mount,
         ...(patch.theme ? { theme: patch.theme } : {}),
         ...(patch.locale ? { locale: patch.locale } : {}),
         ...(typeof patch.visible === 'boolean' ? { visible: patch.visible } : {}),
         ...(typeof patch.contentId === 'string' ? { contentId: patch.contentId } : {}),
         ...(safeAreaInsets ? { safeAreaInsets } : {}),
+        ...(workspaceAssetBase ? { workspaceAssetBase } : {}),
       };
+      hostState.mount = nextMount;
       emitHostChange();
-      lifecycle.onMountChange?.(hostState.mount);
+      lifecycle.onMountChange?.(nextMount);
       return null;
     }
     case 'flush':

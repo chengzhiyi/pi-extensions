@@ -51,13 +51,29 @@ const runtime = await createRuntime({
         files.set(input.path, input.base64 !== undefined ? { base64: input.base64, hash } : { text: input.text, hash });
         return { hash };
       }
+      if (method === 'workspace.list') {
+        return {
+          entries: [...files.entries()].map(([path, v]) => ({
+            path,
+            size: v.base64 !== undefined ? Buffer.from(v.base64, 'base64').length : Buffer.byteLength(v.text ?? '', 'utf8'),
+          })),
+        };
+      }
       throw new Error(`Unexpected broker call: ${method}`);
     },
   },
 });
 
+const streamedAssetHits = [];
+const expectedMissingAssetPaths = new Set(['scenes/missing-asset.glb']);
+
 const server = createServer(async (req, res) => {
   const url = new URL(req.url || '/', 'http://127.0.0.1');
+  if (url.pathname === '/favicon.ico') {
+    res.writeHead(204);
+    res.end();
+    return;
+  }
   if (url.pathname === '/host.html') {
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
     res.end(`<!doctype html><html><body style="margin:0;width:100vw;height:100vh;overflow:hidden">
@@ -137,6 +153,7 @@ const server = createServer(async (req, res) => {
             contentId: kind === 'workspace' ? 'workspace-panel-ignored' : undefined,
             hostUi: { downloadFile: true },
             safeAreaInsets: { bottom: 48 },
+            workspaceAssetBase: '/workspace-assets',
           });
         };
       </script>
@@ -232,6 +249,21 @@ const server = createServer(async (req, res) => {
     return;
   }
 
+  if (url.pathname.startsWith('/workspace-assets/')) {
+    const relPath = decodeURIComponent(url.pathname.slice('/workspace-assets/'.length));
+    const entry = files.get(relPath);
+    if (!entry) {
+      res.writeHead(404);
+      res.end('Asset not found');
+      return;
+    }
+    streamedAssetHits.push(relPath);
+    const buf = entry.base64 !== undefined ? Buffer.from(entry.base64, 'base64') : Buffer.from(entry.text ?? '', 'utf8');
+    res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
+    res.end(buf);
+    return;
+  }
+
   if (url.pathname.startsWith('/dist/')) {
     const filePath = join(DIST_DIR, url.pathname.slice('/dist/'.length));
     try {
@@ -256,10 +288,27 @@ await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 const { port } = server.address();
 const baseUrl = `http://127.0.0.1:${port}`;
 
-const browser = await chromium.launch({
-  headless: true,
-  args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
-});
+const launchArgs = ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'];
+let browser;
+try {
+  browser = await chromium.launch({
+    headless: true,
+    ...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH
+      ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH }
+      : {}),
+    args: launchArgs,
+  });
+} catch (err) {
+  if (!process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH && /Executable doesn't exist/i.test(String(err))) {
+    browser = await chromium.launch({
+      headless: true,
+      channel: 'chrome',
+      args: launchArgs,
+    });
+  } else {
+    throw err;
+  }
+}
 
 try {
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
@@ -277,7 +326,15 @@ try {
   });
   page.on('pageerror', (err) => pageErrors.push(err.message));
   page.on('console', (msg) => {
-    if (msg.type() === 'error') consoleErrors.push(msg.text());
+    if (msg.type() === 'error') {
+      const txt = msg.text();
+      // Ignore the single expected HTTP 404 console line emitted by Chromium when deliberately testing missing-asset.glb streaming
+      const locUrl = msg.location()?.url ?? '';
+      if (txt.includes('404 (Not Found)') && [...expectedMissingAssetPaths].some((p) => locUrl.includes(p))) {
+        return;
+      }
+      consoleErrors.push(txt);
+    }
   });
 
   await page.goto(`${baseUrl}/host.html`);
@@ -398,6 +455,61 @@ try {
   assert.equal(await szBtn.getAttribute('data-safe-zone'), '9:16');
   await szBtn.click();
   assert.equal(await szBtn.getAttribute('data-safe-zone'), '3:4');
+
+  // 4d. Verify Multi-Camera Switcher (save view as named camera + switch), Stratified Dope Sheet (timecode, ±1f step, Beats, Lock Cam @ T, Mute), and Asset Browser UI!
+  await stage.locator('[data-action="open-camera-menu"]').click();
+  await stage.locator('[data-camera-menu="true"]').waitFor({ state: 'visible', timeout: 5_000 });
+  await stage.locator('[data-action="camera-name-input"]').fill('closeup');
+  await stage.locator('[data-action="save-camera-preset"]').click();
+  await stage.locator('[data-camera-option="closeup"]').waitFor({ state: 'visible', timeout: 5_000 });
+  await stage.locator('[data-camera-option="closeup"]').click();
+  assert.equal(await stage.locator('[data-action="open-camera-menu"]').getAttribute('data-active-camera'), 'closeup');
+
+  // Expand Stratified Dope Sheet Timeline
+  await stage.locator('[data-action="expand-timeline"]').click();
+  await stage.locator('[data-dope-sheet="true"]').waitFor({ state: 'visible', timeout: 5_000 });
+  const initialTc = await stage.locator('[data-timecode="true"]').innerText();
+  assert.match(initialTc, /^\d{2}:\d{2}:\d{2}:\d{2}$/, `Expected HH:MM:SS:FF timecode, got ${initialTc}`);
+
+  // Jump to frame 0, then step +1f -> frame input must become 1, timecode ends with :01!
+  await stage.locator('[data-action="frame-number-input"]').fill('0');
+  await stage.locator('[data-action="step-next-frame"]').click();
+  assert.equal(await stage.locator('[data-action="frame-number-input"]').inputValue(), '1');
+  assert.match(await stage.locator('[data-timecode="true"]').innerText(), /:01$/);
+  await stage.locator('[data-action="step-prev-frame"]').click();
+  assert.equal(await stage.locator('[data-action="frame-number-input"]').inputValue(), '0');
+
+  // Add a Beat marker & Lock Camera @ T -> verify beat chip and grouped `__camera__` track rows appear!
+  await stage.locator('[data-action="add-beat"]').click();
+  await stage.locator('[data-beat-strip="true"] [data-beat-id]').first().waitFor({ state: 'visible', timeout: 5_000 });
+  await stage.locator('[data-action="lock-camera-beat"]').click();
+  await stage.locator('[data-track-group="__camera__"]').waitFor({ state: 'visible', timeout: 5_000 });
+  const muteCamBtn = stage.locator('[data-track-mute="cam-pos"]');
+  await muteCamBtn.waitFor({ state: 'visible', timeout: 5_000 });
+  await muteCamBtn.click();
+  await stage.locator('[data-action="collapse-timeline"]').click();
+  await stage.locator('[data-dope-sheet="true"]').waitFor({ state: 'hidden', timeout: 5_000 });
+
+  // Copy the imported GLB bytes under `characters/streamed-actor.glb` so Asset Browser insertion genuinely streams over `/workspace-assets/` (cache-cold)!
+  const importedGlbEntry = [...files.entries()].find(([k]) => k.endsWith('.glb'));
+  assert.ok(importedGlbEntry, 'Expected an imported GLB in workspace');
+  files.set('characters/streamed-actor.glb', { ...importedGlbEntry[1] });
+
+  // Open Workspace Asset Browser drawer, filter/locate `characters/streamed-actor.glb`, and one-click Insert to verify streaming `/workspace-assets/` fetch!
+  await stage.locator('[data-action="toggle-assets-drawer"]').click();
+  await stage.locator('[data-assets-panel="true"]').waitFor({ state: 'visible', timeout: 5_000 });
+  const glbApplyBtn = stage.locator('[data-asset-apply="characters/streamed-actor.glb"]');
+  await glbApplyBtn.waitFor({ state: 'visible', timeout: 5_000 });
+  await glbApplyBtn.click();
+  await stage.locator('[data-action="toggle-assets-drawer"]').click();
+  // Verify the inserted GLB streamed over `/workspace-assets/` with HTTP 200 (zero Base64 JSON bloat)
+  for (let i = 0; i < 40 && !streamedAssetHits.includes('characters/streamed-actor.glb'); i++) {
+    await page.waitForTimeout(100);
+  }
+  assert.ok(
+    streamedAssetHits.includes('characters/streamed-actor.glb'),
+    `Existing workspace GLB should stream via workspaceAssetBase URL, hits=${JSON.stringify(streamedAssetHits)}`,
+  );
 
   // Switch scene to #FFFFFF + toneMapping='none' + fog=null while 3:4 safe-zone HUD is active -> exported PNG corner must be pure (255,255,255) (no ACES grey shift and no HUD border!)
   await runtime.invoke({

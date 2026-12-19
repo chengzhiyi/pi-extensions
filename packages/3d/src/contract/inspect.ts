@@ -64,7 +64,7 @@ export interface SafeZoneNodeResult {
 
 export interface ReferencedWorkspaceAsset {
   path: string;
-  kind: 'glb' | 'texture' | 'hdr';
+  kind: 'glb' | 'texture' | 'hdr' | 'audio';
   usedBy: string;
 }
 
@@ -82,6 +82,8 @@ export interface InspectedFrameSnapshot {
     position: Vec3;
     target: Vec3;
     fov: number;
+    roll?: number;
+    activeCameraId?: string;
     focusDistance?: number;
     aperture?: number;
   };
@@ -483,7 +485,7 @@ function projectWorldAabb(
 export function collectReferencedWorkspaceAssets(doc: Scene3DDocument): ReferencedWorkspaceAsset[] {
   const results: ReferencedWorkspaceAsset[] = [];
   const seen = new Set<string>();
-  const add = (path: string | null | undefined, kind: 'glb' | 'texture' | 'hdr', usedBy: string) => {
+  const add = (path: string | null | undefined, kind: 'glb' | 'texture' | 'hdr' | 'audio', usedBy: string) => {
     if (!path || path.startsWith('data:') || path.startsWith('local://')) return;
     const key = `${kind}:${path}:${usedBy}`;
     if (seen.has(key)) return;
@@ -493,6 +495,9 @@ export function collectReferencedWorkspaceAssets(doc: Scene3DDocument): Referenc
 
   if (doc.environment.hdrPath) {
     add(doc.environment.hdrPath, 'hdr', 'environment.hdrPath');
+  }
+  if (doc.timeline.audioRef?.path) {
+    add(doc.timeline.audioRef.path, 'audio', 'timeline.audioRef');
   }
 
   for (const obj of doc.objects) {
@@ -740,6 +745,10 @@ export function inspectWorldFrame(
       position: roundVec3(evaluated.camera.position),
       target: roundVec3(evaluated.camera.target),
       fov: round4(evaluated.camera.fov),
+      ...(evaluated.camera.roll ? { roll: round4(evaluated.camera.roll) } : {}),
+      ...(evaluated.camera.activeCameraId && evaluated.camera.activeCameraId !== '__main__'
+        ? { activeCameraId: evaluated.camera.activeCameraId }
+        : {}),
       ...(evaluated.camera.focusDistance !== undefined ? { focusDistance: round4(evaluated.camera.focusDistance) } : {}),
       ...(evaluated.camera.aperture !== undefined ? { aperture: round4(evaluated.camera.aperture) } : {}),
     },

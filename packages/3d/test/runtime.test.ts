@@ -6,7 +6,7 @@ import { setCameraLock, setObjectLock } from '../src/contract/merge.ts';
 import type { Scene3DRecord } from '../src/contract/types.ts';
 import { createRuntime } from '../src/runtime/index.ts';
 
-function createFakeBroker() {
+function createFakeBroker(options: { supportList?: boolean } = {}) {
   let state: { revision: number; schema: number; value: unknown } | null = null;
   const files = new Map<string, { text?: string; base64?: string; hash: string }>();
 
@@ -43,6 +43,19 @@ function createFakeBroker() {
         );
         return { hash };
       }
+      if (method === 'workspace.list') {
+        if (options.supportList === false) {
+          const err = new Error('method_denied: workspace.list');
+          (err as Error & { code?: string }).code = 'method_denied';
+          throw err;
+        }
+        return {
+          entries: [...files.entries()].map(([path, v]) => ({
+            path,
+            size: v.base64 !== undefined ? Buffer.from(v.base64, 'base64').length : Buffer.byteLength(v.text ?? '', 'utf8'),
+          })),
+        };
+      }
       throw new Error(`Unexpected broker call: ${method}`);
     },
   };
@@ -57,7 +70,7 @@ test('hosted v2 runtime end-to-end: create, human lock, conflict-safe patch, chu
 
   assert.equal((await runtime.health() as { ok: boolean }).ok, true);
   const { tools } = await runtime.describe();
-  assert.equal(tools.length, 8);
+  assert.equal(tools.length, 9);
   assert.deepEqual(
     tools.map((t) => t.name),
     [
@@ -69,6 +82,7 @@ test('hosted v2 runtime end-to-end: create, human lock, conflict-safe patch, chu
       'scene3d_video_handoff',
       'scene3d_inspect_world',
       'scene3d_look',
+      'scene3d_bundle',
     ],
   );
 
@@ -433,6 +447,199 @@ test('scene3d_inspect_world, scene3d_look (with & without renderBridge), headles
   assert.ok(lookRes.details.sceneDiff.addedObjectIds.length > 0);
   assert.equal(lookRes.details.renderSpec.qualityPreset, 'cinema');
   assert.match(lookRes.details.renderSpec.filmSceneHtml, /stage-engine\.js/);
+
+  await runtime.dispose();
+});
+
+test('list_assets categorizes workspace assets and gracefully falls back on method_denied', async () => {
+  // 1. Host supporting workspace.list
+  const { broker, files } = createFakeBroker({ supportList: true });
+  const putBin = (p: string, txt: string) => {
+    const b64 = Buffer.from(txt).toString('base64');
+    files.set(p, { base64: b64, hash: createHash('sha256').update(Buffer.from(b64, 'base64')).digest('hex') });
+  };
+  files.set('episodes/ep01/scenes/shot01.pi3d', { text: '{}', hash: 'h1' });
+  putBin('episodes/ep01/characters/lead.glb', 'glb-data');
+  putBin('episodes/ep01/materials/wood.png', 'png-data');
+  putBin('episodes/ep01/audio/vo.mp3', 'mp3-data');
+  putBin('episodes/ep01/environments/dawn.hdr', 'hdr-data');
+
+  const rt1 = createRuntime({ pluginId: '@chengzhiyi/pi-3d', version: '0.1.0', generation: 1, broker });
+  const listed = (await rt1.invoke({
+    requestId: 'l1',
+    generation: 1,
+    scope: SCOPE,
+    kind: 'action',
+    action: 'list_assets',
+    input: {},
+  })) as {
+    supported: boolean;
+    entries: Array<{ path: string; category: string }>;
+    grouped: Record<string, Array<{ path: string }>>;
+  };
+  assert.equal(listed.supported, true);
+  assert.equal(listed.entries.length, 5);
+  assert.equal(listed.grouped.scenes?.length, 1);
+  assert.equal(listed.grouped.characters?.length, 1);
+  assert.equal(listed.grouped.materials?.length, 1);
+  assert.equal(listed.grouped.audio?.length, 1);
+  assert.equal(listed.grouped.environments?.length, 1);
+  await rt1.dispose();
+
+  // 2. Older host denying workspace.list (`method_denied`) -> graceful fallback
+  const denied = createFakeBroker({ supportList: false });
+  const rt2 = createRuntime({ pluginId: '@chengzhiyi/pi-3d', version: '0.1.0', generation: 1, broker: denied.broker });
+  const fallback = (await rt2.invoke({
+    requestId: 'l2',
+    generation: 1,
+    scope: SCOPE,
+    kind: 'action',
+    action: 'list_assets',
+    input: {},
+  })) as { supported: boolean; entries: unknown[] };
+  assert.equal(fallback.supported, false);
+  assert.deepEqual(fallback.entries, []);
+  await rt2.dispose();
+});
+
+test('relative-to-scene resolution and portable scene3d_bundle export/import with SHA-256 verification', async () => {
+  const { broker, files } = createFakeBroker({ supportList: true });
+  const putBin = (p: string, data: string) => {
+    const buf = Buffer.from(data, 'utf8');
+    files.set(p, { base64: buf.toString('base64'), hash: createHash('sha256').update(buf).digest('hex') });
+  };
+  putBin('episodes/ep01/characters/hero.glb', 'FAKE_GLB_HERO_BYTES');
+  putBin('episodes/ep01/scenes/textures/cloth.png', 'FAKE_PNG_CLOTH_BYTES');
+  putBin('episodes/ep01/lighting/studio.hdr', 'FAKE_HDR_STUDIO_BYTES');
+  putBin('episodes/ep01/audio/narration.mp3', 'FAKE_MP3_VOICE_BYTES');
+
+  const sceneJson = JSON.stringify({
+    schema: 'pi3d/v1',
+    title: 'Shot 01',
+    environment: { preset: 'studio', hdrPath: '../lighting/studio.hdr' },
+    objects: [
+      { id: 'hero', type: 'glb', geometry: { assetPath: '../characters/hero.glb' }, position: [0, 0, 0] },
+      { id: 'cloth', type: 'plane', position: [0, 1, 0], material: { map: './textures/cloth.png' } },
+    ],
+    timeline: {
+      duration: 4,
+      fps: 24,
+      loop: false,
+      audioRef: { path: '../audio/narration.mp3', offsetSec: 0, volume: 0.9 },
+    },
+  });
+  files.set('episodes/ep01/scenes/shot01.pi3d', {
+    text: sceneJson,
+    hash: createHash('sha256').update(sceneJson).digest('hex'),
+  });
+
+  const runtime = createRuntime({ pluginId: '@chengzhiyi/pi-3d', version: '0.1.0', generation: 1, broker });
+
+  // 1. Inspect world resolves ALL ./ and ../ assets cleanly relative to shot01.pi3d (0 missing!)
+  const inspectRes = (await runtime.invoke({
+    requestId: 'b1',
+    generation: 1,
+    scope: SCOPE,
+    kind: 'tool',
+    action: 'inspect_world',
+    input: { path: 'episodes/ep01/scenes/shot01.pi3d', times: [0] },
+  })) as { details: { referencedAssets: unknown[]; missingAssets: unknown[] } };
+  assert.equal(inspectRes.details.referencedAssets.length, 4);
+  assert.equal(inspectRes.details.missingAssets.length, 0);
+
+  // 2. `read_glb` and `read_asset` resolve relative to scenePath
+  const glbRead = (await runtime.invoke({
+    requestId: 'b2',
+    generation: 1,
+    scope: SCOPE,
+    kind: 'action',
+    action: 'read_glb',
+    input: { path: '../characters/hero.glb', scenePath: 'episodes/ep01/scenes/shot01.pi3d' },
+  })) as { path: string; base64: string };
+  assert.equal(glbRead.path, 'episodes/ep01/characters/hero.glb');
+  assert.equal(Buffer.from(glbRead.base64, 'base64').toString('utf8'), 'FAKE_GLB_HERO_BYTES');
+
+  // 3. `scene3d_bundle` export packages scene + assets + SHA-256 + provenance manifests
+  const exported = (await runtime.invoke({
+    requestId: 'b3',
+    generation: 1,
+    scope: SCOPE,
+    kind: 'tool',
+    action: 'bundle',
+    input: {
+      mode: 'export',
+      path: 'episodes/ep01/scenes/shot01.pi3d',
+      targetDir: 'bundles/shot01-portable',
+      provenance: { author: 'Creator', license: 'CC-BY-4.0', source: 'local-studio' },
+    },
+  })) as {
+    details: {
+      bundleDir: string;
+      scenePath: string;
+      manifestPath: string;
+      assetsManifestPath: string;
+      assets: Array<{ bundlePath: string; sha256: string }>;
+      missingAssets: unknown[];
+    };
+  };
+  assert.equal(exported.details.bundleDir, 'bundles/shot01-portable');
+  assert.equal(exported.details.assets.length, 4);
+  assert.equal(exported.details.missingAssets.length, 0);
+  assert.ok(files.has('bundles/shot01-portable/scene.pi3d'));
+  assert.ok(files.has('bundles/shot01-portable/bundle-manifest.json'));
+  assert.ok(files.has('bundles/shot01-portable/assets/manifest.json'));
+
+  const bundledScene = JSON.parse(files.get('bundles/shot01-portable/scene.pi3d')!.text!);
+  assert.equal(bundledScene.objects[0].geometry.assetPath, './assets/hero.glb');
+  assert.equal(bundledScene.objects[1].material.map, './assets/cloth.png');
+  assert.equal(bundledScene.environment.hdrPath, './assets/studio.hdr');
+  assert.equal(bundledScene.timeline.audioRef.path, './assets/narration.mp3');
+
+  const assetsManifest = JSON.parse(files.get('bundles/shot01-portable/assets/manifest.json')!.text!);
+  assert.equal(assetsManifest.provenance.license, 'CC-BY-4.0');
+  assert.equal(assetsManifest.entries.length, 4);
+
+  // 4. `scene3d_bundle` import migrates into brand-new folder with verified SHA-256 checksums!
+  const imported = (await runtime.invoke({
+    requestId: 'b4',
+    generation: 1,
+    scope: SCOPE,
+    kind: 'tool',
+    action: 'bundle',
+    input: {
+      mode: 'import',
+      path: 'bundles/shot01-portable',
+      targetDir: 'migrated/ep99/shot01',
+    },
+  })) as { details: { workspacePath: string; verifiedAssets: unknown[] } };
+  assert.equal(imported.details.workspacePath, 'migrated/ep99/shot01/scene.pi3d');
+  assert.equal(imported.details.verifiedAssets.length, 4);
+  assert.ok(files.has('migrated/ep99/shot01/assets/hero.glb'));
+
+  // 5. Inspect migrated scene -> 0 broken links!
+  const migratedInspect = (await runtime.invoke({
+    requestId: 'b5',
+    generation: 1,
+    scope: SCOPE,
+    kind: 'tool',
+    action: 'inspect_world',
+    input: { path: 'migrated/ep99/shot01/scene.pi3d', times: [0] },
+  })) as { details: { missingAssets: unknown[] } };
+  assert.equal(migratedInspect.details.missingAssets.length, 0);
+
+  // 6. Tampering a bundled asset MUST fail-closed with checksum_mismatch on import!
+  putBin('bundles/shot01-portable/assets/hero.glb', 'CORRUPTED_BYTES');
+  await assert.rejects(
+    runtime.invoke({
+      requestId: 'b6',
+      generation: 1,
+      scope: SCOPE,
+      kind: 'tool',
+      action: 'bundle',
+      input: { mode: 'import', path: 'bundles/shot01-portable' },
+    }),
+    /SHA-256/,
+  );
 
   await runtime.dispose();
 });

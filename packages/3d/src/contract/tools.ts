@@ -80,6 +80,18 @@ export function scene3dTools(): HostedToolDescriptor[] {
           background: { type: 'string', description: 'Hex color (e.g. `#0e1116`), `auto` (sync with host light/dark theme), or `transparent`.' },
           updateCamera: { type: 'object', description: 'Partial camera `{ position, target, fov }`.' },
           upsertCameras: { type: 'object', description: 'Named camera presets map.' },
+          removeCameraIds: { type: 'array', items: { type: 'string' } },
+          upsertPresets: {
+            type: 'object',
+            description: 'Reusable pose/expression/camera presets `{ "<id>": { label?, kind?: "pose"|"expression"|"camera", targets: { "<targetId>": { position?, rotation?, scale?, morphs? } }, camera? } }`. Pass `null` value to delete.',
+          },
+          removePresetIds: { type: 'array', items: { type: 'string' } },
+          upsertConstraints: {
+            type: 'array',
+            items: { type: 'object' },
+            description: 'Rig constraints: `lookAt`, `twoBoneIk`, or deterministic 60Hz `spring`.',
+          },
+          removeConstraintIds: { type: 'array', items: { type: 'string' } },
           updateEnvironment: {
             type: 'object',
             description: 'Partial environment `{ preset, envIntensity, toneMapping: "aces"|"agx"|"neutral"|"none", hdrPath?, grid, floor, fog }`.',
@@ -97,17 +109,38 @@ export function scene3dTools(): HostedToolDescriptor[] {
               'Objects to add or update (each MUST include `id`). For `glb` objects, also supports `glbAnimation` (`{ clip, speed, loop, startOffset, enabled }`) and `subNodeOverrides` (`{ "<subNodeName>": { position, rotation, scale, visible, color } }`).',
           },
           removeObjectIds: { type: 'array', items: { type: 'string' } },
-          setTimeline: { type: 'object', description: 'Partial `{ duration, fps, loop }`.' },
+          setTimeline: {
+            type: 'object',
+            description: 'Partial `{ duration, fps, loop, cameraPathMode?: "linear"|"catmullRom", audioRef?: { path, offsetSec?, volume? } | null }`.',
+          },
           upsertTracks: {
             type: 'array',
             items: { type: 'object' },
-            description: 'Keyframe tracks. `targetId` can be an object id, `"__camera__"`, or a GLB sub-node `"<objectId>::<subNodeName>"`.',
+            description: 'Keyframe tracks (`position`, `rotation`, `scale`, `opacity`, `morphWeight`, `preset`, `activeCamera`, `cameraPosition`, `cameraTarget`, `cameraFov`, `cameraRoll`, `cameraFocusDistance`, `cameraAperture`). Supports per-keyframe `easing` (`linear|easeIn|easeOut|easeInOut|step|bezier`) & `bezier: [x1,y1,x2,y2]`, `muted`, `locked`, and `cameraPathMode`.',
           },
           removeTrackIds: { type: 'array', items: { type: 'string' } },
+          upsertClipTracks: {
+            type: 'array',
+            items: { type: 'object' },
+            description: 'Multi-clip GLB AnimationMixer tracks (`{ id, objectId, clip, startTime, duration?, fadeIn?, fadeOut?, weight?, speed?, loop?, muted? }`).',
+          },
+          removeClipTrackIds: { type: 'array', items: { type: 'string' } },
+          upsertEvents: {
+            type: 'array',
+            items: { type: 'object' },
+            description: 'Timeline event drivers (`{ id, time, label?, actions: [{ targetId, property, delta?, value?, attackSec?, holdSec?, releaseSec? }] }`).',
+          },
+          removeEventIds: { type: 'array', items: { type: 'string' } },
+          upsertBeats: {
+            type: 'array',
+            items: { type: 'object' },
+            description: 'Named timeline beat markers (`{ id, label, time }`).',
+          },
+          removeBeatIds: { type: 'array', items: { type: 'string' } },
           upsertAmbientMotions: {
             type: 'array',
             items: { type: 'object' },
-            description: 'Looping ambient motions (`float`/`spin`/`orbit`/`pulse`). Supports `<objectId>` or `<objectId>::<subNodeName>`.',
+            description: 'Looping ambient & procedural micro-motions (`float`/`spin`/`orbit`/`pulse`/`breathe`/`autoBlink`). Supports `<objectId>` or `<objectId>::<subNodeOrBone>`.',
           },
           removeAmbientMotionIds: { type: 'array', items: { type: 'string' } },
           upsertInteractions: {
@@ -222,6 +255,39 @@ export function scene3dTools(): HostedToolDescriptor[] {
         },
       },
     },
+    {
+      name: 'scene3d_bundle',
+      label: 'Portable 3D Scene Bundle',
+      description:
+        'Inspect, export, or import a self-contained portable `.pi3d` scene bundle with all referenced `.glb`/textures/`.hdr`/audio assets copied into `./assets/`, SHA-256 checksums, `bundle-manifest.json`, and `assets/manifest.json` provenance.',
+      action: 'bundle',
+      readonly: false,
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['mode'],
+        properties: {
+          mode: {
+            type: 'string',
+            enum: ['inspect', 'export', 'import'],
+            description: '`inspect` audits referenced assets & SHA-256 without writing; `export` packages scene + assets into `targetDir` with `./assets/` relative links; `import` verifies checksums & opens a bundle into the workspace.',
+          },
+          sceneId: { type: 'string', description: 'Optional scene draft ID for `inspect`/`export`.' },
+          path: {
+            type: 'string',
+            description: 'For `inspect`/`export`: workspace `.pi3d` path. For `import`: bundle directory or `bundle-manifest.json` path.',
+          },
+          targetDir: {
+            type: 'string',
+            description: 'Workspace-relative target directory for `export` or `import` (e.g. `scenes/bundles/shot-01`).',
+          },
+          provenance: {
+            type: 'object',
+            description: 'Optional provenance metadata `{ license?, author?, source?, notes? }` recorded into `bundle-manifest.json` and `assets/manifest.json`.',
+          },
+        },
+      },
+    },
   ];
 }
 
@@ -248,15 +314,19 @@ export const SCENE3D_GUIDE_TEXT = `# @chengzhiyi/pi-3d Declarative Stage Guide
   - **Unit primitive defaults**: when \`geometry\` is omitted, primitives use standard 1-unit dimensions (\`box\`: \`1×1×1\`, \`plane\`: \`1×1\`, \`sphere\`/\`cylinder\`/\`cone\`: diameter \`1\`, height \`1\`), so \`scale: [w, h, d]\` equals exact world size. Prefer either \`geometry: { width, height, depth }\` with \`scale: [1,1,1]\` OR unit \`scale: [w,h,d]\` without mixing both.
   - **Avoid coplanar Z-fighting**: never place two flat surfaces (crosswalks/road markings on roads, windows on walls, rugs on floors) at the exact same plane coordinate; offset layered decals/markings outward by at least \`0.015–0.02\` units above the parent face.
   - \`badge\`: procedural 3D UI/title card (\`geometry: { width, height, text, subtext, accentColor, bgColor, textColor }\`)
-  - \`photoPlate\`: offline textured image plane (\`geometry: { width, height, imageSrc, unlit?: true }\`) accepting a workspace-relative image path or \`data:image/\` URI (defaults to unlit full-brightness rendering; set \`unlit: false\` for lit paper/decals; transparent plates automatically default to \`depthWrite: false\`)
-  - \`glb\`: workspace GLB model (\`geometry: { assetPath: "scenes/model.glb" }\`). Users can drag & drop \`.glb/.gltf/.obj/.stl\` directly into the canvas — they are stored as \`.glb\` under \`scenes/\` and immediately appear in \`scene3d_read\` with discovered \`glbMeta: { animations: [{ name, duration }], subNodes: [{ name, parentName, isMesh }] }\`.
-    - **Embedded GLB Animation**: set \`glbAnimation: { clip: "<clipName>" | "*" | null, speed?: 1, loop?: true, startOffset?: 0, enabled?: true }\` on a \`glb\` object. Synced deterministically to the timeline and exported to video with zero dropped frames.
-    - **GLB Sub-node Control**: use \`subNodeOverrides: { "<subNodeName>": { position?: [dx,dy,dz], rotation?: [rx,ry,rz], scale?: [sx,sy,sz], visible?: boolean, color?: "#hex" } }\` to pose individual parts (e.g. \`Door_FL\`, \`Hood\`, \`Wheel_FL\`) relative to their rest pose.
+  - \`photoPlate\`: offline textured image plane (\`geometry: { width, height, imageSrc, unlit?: true }\`) accepting a workspace-relative / scene-relative (\`./\` / \`../\`) image path or \`data:image/\` URI (defaults to unlit full-brightness rendering; set \`unlit: false\` for lit paper/decals; transparent plates automatically default to \`depthWrite: false\`)
+  - \`glb\`: workspace GLB model (\`geometry: { assetPath: "scenes/model.glb" }\` or scene-relative \`./\` / \`../\`). Users can drag & drop \`.glb/.gltf/.obj/.stl\` directly into the canvas — they are stored as \`.glb\` under \`scenes/\` and immediately appear in \`scene3d_read\` with discovered \`glbMeta: { animations: [{ name, duration }], subNodes: [{ name, parentName, isMesh, isBone? }], morphTargets?: [{ meshName, names }] }\`.
+    - **Embedded GLB Animation & Multi-Clip Blending**: set \`glbAnimation\` for single-clip playback OR \`timeline.clipTracks\` (\`{ id, objectId, clip, startTime, duration?, fadeIn?, fadeOut?, weight?, speed?, loop? }\`) for deterministic multi-clip crossfade/layering.
+    - **GLB Sub-node / Bone & MorphTarget Control**: use \`subNodeOverrides\` (for meshes & \`THREE.Bone\` nodes) and \`morphOverrides: { "Mesh#BlendShape": 0.8 }\`, plus \`morphWeight\` tracks targeting \`"<objectId>::<meshName>#<morphName>"\`.
+  - \`presets\` (optional): reusable pose/expression/camera presets applied via \`preset\` timeline tracks or Inspector one-click apply.
+  - \`constraints\` (optional): \`lookAt\` (with yaw/pitch clamps), \`twoBoneIk\` (analytic 2-bone limb + contact pinning), and deterministic 60Hz \`spring\` secondary motion.
   - \`position\`, \`rotation\` (radians), \`scale\`: \`[x, y, z]\`
   - \`material\`: \`{ color, metalness, roughness, clearcoat?, clearcoatRoughness?, emissive?, emissiveIntensity?, opacity?, wireframe?, map?, normalMap?, roughnessMap?, metalnessMap?, aoMap?, emissiveMap?, uvRepeat?, uvOffset?, sheen?, sheenRoughness?, sheenColor?, transmission?, ior?, thickness?, envMapIntensity?, depthWrite?, alphaTest?, renderOrder?, blending?: "normal"|"additive" }\` (transparent materials default \`depthWrite: false\` automatically unless explicitly overridden)
-- \`timeline\`: \`{ duration, fps, loop, tracks, ambientMotions }\`
-  - \`tracks\`: \`{ id, targetId: "<objId>"|"<objId>::<subNodeName>"|"__camera__", property: "position"|"rotation"|"scale"|"opacity"|"cameraPosition"|"cameraTarget"|"cameraFov"|"cameraFocusDistance"|"cameraAperture", easing: "linear"|"easeIn"|"easeOut"|"easeInOut", keyframes: [{ time, value }] }\`
-  - \`ambientMotions\`: \`{ id, targetId: "<objId>"|"<objId>::<subNodeName>", kind: "float"|"spin"|"orbit"|"pulse", speed?, amplitude?, axis?: "x"|"y"|"z" }\`
+- \`timeline\`: \`{ duration, fps, loop, cameraPathMode?: "linear"|"catmullRom", tracks, ambientMotions, clipTracks?, events?, beats?, audioRef? }\`
+  - \`tracks\`: \`{ id, targetId: "<objId>"|"<objId>::<subNodeOrBone>"|"<objId>::<mesh>#<morph>"|"__camera__", property: "position"|"rotation"|"scale"|"opacity"|"morphWeight"|"preset"|"activeCamera"|"cameraPosition"|"cameraTarget"|"cameraFov"|"cameraRoll"|"cameraFocusDistance"|"cameraAperture", easing: "linear"|"easeIn"|"easeOut"|"easeInOut"|"step"|"bezier", bezier?: [x1,y1,x2,y2], muted?, locked?, keyframes: [{ time, value, easing?, bezier? }] }\`
+  - \`ambientMotions\`: \`{ id, targetId, kind: "float"|"spin"|"orbit"|"pulse"|"breathe"|"autoBlink", speed?, amplitude?, axis?, seed?, interval?, blinkDuration?, morphName? }\`
+  - \`events\`: \`{ id, time, label?, actions: [{ targetId, property, delta?, value?, attackSec?, holdSec?, releaseSec? }] }\` (moving \`time\` shifts all coupled actions).
+  - \`beats\`: \`{ id, label, time }\` · \`audioRef\`: \`{ path, offsetSec?, volume? }\`.
 - \`interactions\`: array of click-to-toggle interactive states (works for BOTH built-from-primitives groups AND imported GLB sub-nodes):
   - \`{ id, label, triggerId: "<objId>"|"<objId>::<subNodeName>", duration?: 0.55, easing?: "easeInOut", active?: false, focusCamera?: { position, target, fov? }, actions: [{ targetId, rotationDelta?: [rx,ry,rz], positionDelta?: [dx,dy,dz], scaleMultiplier?: [sx,sy,sz], color?, emissive?, emissiveIntensity?, opacity?, visible?, glbClip? }] }\`
   - **Hinge best practice (doors / hoods / lids)**: place a \`type: "group"\` pivot at the physical hinge edge (e.g. front edge of a car door), attach the door panel/window/handle meshes as children (\`parentId: "door_fl_hinge"\`) offset by half the door width, and target \`triggerId: "door_fl_hinge"\` + \`rotationDelta: [0, -1.15, 0]\`. Clicking ANY child mesh of the door triggers the smooth swing open/close!
