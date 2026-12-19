@@ -1,7 +1,16 @@
 // pi-video runtime against a fake host broker: tool routing, what reaches the model, install waits, frame actions.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFile, spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { mkdir, readFile, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { createRuntime, TOOLS, RULES } from '../src/server/runtime.js';
+
+const execFileAsync = promisify(execFile);
+const pkgRoot = fileURLToPath(new URL('..', import.meta.url));
 
 const scope = { cwd: '/ws', sessionId: 's1', workspaceId: 'w' };
 const sheet = 'iVBORw0KGgo=';
@@ -16,7 +25,16 @@ const ensured = { origin: 'http://127.0.0.1:23456', url: 'http://127.0.0.1:23456
   output: 'project  /ws/videos/a\nStudio   http://127.0.0.1:23456/open?key=[redacted]&to=%2Fprojects%2Fp1\n         open this address in your built-in browser now, or give it to the person' };
 
 test('tools: reviewed shape (names, actions, readonly), flat schemas', () => {
-  assert.deepEqual(TOOLS.map((t) => [t.name, t.action, t.readonly]), [['video_open', 'open', false], ['video_look', 'look', true], ['video_render', 'render', false], ['video_job', 'job', true], ['video_manual', 'manual', true]]);
+  assert.deepEqual(TOOLS.map((t) => [t.name, t.action, t.readonly]), [
+    ['video_open', 'open', false],
+    ['video_look', 'look', true],
+    ['video_render', 'render', false],
+    ['video_job', 'job', true],
+    ['video_manual', 'manual', true],
+    ['video_qa', 'qa', true],
+    ['video_tts_sync', 'tts_sync', false],
+    ['video_audio_mix', 'audio_mix', false],
+  ]);
   for (const t of TOOLS) { assert.equal(t.parameters.type, 'object'); assert.equal(t.parameters.additionalProperties, false); assert.doesNotMatch(JSON.stringify(t.parameters), /\$ref/); }
   assert.match(TOOLS[0].description, /overrides/); assert.match(RULES, /\.vtt/); assert.match(RULES, /locked/);
 });
@@ -99,4 +117,145 @@ test('home: films in the workspace (empty while installing) and a new film made 
   await assert.rejects(frame(rt, 'create', { name: '  ' }), /name/);
   const installing = createRuntime({ broker: broker({ 'projects.list': () => { throw Object.assign(new Error('x'), { code: 'toolchain_not_ready' }); } }) });
   assert.deepEqual(await frame(installing, 'films'), { films: [], current: null });
+});
+
+test('new tools: video_tts_sync, video_audio_mix, and video_qa through runtime.invoke with workspace path guard', async (t) => {
+  const ws = join(pkgRoot, `.tmp-test-rt-${process.pid}-${randomBytes(4).toString('hex')}`);
+  await mkdir(join(ws, 'videos/demo'), { recursive: true });
+  t.after(async () => {
+    await rm(ws, { recursive: true, force: true });
+  });
+
+  const makeWav = (bytes = 128) => {
+    const b = Buffer.alloc(44 + bytes);
+    b.write('RIFF', 0, 'ascii');
+    b.writeUInt32LE(36 + bytes, 4);
+    b.write('WAVE', 8, 'ascii');
+    b.write('fmt ', 12, 'ascii');
+    b.writeUInt32LE(16, 16);
+    b.writeUInt16LE(1, 20);
+    b.writeUInt16LE(1, 22);
+    b.writeUInt32LE(48000, 24);
+    b.writeUInt32LE(96000, 28);
+    b.writeUInt16LE(2, 32);
+    b.writeUInt16LE(16, 34);
+    b.write('data', 36, 'ascii');
+    b.writeUInt32LE(bytes, 40);
+    return b;
+  };
+
+const HAS_FFMPEG =
+  spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' }).status === 0 &&
+  spawnSync('ffprobe', ['-version'], { stdio: 'ignore' }).status === 0;
+const TINY_PNG_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+
+  const rt = createRuntime({ broker: broker({}) }, {
+    ttsSynthesizeLine: async () => makeWav(4800),
+    ...(!HAS_FFMPEG
+      ? {
+          runAudioMix: async (spec) => ({
+            outputPath: spec.outputPath,
+            probe: { durationSec: 0.6, codec: 'pcm_s16le', sampleRate: 48000, channels: 2 },
+            usedRubberband: false,
+            buses: { voice: true, sfx: false, ambience: false, bgm: false },
+            profile: { loudness: { targetLUFS: -14, truePeakDBTP: -1, targetLRA: 7 } },
+          }),
+          runVideoQa: async () => ({
+            pass: true,
+            checks: [{ name: 'decode', pass: true, message: 'ok' }],
+            metrics: {
+              durationSec: 0.6,
+              avDriftSec: 0.005,
+              video: { codec: 'h264', width: 320, height: 180, fps: 24, nbFrames: 14 },
+              audio: { codec: 'aac', sampleRate: 48000, channels: 2 },
+              loudness: { integratedLUFS: -16, truePeakDBTP: -1.5 },
+            },
+            blackIntervals: [],
+            freezeIntervals: [],
+            images: [{ label: 'contact-sheet', mimeType: 'image/png', data: TINY_PNG_B64, bytes: 68 }],
+          }),
+        }
+      : {}),
+  });
+  const wsInvoke = (action, input) => rt.invoke({
+    requestId: 'r-new',
+    generation: 1,
+    scope: { cwd: ws, sessionId: 's-new', workspaceId: 'w' },
+    kind: 'tool',
+    action,
+    input,
+  });
+
+  // 1. video_tts_sync
+  const ttsRes = await wsInvoke('tts_sync', {
+    folder: 'videos/demo',
+    pronunciationMap: { 'pi-video': 'pie video' },
+    lines: [
+      { id: 'l1', text: 'Welcome to pi-video' },
+      { id: 'l2', text: 'Second line' },
+    ],
+  });
+  assert.equal(ttsRes.$hosted, 'tool-result');
+  assert.equal(ttsRes.details.cacheMisses, 2);
+  assert.equal(ttsRes.details.lines[0].text, 'Welcome to pi-video');
+  assert.equal(ttsRes.details.lines[0].spokenText, 'Welcome to pie video');
+  assert.match(ttsRes.details.lines[0].audioPath, /^videos\/demo\/\.film\/cache\/tts\/l1_default_/);
+
+  // Path traversal must be rejected
+  await assert.rejects(wsInvoke('qa', { videoPath: '../../etc/passwd' }), /stay inside the workspace/);
+
+  // 2. video_audio_mix (dryRun & real run)
+  const dry = await wsInvoke('audio_mix', {
+    folder: 'videos/demo',
+    outputPath: 'master.wav',
+    voiceSegments: [{ path: ttsRes.details.lines[0].audioPath }],
+    dryRun: true,
+  });
+  assert.equal(dry.$hosted, 'tool-result');
+  assert.equal(dry.details.dryRun, true);
+  assert.match(dry.details.filterComplex, /loudnorm=/);
+
+  const realMix = await wsInvoke('audio_mix', {
+    folder: 'videos/demo',
+    outputPath: 'master.wav',
+    voiceSegments: [{ path: ttsRes.details.lines[0].audioPath }],
+  });
+  assert.equal(realMix.details.dryRun, false);
+  assert.equal(realMix.details.outputPath, 'videos/demo/master.wav');
+  assert.equal(realMix.details.probe.channels, 2);
+
+  // 3. video_qa returning hosted tool-result with PNG contact sheet image
+  const sampleMp4 = join(ws, 'videos/demo/sample.mp4');
+  if (HAS_FFMPEG) {
+    await execFileAsync('ffmpeg', [
+      '-hide_banner', '-y',
+      '-f', 'lavfi', '-i', 'testsrc2=duration=0.6:size=320x180:rate=24',
+      '-f', 'lavfi', '-i', 'sine=frequency=440:duration=0.6:sample_rate=48000',
+      '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', '26',
+      '-c:a', 'aac', '-b:a', '128k', '-shortest',
+      sampleMp4,
+    ]);
+  }
+  const qaRes = await wsInvoke('qa', {
+    folder: 'videos/demo',
+    videoPath: 'sample.mp4',
+    contactSheetFps: 2,
+    expected: { width: 320, height: 180, fps: 24 },
+  });
+  assert.equal(qaRes.$hosted, 'tool-result');
+  assert.equal(qaRes.details.pass, true);
+  assert.equal(qaRes.content.some((c) => c.type === 'image' && c.mimeType === 'image/png'), true);
+});
+
+test('frame client: safeAreaInsets lifts footer#jobs and Mod+J forwards shortcut to host', async () => {
+  const [frameJs, frameCss] = await Promise.all([
+    readFile(join(pkgRoot, 'src/client/frame.js'), 'utf8'),
+    readFile(join(pkgRoot, 'src/client/frame.css'), 'utf8'),
+  ]);
+  assert.match(frameJs, /safeAreaInsets/);
+  assert.match(frameJs, /--safe-/);
+  assert.match(frameJs, /KeyJ/);
+  assert.match(frameJs, /hostCall\('toggleComposer'/);
+  assert.match(frameJs, /hostCall\('pointerActivity'/);
+  assert.match(frameCss, /margin-bottom:\s*var\(--safe-bottom/);
 });

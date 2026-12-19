@@ -51,7 +51,7 @@ async function handle(method, input) {
     case 'flush': return { dirty: false, busy: false };
     case 'freeze': stopTimers(); return { mount: state.mount };
     case 'restore': if (state.mount?.kind !== 'controller') void boot(); return {};
-    case 'dispose': stopTimers(); setTimeout(() => port?.close(), 0); return null;
+    case 'dispose': stopTimers(); removeEventListener('keydown', onShortcutKey); setTimeout(() => port?.close(), 0); return null;
     default: throw new Error('Unknown frame method');
   }
 }
@@ -110,6 +110,34 @@ const paletteVars = {
   background: '--bg', surface: '--card', text: '--fg', muted: '--muted', border: '--line',
   hover: '--hover', accent: '--accent', accentText: '--accent-fg', danger: '--danger',
 };
+function applySafeAreaInsets() {
+  const root = document.documentElement;
+  const insets = state.mount?.safeAreaInsets;
+  for (const side of ['top', 'right', 'bottom', 'left']) {
+    const value = insets?.[side];
+    if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+      root.style.setProperty(`--safe-${side}`, `${Math.round(value)}px`);
+    } else {
+      root.style.removeProperty(`--safe-${side}`);
+    }
+  }
+}
+function onShortcutKey(e) {
+  if (!hosted || e.altKey || e.shiftKey) return;
+  const isMod = e.metaKey || e.ctrlKey;
+  const isKeyJ = e.code === 'KeyJ' || (typeof e.key === 'string' && e.key.toLowerCase() === 'j');
+  if (!isMod || !isKeyJ) return;
+  e.preventDefault();
+  e.stopPropagation();
+  if (port) {
+    void hostCall('toggleComposer', {}).catch(() => {});
+  }
+}
+function onPointerDown() {
+  if (hosted && port) {
+    void hostCall('pointerActivity', { kind: 'down' }).catch(() => {});
+  }
+}
 function labels() {
   const root = document.documentElement;
   root.dataset.theme = state.mount?.theme ?? 'light';
@@ -119,6 +147,7 @@ function labels() {
     if (typeof color === 'string' && CSS.supports('color', color)) root.style.setProperty(variable, color);
     else root.style.removeProperty(variable);
   }
+  applySafeAreaInsets();
   $('films-title').textContent = t('工作区影片', 'Workspace films');
   $('new-title').textContent = t('新建视频', 'New film');
   $('new-hint').textContent = t('打开空白时间线', 'Open a blank timeline');
@@ -342,5 +371,7 @@ async function pollJobs() {
 
 if (hosted) {
   connect();
+  addEventListener('keydown', onShortcutKey);
+  addEventListener('pointerdown', onPointerDown, true);
   void mounted.then((mount) => { labels(); if (mount.kind !== 'controller') void boot(); });
 } else message('pi-video runs inside pi-webapp.');
