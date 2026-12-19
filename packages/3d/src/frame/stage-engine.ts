@@ -37,6 +37,7 @@ import type {
   Scene3DGlbMorphTargetInfo,
   Scene3DGlbSubNodeInfo,
   Scene3DInteraction,
+  Scene3DLight,
   Scene3DObject,
   ToneMappingMode,
   Vec3,
@@ -778,6 +779,7 @@ export class Stage3DEngine {
   private readonly rgbeLoader = new RGBELoader();
   private readonly contentGroup = new THREE.Group();
   private readonly lightsGroup = new THREE.Group();
+  private readonly lightMap = new Map<string, { light: THREE.Light; spec: Scene3DLight }>();
   private readonly helpersGroup = new THREE.Group();
   private readonly objectMap = new Map<string, THREE.Object3D>();
   private readonly glbRuntimes = new Map<string, GlbRuntime>();
@@ -1687,6 +1689,7 @@ export class Stage3DEngine {
     if (lightsKey !== this.lastLightsKey) {
       this.lastLightsKey = lightsKey;
       this.clearGroup(this.lightsGroup);
+      this.lightMap.clear();
       for (const lightSpec of doc.lights) {
         let light: THREE.Light;
         if (lightSpec.type === 'ambient') {
@@ -1737,6 +1740,7 @@ export class Stage3DEngine {
           light = dl;
         }
         this.lightsGroup.add(light);
+        this.lightMap.set(lightSpec.id, { light, spec: lightSpec });
       }
     }
 
@@ -2344,7 +2348,7 @@ export class Stage3DEngine {
           }
           if ('emissive' in std && std.emissive) {
             std.emissive.set(baseMat.emissive ?? '#000000');
-            std.emissiveIntensity = baseMat.emissiveIntensity ?? 0;
+            std.emissiveIntensity = frame.emissiveIntensities[id] ?? baseMat.emissiveIntensity ?? 0;
           }
           if ('opacity' in std) {
             std.opacity = tr.opacity;
@@ -2356,6 +2360,17 @@ export class Stage3DEngine {
           }
         }
       }
+    }
+
+    // 1b. Apply event-driven light intensity overrides (or restore rest intensity)
+    for (const [lightId, entry] of this.lightMap) {
+      const intensity = frame.lightIntensities[lightId] ?? entry.spec.intensity;
+      entry.light.intensity =
+        entry.spec.type === 'point'
+          ? intensity * 10
+          : entry.spec.type === 'spot'
+            ? intensity * 12
+            : intensity;
     }
 
     // 2. Collect interaction-driven GLB clip overrides

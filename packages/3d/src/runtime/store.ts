@@ -1274,6 +1274,9 @@ export class Scene3DStore {
       if (obj.type === 'glb' && obj.geometry?.assetPath && rewriteMap.has(obj.geometry.assetPath)) {
         obj.geometry.assetPath = rewriteMap.get(obj.geometry.assetPath)!;
       }
+      if (obj.type === 'photoPlate' && obj.geometry?.imageSrc && rewriteMap.has(obj.geometry.imageSrc)) {
+        obj.geometry.imageSrc = rewriteMap.get(obj.geometry.imageSrc)!;
+      }
       if (obj.material) {
         for (const slot of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'emissiveMap'] as const) {
           const val = obj.material[slot];

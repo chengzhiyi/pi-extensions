@@ -62,6 +62,10 @@ export interface EvaluatedSceneFrame {
   activePresets: Record<string, number>;
   /** Event-driven visibility overrides keyed by targetId (`objectId` or `objectId::subNode`). */
   visibilityOverrides: Record<string, boolean>;
+  /** Event-driven material emissiveIntensity overrides keyed by objectId. */
+  emissiveIntensities: Record<string, number>;
+  /** Event-driven light intensity overrides keyed by lightId. */
+  lightIntensities: Record<string, number>;
 }
 
 /**
@@ -407,8 +411,14 @@ function evaluateSceneCore(
   const morphWeights: Record<string, number> = {};
   const activePresets: Record<string, number> = {};
   const visibilityOverrides: Record<string, boolean> = {};
+  const emissiveIntensities: Record<string, number> = {};
+  const lightIntensities: Record<string, number> = {};
+  const objSpecById = new Map<string, (typeof scene.objects)[number]>();
+  const lightSpecById = new Map<string, (typeof scene.lights)[number]>();
+  for (const light of scene.lights) lightSpecById.set(light.id, light);
 
   for (const obj of scene.objects) {
+    objSpecById.set(obj.id, obj);
     objects[obj.id] = {
       position: [...obj.position],
       rotation: [...obj.rotation],
@@ -776,6 +786,28 @@ function evaluateSceneCore(
           }
           continue;
         }
+        if (act.property === 'emissiveIntensity') {
+          const objSpec = objSpecById.get(act.targetId);
+          if (!objSpec) continue;
+          const prev = emissiveIntensities[act.targetId] ?? objSpec.material?.emissiveIntensity ?? 0;
+          if (typeof act.delta === 'number') {
+            emissiveIntensities[act.targetId] = clamp(prev + act.delta * env, 0, 10);
+          } else if (typeof act.value === 'number') {
+            emissiveIntensities[act.targetId] = clamp(prev + (act.value - prev) * env, 0, 10);
+          }
+          continue;
+        }
+        if (act.property === 'intensity') {
+          const lightSpec = lightSpecById.get(act.targetId);
+          if (!lightSpec) continue;
+          const prev = lightIntensities[act.targetId] ?? lightSpec.intensity;
+          if (typeof act.delta === 'number') {
+            lightIntensities[act.targetId] = clamp(prev + act.delta * env, 0, 20);
+          } else if (typeof act.value === 'number') {
+            lightIntensities[act.targetId] = clamp(prev + (act.value - prev) * env, 0, 20);
+          }
+          continue;
+        }
 
         const target = objects[act.targetId] ?? ensureSubNodeTarget(act.targetId);
         if (!target) continue;
@@ -843,7 +875,17 @@ function evaluateSceneCore(
     solveSceneObjectConstraints(scene, time, objects, sampleDrive);
   }
 
-  return { time, camera, objects, subNodes, morphWeights, activePresets, visibilityOverrides };
+  return {
+    time,
+    camera,
+    objects,
+    subNodes,
+    morphWeights,
+    activePresets,
+    visibilityOverrides,
+    emissiveIntensities,
+    lightIntensities,
+  };
 }
 
 export function evaluateSceneAt(scene: Scene3DDocument, rawTime: number): EvaluatedSceneFrame {

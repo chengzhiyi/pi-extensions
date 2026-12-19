@@ -249,9 +249,11 @@ test('timeline events driver couples multiple prop impulses/flips to one event t
 
   const makeEventScene = (impactTime: number) =>
     normalizeScene({
+      lights: [{ id: 'lamp-light', type: 'point', color: '#ffcc88', intensity: 0.4, position: [0, 2, 0] }],
       objects: [
         { id: 'cup', type: 'cylinder', position: [0, 1, 0] },
         { id: 'spark', type: 'sphere', position: [0, 1.2, 0], visible: true },
+        { id: 'bulb', type: 'sphere', position: [0, 2, 0], material: { color: '#fff3d6', emissive: '#ffaa44', emissiveIntensity: 0.2 } },
       ],
       timeline: {
         duration: 6,
@@ -265,22 +267,33 @@ test('timeline events driver couples multiple prop impulses/flips to one event t
             actions: [
               { targetId: 'cup', property: 'position', delta: [0, 0.4, 0], attackSec: 0.05, holdSec: 0.1, releaseSec: 0.2 },
               { targetId: 'spark', property: 'visible', value: false },
+              { targetId: 'bulb', property: 'emissiveIntensity', value: 2.6, attackSec: 0.1 },
+              { targetId: 'lamp-light', property: 'intensity', value: 2.2, attackSec: 0.1 },
             ],
           },
         ],
       },
     });
 
-  // With event at t=1.0: at t=1.1 cup jumps +0.4 and spark hides; at t=2.1 cup is back at rest
+  // With event at t=1.0: at t=1.1 cup jumps +0.4, spark hides, bulb glows 2.6, lamp-light boosts to 2.2; at t=2.1 cup is back at rest
   const s1 = makeEventScene(1.0);
-  assert.ok(Math.abs(evaluateSceneAt(s1, 1.1).objects.cup!.position[1] - 1.4) < 1e-5);
-  assert.equal(evaluateSceneAt(s1, 1.1).visibilityOverrides.spark, false);
+  const f1 = evaluateSceneAt(s1, 1.1);
+  assert.ok(Math.abs(f1.objects.cup!.position[1] - 1.4) < 1e-5);
+  assert.equal(f1.visibilityOverrides.spark, false);
+  assert.ok(Math.abs((f1.emissiveIntensities.bulb ?? 0) - 2.6) < 1e-5);
+  assert.ok(Math.abs((f1.lightIntensities['lamp-light'] ?? 0) - 2.2) < 1e-5);
   assert.ok(Math.abs(evaluateSceneAt(s1, 2.1).objects.cup!.position[1] - 1.0) < 1e-5);
 
-  // Move single event timestamp from 1.0 -> 2.0: BOTH cup bounce AND spark flip shift automatically!
+  // Move single event timestamp from 1.0 -> 2.0: ALL coupled prop/light/emissive actions shift automatically!
   const s2 = makeEventScene(2.0);
-  assert.ok(Math.abs(evaluateSceneAt(s2, 1.1).objects.cup!.position[1] - 1.0) < 1e-5);
-  assert.equal(evaluateSceneAt(s2, 1.1).visibilityOverrides.spark, undefined);
-  assert.ok(Math.abs(evaluateSceneAt(s2, 2.1).objects.cup!.position[1] - 1.4) < 1e-5);
-  assert.equal(evaluateSceneAt(s2, 2.1).visibilityOverrides.spark, false);
+  const f2Early = evaluateSceneAt(s2, 1.1);
+  assert.ok(Math.abs(f2Early.objects.cup!.position[1] - 1.0) < 1e-5);
+  assert.equal(f2Early.visibilityOverrides.spark, undefined);
+  assert.equal(f2Early.emissiveIntensities.bulb, undefined);
+  assert.equal(f2Early.lightIntensities['lamp-light'], undefined);
+  const f2Late = evaluateSceneAt(s2, 2.1);
+  assert.ok(Math.abs(f2Late.objects.cup!.position[1] - 1.4) < 1e-5);
+  assert.equal(f2Late.visibilityOverrides.spark, false);
+  assert.ok(Math.abs((f2Late.emissiveIntensities.bulb ?? 0) - 2.6) < 1e-5);
+  assert.ok(Math.abs((f2Late.lightIntensities['lamp-light'] ?? 0) - 2.2) < 1e-5);
 });

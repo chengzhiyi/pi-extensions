@@ -1340,7 +1340,7 @@ export function normalizeObject(raw: unknown, index: number, warnings?: string[]
     if (typeof obj.geometry.bgColor === 'string') geometry.bgColor = normalizeColor(obj.geometry.bgColor, '#0f172a');
     if (typeof obj.geometry.textColor === 'string') geometry.textColor = normalizeColor(obj.geometry.textColor, '#f8fafc');
     if (typeof obj.geometry.imageSrc === 'string' && obj.geometry.imageSrc.trim()) {
-      const normalizedImg = normalizeTextureSource(obj.geometry.imageSrc);
+      const normalizedImg = normalizeTextureSource(obj.geometry.imageSrc, basePath);
       if (normalizedImg) {
         geometry.imageSrc = normalizedImg;
       } else {
