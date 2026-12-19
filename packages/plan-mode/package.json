@@ -1,6 +1,6 @@
 {
   "name": "@chengzhiyi/pi-plan-mode",
-  "version": "0.1.3",
+  "version": "0.1.8",
   "type": "module",
   "license": "MIT",
   "repository": {
@@ -71,7 +71,7 @@
     "micromark-util-types": "^2.0.2"
   },
   "piRelease": {
-    "fingerprint": "8610fbbf4a61c36a9808bae77d925fe7f094523089c50bd810f0877d513dbc49",
-    "source": "683a9a8e933d5b507c6ec469d15f4eea4c44a3fb"
+    "fingerprint": "5693a4ad7e22ab220cfd77c3a380a251b50786b8cc37acbe136fa893343f4b57",
+    "source": "855690bd7de51ecab7647e3bec9533521e7a482f"
   }
 }
