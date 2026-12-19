@@ -267,6 +267,12 @@ test('createPi3dOpenFilmPage emits strictly offline, zero-CDN, zero-eval HTML ex
   assert.match(html, /"durationSec":8\.5/);
   assert.match(html, /"qualityPreset":"cinema"/);
 
+  // Verify the emitted module script parses with zero JS syntax/regex errors
+  const scriptMatch = html.match(/<script type="module">([\s\S]*?)<\/script>/);
+  assert.ok(scriptMatch, 'OpenFilm page must contain <script type="module">');
+  const withoutImport = scriptMatch[1].replace(/^\s*import\s+\*\s+as\s+StageModule\s+from\s+[^;]+;\s*/m, 'const StageModule = {};\n');
+  assert.doesNotThrow(() => new Function(withoutImport), 'Emitted module script must be syntactically valid JS');
+
   const studioHtml = createPi3dOpenFilmPage({
     sceneRelPath: './hero.pi3d',
     stageEngineRelPath: './stage-engine.js',

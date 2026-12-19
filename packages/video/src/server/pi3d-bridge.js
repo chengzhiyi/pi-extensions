@@ -126,7 +126,7 @@ const ready = (async () => {
 
   const readWorkspaceAsset = async (assetPath) => {
     const clean = String(assetPath ?? '').trim();
-    if (!clean || /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(clean)) {
+    if (!clean || clean.startsWith('//') || /^[a-z][a-z0-9+.-]*:/i.test(clean)) {
       throw new Error(\`Forbidden asset URL: \${clean}\`);
     }
     const resolved = new URL(clean, baseUrl);
