@@ -30,9 +30,14 @@ const manifest = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
 assert.equal(manifest.dependencies, undefined, '@chengzhiyi/pi-video must keep zero runtime dependencies');
 assert.equal(manifest.piWebapp?.apiVersion, 2, 'piWebapp.apiVersion must be 2');
 
+const motionClientSource = await readFile(join(root, 'src/client/motion-components.js'), 'utf8');
+assert.doesNotMatch(motionClientSource, /https?:\/\//i, 'motion-components.js must not reference remote URLs');
+assert.doesNotMatch(motionClientSource, /\beval\s*\(|\bnew\s+Function\b/, 'motion-components.js must not use eval or new Function');
+assert.doesNotMatch(motionClientSource, /from\s+['"]node:/, 'motion-components.js must remain browser-compatible without node: imports');
+
 const runtime = await import(new URL('../src/server/runtime.js', import.meta.url));
 assert.equal(typeof runtime.createRuntime, 'function');
-assert(Array.isArray(runtime.TOOLS) && runtime.TOOLS.length >= 8);
+assert(Array.isArray(runtime.TOOLS) && runtime.TOOLS.length >= 10);
 for (const tool of runtime.TOOLS) {
   assert.equal(tool.parameters.type, 'object', `tool ${tool.name} parameters must be object`);
   assert.equal(tool.parameters.additionalProperties, false, `tool ${tool.name} must forbid additionalProperties`);

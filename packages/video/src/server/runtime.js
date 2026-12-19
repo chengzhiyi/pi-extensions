@@ -1,8 +1,9 @@
 // pi-video backend. Thin host broker layer for OpenFilm commands plus local zero-dependency
 // audio profile/TTS/mixer, broadcast QA, and headless .pi3d scene bridge utilities.
 
-import { readFile } from 'node:fs/promises';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {
   DEFAULT_AUDIO_PROFILE,
   LOUDNESS_PRESETS,
@@ -39,6 +40,43 @@ import {
   probeH264Encoders,
   resolveH264EncoderArgs,
 } from './pi3d-bridge.js';
+import {
+  CodeTestFlip,
+  DEFAULT_STYLE_PROFILE,
+  DualAspectStage,
+  MOTION_COMPONENTS,
+  MetricPulseCard,
+  NoteCard,
+  PoeticOverlay,
+  SAFE_ZONE_9X16,
+  WindowFrame,
+  evaluateMotionScene,
+  normalizeStyleProfile,
+  renderMotionSceneHtml,
+  renderMotionSceneSvg,
+  resolveMotionComponentsPath,
+} from './motion-pack.js';
+import {
+  DEFAULT_CAPTIONS_STATE_REL,
+  computeCueFingerprint,
+  createCaptionsState,
+  formatVttTimestamp,
+  normalizeVttTimestamp,
+  parseVtt,
+  parseVttTimestamp,
+  patchVttFileWithGuard,
+  patchVttWithGuard,
+  serializeVtt,
+} from './captions.js';
+import {
+  DEFAULT_VERTICAL_CAPTIONS,
+  buildVerticalCropFfmpegArgs,
+  computeVerticalCropGeometry,
+  deriveVerticalFilmHtml,
+  resolveVerticalCaptionsConfig,
+  runVerticalCrop,
+  wrapCaptionLines,
+} from './dual-aspect.js';
 
 export {
   DEFAULT_AUDIO_PROFILE,
@@ -67,6 +105,37 @@ export {
   createPi3dOpenFilmPage,
   probeH264Encoders,
   resolveH264EncoderArgs,
+  DEFAULT_STYLE_PROFILE,
+  SAFE_ZONE_9X16,
+  MOTION_COMPONENTS,
+  DualAspectStage,
+  WindowFrame,
+  CodeTestFlip,
+  MetricPulseCard,
+  NoteCard,
+  PoeticOverlay,
+  normalizeStyleProfile,
+  evaluateMotionScene,
+  renderMotionSceneSvg,
+  renderMotionSceneHtml,
+  resolveMotionComponentsPath,
+  DEFAULT_CAPTIONS_STATE_REL,
+  parseVtt,
+  serializeVtt,
+  parseVttTimestamp,
+  formatVttTimestamp,
+  normalizeVttTimestamp,
+  computeCueFingerprint,
+  createCaptionsState,
+  patchVttWithGuard,
+  patchVttFileWithGuard,
+  DEFAULT_VERTICAL_CAPTIONS,
+  resolveVerticalCaptionsConfig,
+  wrapCaptionLines,
+  computeVerticalCropGeometry,
+  deriveVerticalFilmHtml,
+  buildVerticalCropFfmpegArgs,
+  runVerticalCrop,
 };
 
 const ENGINE = 'openfilm';
@@ -82,7 +151,8 @@ Edit film.html and pages with your own file tools. The person edits the same fil
 - read film.html right before you change it, and make targeted edits; never write it whole from an older copy;
 - keep every \`overrides\` attribute, and a clip's own left/top/width/height, #t= trim, at, volume as they are unless asked: the person may have set them;
 - change nothing on a <section locked> track;
-- edit caption files (.vtt) line by line, never rewrite one whole: Studio does not protect the person's caption edits;
+- edit caption files (.vtt) with video_captions_patch (cue-level SHA-256 guard in .film/captions-state.json) or line by line, never rewrite one whole: Studio does not protect the person's caption edits;
+- for 2D motion scenes, prefer the offline Style-Token motion pack (motion-components.js) inside the 1920x1080 9:16 safe zone (x in [656, 1264], y in [140, 880]), and use video_dual_aspect to derive 1080x1920 vertical companions;
 - for Chinese or other CJK text, put a font file in the film's assets/ (@font-face) and load it in \`ready\`; system fonts differ between computers.
 After every change, call video_look and read what it prints: lines starting with ✎, and any note that the person changed something "while you worked", say what the person did. Their values stand; build on them.`;
 
@@ -245,6 +315,65 @@ export const TOOLS = [
       loopBgm: { type: 'boolean' },
       loopAmbience: { type: 'boolean' },
       dryRun: { type: 'boolean', description: 'If true, return the deterministic FFmpeg filter graph without running ffmpeg.' },
+    } } },
+  { name: 'video_captions_patch', label: 'Patch captions safely', action: 'captions_patch', readonly: false,
+    description: 'Patch a WebVTT (.vtt) caption file with cue-level SHA-256 fingerprinting (.film/captions-state.json). Preserves human-edited cue text and timestamps in safe mode and returns structured conflicts instead of overwriting human edits.',
+    parameters: { type: 'object', additionalProperties: false, required: ['vttPath', 'incomingCues'], properties: {
+      folder: { type: 'string', description: 'Optional workspace-relative film folder.' },
+      vttPath: { type: 'string', description: 'Workspace-relative path to the .vtt caption file.' },
+      statePath: { type: 'string', description: 'Optional workspace-relative path to captions-state.json (default: <folder>/.film/captions-state.json).' },
+      mode: { type: 'string', enum: ['safe', 'force'], description: 'Default "safe" preserves human-edited cues and reports conflicts; "force" overwrites.' },
+      dryRun: { type: 'boolean', description: 'Preview diff and conflicts without modifying files.' },
+      allowDelete: { type: 'boolean', description: 'If true, remove untouched cues omitted from incomingCues (human-edited cues stay protected in safe mode).' },
+      header: { type: 'string' },
+      headerNotes: { type: 'array', items: { type: 'string' } },
+      incomingCues: {
+        type: 'array',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            id: { type: 'string' },
+            cueId: { type: 'string' },
+            index: { type: 'integer', minimum: 0 },
+            start: { type: 'string' },
+            end: { type: 'string' },
+            settings: { type: 'string' },
+            text: { type: 'string' },
+          },
+        },
+      },
+    } } },
+  { name: 'video_dual_aspect', label: 'Dual-aspect render prep', action: 'dual_aspect', readonly: false,
+    description: 'Derive a 9:16 (1080x1920) companion OpenFilm HTML with responsive reflow or 3D center-crop framing plus mobile vertical caption CSS from a 16:9 safe-zone film.html, and/or build/run a Lanczos central-column FFmpeg crop from an existing 16:9 video render.',
+    parameters: { type: 'object', additionalProperties: false, properties: {
+      folder: { type: 'string', description: 'Optional workspace-relative film folder.' },
+      sourceHtmlPath: { type: 'string', description: 'Workspace-relative 16:9 film.html path (default: <folder>/film.html when deriving HTML).' },
+      outputHtmlPath: { type: 'string', description: 'Workspace-relative output path for derived 9:16 HTML (default: <folder>/film-9x16.html).' },
+      cropMode: { type: 'string', enum: ['reflow', 'center-crop-3d'], description: 'Framing mode for derived 9:16 HTML (default: "reflow").' },
+      styleProfilePath: { type: 'string', description: 'Optional workspace-relative path to style-profile.json.' },
+      styleProfile: { type: 'object', description: 'Optional inline style-profile.json or visual token object.' },
+      verticalCaptions: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          fontSizePx: { type: 'integer', minimum: 24, maximum: 180 },
+          bottomMarginPx: { type: 'integer', minimum: 16, maximum: 640 },
+          maxCharsPerLine: { type: 'integer', minimum: 6, maximum: 40 },
+          lineHeight: { type: 'number', minimum: 1, maximum: 2 },
+        },
+      },
+      inputVideoPath: { type: 'string', description: 'Optional workspace-relative 16:9 rendered MP4 to center-crop to 9:16.' },
+      outputVideoPath: { type: 'string', description: 'Workspace-relative destination MP4 path for cropped 9:16 video.' },
+      width: { type: 'integer', minimum: 64, maximum: 4320 },
+      height: { type: 'integer', minimum: 64, maximum: 4320 },
+      sourceWidth: { type: 'integer', minimum: 64, maximum: 7680 },
+      sourceHeight: { type: 'integer', minimum: 64, maximum: 4320 },
+      crf: { type: 'integer', minimum: 0, maximum: 51 },
+      bt709: { type: 'boolean' },
+      preferHardware: { type: 'boolean' },
+      audioCodec: { type: 'string', enum: ['copy', 'aac', 'none'] },
+      dryRun: { type: 'boolean', description: 'Preview derived HTML metadata and FFmpeg args without writing files or running ffmpeg.' },
     } } },
 ];
 
@@ -464,6 +593,179 @@ export const createRuntime = (ctx, options = {}) => {
           buses: mixed.buses,
           profile: mixed.profile,
         });
+      }
+      case 'captions_patch': {
+        if (!Array.isArray(input?.incomingCues)) fail('incomingCues array is required');
+        const folder = typeof input?.folder === 'string' && input.folder.trim() ? input.folder.trim() : current.get(sessionId);
+        const vttTarget = resolveWorkspacePath(scope.cwd, input?.vttPath, { folder, label: 'vttPath' });
+        const defaultStateRel = folder
+          ? join(folder, DEFAULT_CAPTIONS_STATE_REL)
+          : join(dirname(vttTarget.relative), DEFAULT_CAPTIONS_STATE_REL);
+        const stateTarget = resolveWorkspacePath(scope.cwd, input?.statePath ?? defaultStateRel, { folder, label: 'statePath' });
+        const patched = await patchVttFileWithGuard({
+          vttPath: vttTarget.absolute,
+          statePath: stateTarget.absolute,
+          vttKey: vttTarget.relative,
+          incomingCues: input.incomingCues,
+          mode: input?.mode ?? 'safe',
+          dryRun: Boolean(input?.dryRun),
+          header: input?.header,
+          headerNotes: input?.headerNotes,
+          allowDelete: Boolean(input?.allowDelete),
+        });
+        const summary = `Captions patch (${patched.mode}${patched.dryRun ? ', dry-run' : ''}) on ${vttTarget.relative}: ` +
+          `${patched.appliedCueIds.length} updated, ${patched.addedCueIds.length} added, ` +
+          `${patched.preservedHumanCueIds.length} human-edited preserved, ${patched.conflicts.length} conflict(s).`;
+        return result([text(summary)], {
+          vttPath: vttTarget.relative,
+          statePath: stateTarget.relative,
+          mode: patched.mode,
+          dryRun: patched.dryRun,
+          existed: patched.existed,
+          cueCount: patched.doc.cues.length,
+          appliedCueIds: patched.appliedCueIds,
+          addedCueIds: patched.addedCueIds,
+          unchangedCueIds: patched.unchangedCueIds,
+          preservedHumanCueIds: patched.preservedHumanCueIds,
+          humanModifiedCueIds: patched.humanModifiedCueIds,
+          conflicts: patched.conflicts,
+        });
+      }
+      case 'dual_aspect': {
+        const folder = typeof input?.folder === 'string' && input.folder.trim() ? input.folder.trim() : current.get(sessionId);
+        const styleDoc = await loadOptionalStyleProfile(scope.cwd, input?.styleProfilePath, folder);
+        const effectiveStyle = input?.styleProfile ?? styleDoc;
+        const wantHtml = Boolean(input?.sourceHtmlPath || input?.outputHtmlPath || (!input?.inputVideoPath && folder));
+        const wantVideo = Boolean(input?.inputVideoPath);
+        if (!wantHtml && !wantVideo) {
+          fail('Provide sourceHtmlPath (or folder) to derive 9:16 HTML and/or inputVideoPath to crop a 16:9 video');
+        }
+
+        const dryRun = Boolean(input?.dryRun);
+        const details = { dryRun, html: null, video: null };
+        const summaryLines = [];
+
+        if (wantHtml) {
+          const sourceTarget = resolveWorkspacePath(scope.cwd, input?.sourceHtmlPath ?? 'film.html', { folder, label: 'sourceHtmlPath' });
+          const defaultOutHtml = /\.html?$/i.test(sourceTarget.relative)
+            ? sourceTarget.relative.replace(/\.html?$/i, '-9x16.html')
+            : `${sourceTarget.relative}-9x16.html`;
+          const outputHtmlTarget = resolveWorkspacePath(scope.cwd, input?.outputHtmlPath ?? defaultOutHtml, { folder, label: 'outputHtmlPath' });
+
+          let sourceHtml;
+          try {
+            sourceHtml = await readFile(sourceTarget.absolute, 'utf8');
+          } catch (error) {
+            fail(`Could not read sourceHtmlPath (${sourceTarget.relative}): ${error?.message ?? error}`, 'file_not_found', 404);
+          }
+
+          const cropMode = input?.cropMode ?? 'reflow';
+          const verticalCaptions = resolveVerticalCaptionsConfig(effectiveStyle, input?.verticalCaptions);
+          const derivedHtml = deriveVerticalFilmHtml({
+            sourceHtml,
+            styleProfile: effectiveStyle,
+            cropMode,
+            width: input?.width,
+            height: input?.height,
+            sourceWidth: input?.sourceWidth,
+            sourceHeight: input?.sourceHeight,
+            verticalCaptions: input?.verticalCaptions,
+          });
+
+          if (!dryRun) {
+            await mkdir(dirname(outputHtmlTarget.absolute), { recursive: true });
+            const tmpPath = join(dirname(outputHtmlTarget.absolute), `.tmp-${process.pid}-${randomBytes(4).toString('hex')}`);
+            try {
+              await writeFile(tmpPath, derivedHtml, 'utf8');
+              await rename(tmpPath, outputHtmlTarget.absolute);
+            } catch (error) {
+              await rm(tmpPath, { force: true }).catch(() => {});
+              throw error;
+            }
+          }
+
+          details.html = {
+            sourceHtmlPath: sourceTarget.relative,
+            outputHtmlPath: outputHtmlTarget.relative,
+            cropMode,
+            width: input?.width ?? 1080,
+            height: input?.height ?? 1920,
+            verticalCaptions,
+            written: !dryRun,
+            bytes: Buffer.byteLength(derivedHtml, 'utf8'),
+          };
+          summaryLines.push(
+            `Derived 9:16 HTML (${cropMode}${dryRun ? ', dry-run' : ''}): ${sourceTarget.relative} -> ${outputHtmlTarget.relative} (captions ${verticalCaptions.fontSizePx}px, bottom ${verticalCaptions.bottomMarginPx}px).`,
+          );
+        }
+
+        if (wantVideo) {
+          const inVideoTarget = resolveWorkspacePath(scope.cwd, input.inputVideoPath, { folder, label: 'inputVideoPath' });
+          const defaultOutVideo = /(\.[^.]+)$/.test(inVideoTarget.relative)
+            ? inVideoTarget.relative.replace(/(\.[^.]+)$/, '-9x16$1')
+            : `${inVideoTarget.relative}-9x16.mp4`;
+          const outVideoTarget = resolveWorkspacePath(scope.cwd, input?.outputVideoPath ?? defaultOutVideo, { folder, label: 'outputVideoPath' });
+
+          if (dryRun) {
+            const built = buildVerticalCropFfmpegArgs({
+              inputPath: inVideoTarget.absolute,
+              outputPath: outVideoTarget.absolute,
+              width: input?.width,
+              height: input?.height,
+              sourceWidth: input?.sourceWidth,
+              sourceHeight: input?.sourceHeight,
+              crf: input?.crf,
+              bt709: input?.bt709,
+              audioCodec: input?.audioCodec,
+            });
+            details.video = {
+              inputVideoPath: inVideoTarget.relative,
+              outputVideoPath: outVideoTarget.relative,
+              filterGraph: built.filterGraph,
+              args: built.args,
+              crop: built.crop,
+              target: built.target,
+              encoder: built.encoder,
+              bt709: built.bt709,
+              written: false,
+            };
+            summaryLines.push(
+              `Vertical crop dry-run ready: ${inVideoTarget.relative} -> ${outVideoTarget.relative} (${built.filterGraph}).`,
+            );
+          } else {
+            const cropRunner = typeof options.runVerticalCrop === 'function' ? options.runVerticalCrop : runVerticalCrop;
+            const cropped = await cropRunner({
+              inputPath: inVideoTarget.absolute,
+              outputPath: outVideoTarget.absolute,
+              width: input?.width,
+              height: input?.height,
+              sourceWidth: input?.sourceWidth,
+              sourceHeight: input?.sourceHeight,
+              crf: input?.crf,
+              bt709: input?.bt709,
+              preferHardware: input?.preferHardware,
+              audioCodec: input?.audioCodec,
+              ffmpegBin: options.ffmpegBin,
+            });
+            details.video = {
+              inputVideoPath: inVideoTarget.relative,
+              outputVideoPath: outVideoTarget.relative,
+              filterGraph: cropped.filterGraph,
+              args: cropped.args,
+              crop: cropped.crop,
+              target: cropped.target,
+              encoder: cropped.encoder,
+              hardware: Boolean(cropped.hardware),
+              bt709: cropped.bt709,
+              written: true,
+            };
+            summaryLines.push(
+              `Vertical crop complete: ${inVideoTarget.relative} -> ${outVideoTarget.relative} (${cropped.target.width}x${cropped.target.height}, ${cropped.encoder}).`,
+            );
+          }
+        }
+
+        return result([text(summaryLines.join('\n'))], details);
       }
       // ── frame actions (the person's panel) ──
       case 'setup': {

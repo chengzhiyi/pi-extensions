@@ -13,8 +13,17 @@ await rm(dist, { recursive: true, force: true });
 await mkdir(dist, { recursive: true });
 
 const serverFiles = (await readdir(join(root, 'src/server'))).filter((f) => f.endsWith('.js')).sort();
+const serverSet = new Set(serverFiles);
 for (const f of serverFiles) await cp(join(root, 'src/server', f), join(dist, f));
-for (const f of ['frame.html', 'frame.js', 'frame.css']) await cp(join(root, 'src/client', f), join(dist, f));
+
+const clientFiles = (await readdir(join(root, 'src/client')))
+  .filter((f) => /\.(?:html|js|css)$/.test(f))
+  .sort();
+for (const f of clientFiles) {
+  if (serverSet.has(f)) throw new Error(`Duplicate dist filename between src/server and src/client: ${f}`);
+  await cp(join(root, 'src/client', f), join(dist, f));
+}
+
 for (const f of ['icon.svg', 'artwork.svg']) await cp(join(root, 'src/assets', f), join(dist, f));
 
 const files = [];
