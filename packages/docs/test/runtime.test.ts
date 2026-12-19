@@ -1,0 +1,269 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import test from 'node:test';
+import { isHostedPluginManifest, type HostedBroker, type HostedInvocation } from '@chengzhiyi/pi-web-protocol';
+import { stripDocAliasPrefix } from '../src/contract/tools.ts';
+import { buildWorkspaceFileTree } from '../src/model/workspace-tree.ts';
+import { createRuntime } from '../src/runtime/index.ts';
+
+function makeHarness(options: {
+  workspaceList?: (input: Record<string, unknown>) => Promise<{ entries: unknown[]; truncated: boolean }> | { entries: unknown[]; truncated: boolean };
+} = {}) {
+  const stateStore = new Map<string, { revision: number; schema: number; value: unknown }>();
+  const workspaceFiles = new Map<string, { path: string; text: string; hash: string }>();
+
+  const broker: HostedBroker = {
+    async call(method: string, input: unknown) {
+      const arg = (input ?? {}) as Record<string, unknown>;
+      if (method === 'state.read') {
+        const rec = stateStore.get(String(arg.key));
+        return rec ? structuredClone(rec) : null;
+      }
+      if (method === 'state.compareAndSwap') {
+        const key = String(arg.key);
+        const existing = stateStore.get(key);
+        const curRev = existing?.revision ?? 0;
+        if (arg.expectedRevision !== curRev) {
+          throw Object.assign(new Error('CAS conflict'), { status: 409 });
+        }
+        const next = { revision: curRev + 1, schema: Number(arg.schema), value: structuredClone(arg.value) };
+        stateStore.set(key, next);
+        return structuredClone(next);
+      }
+      if (method === 'workspace.read') {
+        const file = workspaceFiles.get(String(arg.path));
+        return file ? { content: file.text, text: file.text, hash: file.hash } : null;
+      }
+      if (method === 'workspace.commit') {
+        const path = String(arg.path);
+        const text = String(arg.text ?? '');
+        const existing = workspaceFiles.get(path);
+        if (arg.expectedHash !== undefined && arg.expectedHash !== null && existing && existing.hash !== arg.expectedHash) {
+          throw Object.assign(new Error('External disk edit conflict'), { status: 409 });
+        }
+        const hash = createHash('sha256').update(Buffer.from(text, 'utf8')).digest('hex');
+        workspaceFiles.set(path, { path, text, hash });
+        return { path, hash };
+      }
+      if (method === 'workspace.list') {
+        if (options.workspaceList) {
+          return await options.workspaceList(arg);
+        }
+        throw Object.assign(new Error('method_denied: workspace.list is not allowed'), {
+          code: 'method_denied',
+          status: 403,
+        });
+      }
+      throw new Error(`Unexpected broker call: ${method}`);
+    },
+  } as HostedBroker;
+
+  const runtime = createRuntime({ pluginId: '@chengzhiyi/pi-docs', version: '0.1.0', generation: 1, broker });
+  let reqSeq = 0;
+  const invoke = async (kind: 'tool' | 'action', action: string, input: Record<string, unknown> = {}) => {
+    const req: HostedInvocation = {
+      requestId: `req-${++reqSeq}`,
+      generation: 1,
+      scope: { cwd: '/tmp/ws', workspaceId: 'ws-1', sessionId: 'sess-1' },
+      kind,
+      action,
+      input,
+    };
+    return (await runtime).invoke(req) as Promise<Record<string, unknown>>;
+  };
+
+  return { runtime, invoke, workspaceFiles };
+}
+
+test('full collaborative workflow: create -> outline/section read -> comment -> agent patch suggestion -> accept -> save -> revert', async () => {
+  const { runtime, invoke, workspaceFiles } = makeHarness();
+  const rt = await runtime;
+  assert.equal((await rt.describe()).tools.length, 6);
+  assert.deepEqual(await rt.health(), { ok: true, schema: 1 });
+
+  // 1. Agent creates a doc
+  const created = await invoke('tool', 'create_tool', {
+    title: 'API Design RFC',
+    markdown: '## Goals\n\nKeep latency low.\n\n## Security\n\nUse strict CSP.',
+  });
+  const docId = String(created.docId);
+  assert.ok(docId);
+  assert.equal(created.link, `doc:${docId}`);
+
+  // 2. Agent reads outline only & section slice
+  const outlineView = await invoke('tool', 'read', { docId, outlineOnly: true });
+  assert.equal('markdown' in outlineView, false);
+  assert.equal((outlineView.outline as unknown[]).length, 2);
+
+  const sectionView = await invoke('tool', 'read', { docId, sectionId: 'sec-2-security' });
+  assert.match(String((sectionView.section as { markdown: string }).markdown), /strict CSP/);
+
+  // 3. Human edits via sync
+  const synced = await invoke('action', 'sync', {
+    docId,
+    markdown: '## Goals\n\nKeep p99 latency under 50ms.\n\n## Security\n\nUse strict CSP.',
+  });
+  assert.equal((synced.doc as { rev: number }).rev, 2);
+
+  // 4. Human adds an inline comment
+  const commented = await invoke('action', 'add_comment', {
+    docId,
+    anchor: { quote: 'Use strict CSP.' },
+    text: 'Please mention zero runtime style tags as well.',
+  });
+  const commentId = (commented.comment as { id: string }).id;
+  assert.ok(commentId.startsWith('cmt-'));
+
+  // 5. Agent proposes a patch via doc_patch — MUST queue a suggestion, NOT overwrite markdown!
+  const patched = await invoke('tool', 'patch', {
+    docId,
+    baseRev: 2,
+    summary: 'Clarify CSP details per comment',
+    ops: [
+      {
+        op: 'replace',
+        target: 'Use strict CSP.',
+        content: 'Use strict CSP with zero runtime `<style>` tags.',
+        reason: 'Addressed inline review comment',
+        commentId,
+      },
+    ],
+  });
+  assert.equal(patched.status, 'suggestions_queued');
+  assert.equal(patched.applied, false);
+  const suggestionId = (patched.suggestionIds as string[])[0]!;
+
+  // Verify markdown was NOT silently modified
+  const beforeAccept = await invoke('action', 'get', { docId });
+  assert.equal((beforeAccept.doc as { markdown: string }).markdown, '## Goals\n\nKeep p99 latency under 50ms.\n\n## Security\n\nUse strict CSP.');
+
+  // 6. Agent replies to the inline comment
+  const replyRes = await invoke('tool', 'comment_reply', {
+    docId,
+    commentId,
+    text: 'Proposed a suggestion expanding the CSP section.',
+    resolve: true,
+  });
+  assert.equal(replyRes.status, 'resolved');
+
+  // 7. Human accepts the suggestion -> markdown updates and rev increments
+  const accepted = await invoke('action', 'resolve_suggestion', {
+    docId,
+    suggestionId,
+    decision: 'accept',
+  });
+  assert.equal(accepted.appliedCount, 1);
+  const acceptedDoc = accepted.doc as { rev: number; markdown: string };
+  assert.equal(acceptedDoc.rev, 3);
+  assert.match(acceptedDoc.markdown, /zero runtime `<style>` tags/);
+
+  // 8. Save to workspace .md file
+  const saved = await invoke('action', 'save', { docId, path: 'docs/api-rfc.md' });
+  assert.equal((saved.saved as { path: string }).path, 'docs/api-rfc.md');
+  assert.ok(workspaceFiles.has('docs/api-rfc.md'));
+  assert.match(workspaceFiles.get('docs/api-rfc.md')!.text, /zero runtime `<style>` tags/);
+
+  // 9. Revert back to rev 2
+  const reverted = await invoke('action', 'revert', { docId });
+  const revertedDoc = reverted.doc as { rev: number; markdown: string };
+  assert.equal(revertedDoc.rev, 4);
+  assert.equal(revertedDoc.markdown, '## Goals\n\nKeep p99 latency under 50ms.\n\n## Security\n\nUse strict CSP.');
+
+  // 10. Human-only actions are strictly rejected for agent tools
+  await assert.rejects(
+    () => invoke('tool', 'resolve_suggestion', { docId, decision: 'accept_all' }),
+    (err: unknown) => (err as { status?: number; reason?: string }).status === 403 && (err as { reason?: string }).reason === 'human_only',
+  );
+});
+
+test('open workspace .md file imports cleanly and tracks diskHash', async () => {
+  const { invoke, workspaceFiles } = makeHarness();
+  const initial = '# Project Plan\n\n## Phase 1\n\nShip docs plugin.\n';
+  workspaceFiles.set('docs/plan.md', {
+    path: 'docs/plan.md',
+    text: initial,
+    hash: createHash('sha256').update(Buffer.from(initial, 'utf8')).digest('hex'),
+  });
+
+  const opened = await invoke('action', 'open', { path: 'docs/plan.md' });
+  const doc = opened.doc as { docId: string; title: string; path: string; savedRev: number };
+  assert.equal(doc.title, 'Project Plan');
+  assert.equal(doc.path, 'docs/plan.md');
+  assert.equal(doc.savedRev, 1);
+});
+
+test('list_workspace_files returns filtered doc entries when workspace.list is supported', async () => {
+  let receivedInput: Record<string, unknown> | null = null;
+  const { invoke } = makeHarness({
+    workspaceList: (arg) => {
+      receivedInput = arg;
+      return {
+        entries: [
+          { path: 'README.md', name: 'README.md', kind: 'file', bytes: 120 },
+          { path: 'docs', name: 'docs', kind: 'dir' },
+          { path: 'docs/architecture.md', name: 'architecture.md', kind: 'file', bytes: 420 },
+          { path: 'notes/draft.pidoc', name: 'draft.pidoc', kind: 'file', bytes: 88 },
+          { path: '.env', name: '.env', kind: 'file', bytes: 32 },
+          { path: 'assets/logo.png', name: 'logo.png', kind: 'file', bytes: 2048 },
+        ],
+        truncated: true,
+      };
+    },
+  });
+
+  const res = await invoke('action', 'list_workspace_files', { maxDepth: 9, maxEntries: 999 });
+  assert.deepEqual(receivedInput, { maxDepth: 4, maxEntries: 500 });
+  assert.equal(res.supported, true);
+  assert.equal(res.truncated, true);
+  const entries = res.entries as Array<{ path: string; kind: string }>;
+  assert.deepEqual(
+    entries.map((e) => e.path),
+    ['README.md', 'docs', 'docs/architecture.md', 'notes/draft.pidoc'],
+  );
+
+  // Verify tree grouping & instant search filtering
+  const tree = buildWorkspaceFileTree(entries as Array<{ path: string; name: string; kind: 'file' | 'dir' }>);
+  assert.deepEqual(
+    tree.map((n) => `${n.kind}:${n.path}`),
+    ['dir:docs', 'dir:notes', 'file:README.md'],
+  );
+  const filtered = buildWorkspaceFileTree(entries as Array<{ path: string; name: string; kind: 'file' | 'dir' }>, 'arch');
+  assert.equal(filtered.length, 1);
+  assert.equal(filtered[0]!.path, 'docs');
+  assert.equal(filtered[0]!.children[0]!.path, 'docs/architecture.md');
+});
+
+test('list_workspace_files degrades gracefully on method_denied from older hosts', async () => {
+  const { invoke } = makeHarness();
+  const res = await invoke('action', 'list_workspace_files', { maxDepth: 4, maxEntries: 500 });
+  assert.deepEqual(res, {
+    supported: false,
+    entries: [],
+    truncated: false,
+  });
+});
+
+test('stripDocAliasPrefix strips leading doc: alias and runtime accepts aliased docId safely', async () => {
+  assert.equal(stripDocAliasPrefix('doc:abc12345'), 'abc12345');
+  assert.equal(stripDocAliasPrefix('abc12345'), 'abc12345');
+  assert.equal(stripDocAliasPrefix('  doc:spec-01  '), 'spec-01');
+
+  const { invoke } = makeHarness();
+  const created = await invoke('tool', 'create_tool', {
+    title: 'Alias Test',
+    markdown: '# Alias Test\n\nBody.',
+  });
+  const docId = String(created.docId);
+
+  const fetched = await invoke('action', 'get', { docId: `doc:${docId}` });
+  assert.equal((fetched.doc as { docId: string }).docId, docId);
+
+  await assert.rejects(
+    () => invoke('action', 'get', { docId: 'other:prefix' }),
+    (err: unknown) => (err as { status?: number; reason?: string }).status === 400 && (err as { reason?: string }).reason === 'invalid_input',
+  );
+
+  const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
+  assert.equal(isHostedPluginManifest(pkg.piWebapp), true);
+});

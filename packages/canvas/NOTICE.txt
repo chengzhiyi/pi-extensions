@@ -1,0 +1,4 @@
+@chengzhiyi/pi-canvas bundles the following open-source libraries (all MIT-licensed):
+
+- @xyflow/react (https://github.com/xyflow/xyflow) — MIT License
+- react / react-dom (https://github.com/facebook/react) — MIT License
