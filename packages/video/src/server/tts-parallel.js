@@ -7,6 +7,11 @@ import { createHash, randomBytes } from 'node:crypto';
 import { mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { mergeAudioProfile, resolveLineTtsProfile, toSpokenText } from './audio-profile.js';
+import {
+  assertGoogleCloudAdcOnly,
+  googleCloudGeminiTtsProvider,
+  googleVertexGeminiTtsProvider,
+} from './google-cloud-tts.js';
 
 export const DEFAULT_TTS_WORKERS = 5;
 export const MIN_TTS_WORKERS = 1;
@@ -39,8 +44,8 @@ function sanitizeSegment(raw, fallback) {
 /**
  * Deterministic SHA-256 content hash over synthesis parameters.
  */
-export function computeTtsCacheKey({ provider, model, voiceId, rate, pitch, stylePrompt, spokenText }) {
-  const payload = JSON.stringify([
+export function computeTtsCacheKey({ provider, model, voiceId, languageCode, rate, pitch, stylePrompt, spokenText }) {
+  const fields = [
     String(provider ?? 'default'),
     String(model ?? ''),
     String(voiceId ?? 'default'),
@@ -48,7 +53,11 @@ export function computeTtsCacheKey({ provider, model, voiceId, rate, pitch, styl
     Number.isFinite(Number(pitch)) ? Number(pitch) : 0,
     String(stylePrompt ?? ''),
     String(spokenText ?? ''),
-  ]);
+  ];
+  if (typeof languageCode === 'string' && languageCode.trim()) {
+    fields.push(`lang:${languageCode.trim()}`);
+  }
+  const payload = JSON.stringify(fields);
   return createHash('sha256').update(payload).digest('hex');
 }
 
@@ -86,7 +95,15 @@ export function validateWavBuffer(input) {
  */
 export function isTransientTtsError(error) {
   if (!error || typeof error !== 'object') return false;
-  if (error.retryable === false || error.code === 'invalid_wav' || error.code === 'unknown_tts_provider') return false;
+  if (
+    error.retryable === false ||
+    error.code === 'invalid_wav' ||
+    error.code === 'unknown_tts_provider' ||
+    error.code === 'ai_studio_forbidden' ||
+    error.code === 'adc_auth_failed'
+  ) {
+    return false;
+  }
   const statusCode = error.statusCode ?? error.status ?? error.response?.status;
   if (typeof statusCode === 'number' && Number.isFinite(statusCode)) {
     return TRANSIENT_STATUS_CODES.has(statusCode);
@@ -109,6 +126,7 @@ async function httpJsonTtsProvider(req) {
       statusCode: 400,
     });
   }
+  assertGoogleCloudAdcOnly(cfg, { endpoint, providerName: req.provider });
   const timeoutMs = Number.isFinite(Number(cfg.timeoutMs)) ? Math.max(1000, Number(cfg.timeoutMs)) : 30_000;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(Object.assign(new Error('TTS request timed out'), { name: 'TimeoutError', code: 'ETIMEDOUT' })), timeoutMs);
@@ -140,6 +158,8 @@ async function httpJsonTtsProvider(req) {
 export function createTtsProviderRegistry(initial = {}) {
   const providers = new Map();
   providers.set('http-json', httpJsonTtsProvider);
+  providers.set('google-cloud-gemini-tts', googleCloudGeminiTtsProvider);
+  providers.set('google-vertex-gemini-tts', googleVertexGeminiTtsProvider);
   for (const [name, fn] of Object.entries(initial)) {
     if (typeof fn === 'function') providers.set(name, fn);
   }
@@ -208,17 +228,38 @@ async function writeWavAtomically(targetPath, rawAudio) {
   }
 }
 
-function resolveAdapter(providerName, synthesizeLine, providers) {
+function resolveAdapter(providerName, synthesizeLine, providers, providerConfig) {
+  assertGoogleCloudAdcOnly(providerConfig, { providerName });
   if (typeof synthesizeLine === 'function') return synthesizeLine;
+
+  const effectiveName =
+    providerName === 'default' &&
+    typeof (providerConfig?.provider ?? providerConfig?.defaultProvider) === 'string' &&
+    (providerConfig.provider ?? providerConfig.defaultProvider).trim() &&
+    (providerConfig.provider ?? providerConfig.defaultProvider).trim() !== 'default'
+      ? (providerConfig.provider ?? providerConfig.defaultProvider).trim()
+      : providerName;
+
+  assertGoogleCloudAdcOnly(providerConfig, { providerName: effectiveName });
+
   if (providers && typeof providers.get === 'function') {
-    const found = providers.get(providerName);
+    const found = providers.get(effectiveName);
     if (typeof found === 'function') return found;
-  } else if (providers && typeof providers === 'object' && typeof providers[providerName] === 'function') {
-    return providers[providerName];
+  } else if (providers && typeof providers === 'object' && typeof providers[effectiveName] === 'function') {
+    return providers[effectiveName];
   }
-  const globalFound = defaultRegistry.get(providerName);
+  const globalFound = defaultRegistry.get(effectiveName);
   if (typeof globalFound === 'function') return globalFound;
-  throw Object.assign(new Error(`Unknown TTS provider "${providerName}". Register a provider or pass synthesizeLine.`), {
+
+  const available = [
+    ...(providers && typeof providers.list === 'function' ? providers.list() : []),
+    ...defaultRegistry.list(),
+  ];
+  const uniqueAvailable = [...new Set(available)].sort();
+  const hint = effectiveName === 'default'
+    ? `No default TTS provider configured. Set audioProfile.tts.provider (or providerConfig.provider) to one of: ${uniqueAvailable.join(', ')}.`
+    : `Unknown TTS provider "${effectiveName}". Available built-in providers: ${uniqueAvailable.join(', ')}. Register a custom provider or pass synthesizeLine.`;
+  throw Object.assign(new Error(hint), {
     code: 'unknown_tts_provider',
     statusCode: 400,
     retryable: false,
@@ -307,6 +348,7 @@ export async function synthesizeLinesParallel(options) {
       provider: lineProfile.tts.provider,
       model: lineProfile.tts.model,
       voiceId: lineProfile.tts.voiceId,
+      languageCode: lineProfile.tts.languageCode || '',
       rate: lineProfile.tts.rate,
       pitch: lineProfile.tts.pitch,
       stylePrompt: lineProfile.tts.stylePrompt,
@@ -358,7 +400,7 @@ export async function synthesizeLinesParallel(options) {
       return;
     }
 
-    const adapter = resolveAdapter(task.synthParams.provider, options?.synthesizeLine, options?.providers);
+    const adapter = resolveAdapter(task.synthParams.provider, options?.synthesizeLine, options?.providers, options?.providerConfig);
     let attempts = 0;
     let output;
     for (;;) {

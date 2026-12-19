@@ -88,7 +88,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
       - name: Sync confirmed release versions to main
-        if: steps.release.outputs.published == 'true'
+        if: always() && steps.release.outputs.published == 'true'
         run: |
           pnpm install --lockfile-only --ignore-scripts
           git config user.name "github-actions[bot]"
@@ -102,3 +102,8 @@ jobs:
           fi
         # GITHUB_TOKEN pushes do not trigger another workflow. Fingerprints
         # also exclude version and receipt metadata to avoid release loops.
+      - name: Fail if any package publication failed
+        if: always() && steps.release.outputs.has_failures == 'true'
+        run: |
+          echo "::error::One or more packages failed to publish (status=${{ steps.release.outputs.status }}). Confirmed releases were still synced to main; inspect artifacts/release/publication-result.json and GITHUB_STEP_SUMMARY for details."
+          exit 1

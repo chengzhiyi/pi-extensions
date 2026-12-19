@@ -362,10 +362,10 @@ try {
   await stage.locator('canvas').press('Control+j');
   await page.waitForFunction(() => window.__hostEvents.includes('pointerActivity') && window.__hostEvents.includes('toggleComposer'), undefined, { timeout: 5_000 });
 
-  // 2a-2. Verify sculpted primitives are exposed in the grouped Add menu
+  // 2a-2. Verify sculpted & narrative/screen primitives are exposed in the grouped Add menu
   await stage.locator('[data-action="open-add-menu"]').click();
-  for (const sculpted of ['roundedBox', 'extrude', 'lathe', 'tube']) {
-    await stage.locator(`[data-add-type="${sculpted}"]`).waitFor({ state: 'visible', timeout: 5_000 });
+  for (const primType of ['roundedBox', 'extrude', 'lathe', 'tube', 'photoPlate', 'displaySurface', 'macWindow', 'macFolder', 'mascot']) {
+    await stage.locator(`[data-add-type="${primType}"]`).waitFor({ state: 'visible', timeout: 5_000 });
   }
   await stage.locator('[data-add-type="roundedBox"]').click();
   await stage.locator('.pi3d-root[data-object-count="1"]').waitFor({ state: 'attached', timeout: 5_000 });

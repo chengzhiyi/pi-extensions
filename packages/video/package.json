@@ -38,6 +38,7 @@
       "panels",
       "jobs",
       "browser.frames",
+      "browser.media",
       "tool.images"
     ],
     "display": {
@@ -72,6 +73,7 @@
       }
     },
     "browser": {
+      "media": true,
       "frames": [
         "studio"
       ],
@@ -79,6 +81,52 @@
         "microphone",
         "clipboard-write",
         "fullscreen"
+      ]
+    },
+    "workspace": {
+      "files": [
+        {
+          "extension": ".pi3d",
+          "binary": false,
+          "maxBytes": 4194304,
+          "createDirectory": "videos"
+        },
+        {
+          "extension": ".json",
+          "binary": false,
+          "maxBytes": 4194304,
+          "createDirectory": "videos"
+        },
+        {
+          "extension": ".vtt",
+          "binary": false,
+          "maxBytes": 2097152,
+          "createDirectory": "videos"
+        },
+        {
+          "extension": ".srt",
+          "binary": false,
+          "maxBytes": 2097152,
+          "createDirectory": "videos"
+        },
+        {
+          "extension": ".ass",
+          "binary": false,
+          "maxBytes": 2097152,
+          "createDirectory": "videos"
+        },
+        {
+          "extension": ".wav",
+          "binary": true,
+          "maxBytes": 67108864,
+          "createDirectory": "videos"
+        },
+        {
+          "extension": ".mp4",
+          "binary": true,
+          "maxBytes": 67108864,
+          "createDirectory": "videos"
+        }
       ]
     },
     "runtime": {

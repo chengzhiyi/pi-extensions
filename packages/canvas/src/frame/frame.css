@@ -291,6 +291,55 @@ body,
   flex-shrink: 0;
 }
 
+.pc-impact-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 10px;
+  border-top: 1px solid var(--pc-border);
+  background: color-mix(in srgb, var(--pc-accent) 9%, var(--pc-surface));
+  color: var(--pc-text);
+  font-size: 11.5px;
+  flex-shrink: 0;
+}
+
+.pc-prod-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 4px 8px;
+  border-top: 1px solid var(--pc-border);
+  background: color-mix(in srgb, var(--pc-accent) 5%, var(--pc-surface));
+  flex-shrink: 0;
+}
+
+.pc-prod-meta,
+.pc-prod-jumps {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.pc-pill-shot {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--pc-accent);
+  background: color-mix(in srgb, var(--pc-accent) 14%, transparent);
+}
+
+.pc-pill-jump {
+  color: var(--pc-accent);
+  background: var(--pc-surface);
+}
+
+.pc-pill-jump:hover {
+  background: color-mix(in srgb, var(--pc-accent) 14%, var(--pc-surface));
+  border-color: var(--pc-accent);
+}
+
 .pc-main {
   flex: 1;
   min-height: 0;

@@ -140,6 +140,11 @@ test('package.json piWebapp manifest passes isHostedPluginManifest and default e
   const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
   assert.equal(isHostedPluginManifest(pkg.piWebapp), true);
   assert.equal('piWebappCatalog' in pkg, false);
+  assert.ok(pkg.piWebapp.capabilities.includes('browser.media'));
+  assert.equal(pkg.piWebapp.browser.media, true);
+  const exts = pkg.piWebapp.workspace.files.map((f: { extension: string }) => f.extension);
+  assert.ok(exts.includes('.pi3d'));
+  assert.ok(exts.includes('.json'));
 
   const { broker } = createMockBroker();
   const runtime = await createRuntime({ pluginId: '@chengzhiyi/pi-canvas', version: '0.1.0', generation: 1, broker });
@@ -197,5 +202,51 @@ test('list_workspace_files returns filtered .canvas files when workspace.list is
     res.entries.map((e) => e.path),
     ['canvases/board.canvas'],
   );
+  await runtime.dispose?.();
+});
+
+test('runtime reads .pi3d/.json assets and evaluates production_impact against workspace production.json', async () => {
+  const { broker, files } = createMockBroker();
+  const sceneJson = JSON.stringify({ schema: 1, title: 'Opening Stage', objects: [] });
+  const manifestJson = JSON.stringify({
+    schema: 'pi-production/v1',
+    scenes: [{ sceneId: 'scene-1', title: 'Opening', scene3dPath: 'scenes/opening.pi3d', cameraIds: ['cam-1'] }],
+    shots: [{ shotId: 'shot-01', sceneId: 'scene-1', canvasNodeId: 'n-shot-1', cameraId: 'cam-1', startSec: 0, endSec: 4, lineIds: ['L01'], lockedByHuman: false, revision: 1 }],
+    lines: [{ lineId: 'L01', characterId: 'char-1', shotId: 'shot-01', text: 'Opening narration', audioId: 'aud-1', lockedByHuman: false }],
+    audio: [{ audioId: 'aud-1', lineId: 'L01', path: 'audio/L01.mp3', sha256: 'abc', durationSec: 3.5 }],
+  });
+  files.set('scenes/opening.pi3d', { text: sceneJson, hash: createHash('sha256').update(sceneJson).digest('hex') });
+  files.set('production.json', { text: manifestJson, hash: createHash('sha256').update(manifestJson).digest('hex') });
+
+  const runtime = await createRuntime({ pluginId: '@chengzhiyi/pi-canvas', version: '0.1.0', generation: 1, broker });
+
+  const sceneAsset = (await runtime.invoke(makeReq('action', 'read_asset', { path: 'scenes/opening.pi3d' }))) as {
+    path: string;
+    mime: string;
+    text: string;
+  };
+  assert.equal(sceneAsset.path, 'scenes/opening.pi3d');
+  assert.equal(sceneAsset.mime, 'application/json');
+  assert.match(sceneAsset.text, /Opening Stage/);
+
+  const created = (await runtime.invoke(
+    makeReq('tool', 'create', {
+      title: 'Linked Studio',
+      nodes: [
+        { id: 'n-script', type: 'text', text: '[line:L01] Revised hook', 'x-pi': { role: 'script', lineIds: ['L01'] } },
+        { id: 'n-shot-1', type: 'file', file: 'scenes/opening.pi3d', 'x-pi': { role: 'shot', shotId: 'shot-01', sceneId: 'scene-1', scene3dPath: 'scenes/opening.pi3d', lineIds: ['L01'] } },
+      ],
+    }),
+  )) as { canvasId: string };
+
+  const impactRes = (await runtime.invoke(
+    makeReq('action', 'production_impact', { canvasId: created.canvasId, changedNodeIds: ['n-script'] }),
+  )) as { manifestLoaded: boolean; impact: { affectedLineIds: string[]; affectedAudioIds: string[]; affectedShotIds: string[]; affectedSceneIds: string[] } };
+  assert.equal(impactRes.manifestLoaded, true);
+  assert.deepEqual(impactRes.impact.affectedLineIds, ['L01']);
+  assert.deepEqual(impactRes.impact.affectedAudioIds, ['aud-1']);
+  assert.deepEqual(impactRes.impact.affectedShotIds, ['shot-01']);
+  assert.deepEqual(impactRes.impact.affectedSceneIds, ['scene-1']);
+
   await runtime.dispose?.();
 });

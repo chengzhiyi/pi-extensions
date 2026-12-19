@@ -13,6 +13,7 @@ export type {
   HostedWorkspaceListResult,
 } from "./hosted.js";
 export * from "./declarative-ui.js";
+export * from "./production-links.js";
 import type { WebInteraction } from "./interactions.js";
 
 export const WEB_API_VERSION = 1 as const;

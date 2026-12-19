@@ -441,3 +441,103 @@ void badPanel;
     await rm(scratchDir, { recursive: true, force: true });
   }
 });
+
+test("production-links: normalize, incremental computeChangeImpact, and lockedByHuman-safe snapshot rollback", async () => {
+  const {
+    PRODUCTION_MANIFEST_SCHEMA,
+    normalizeProductionManifest,
+    isProductionManifest,
+    computeChangeImpact,
+    createManifestSnapshot,
+    rollbackManifestSnapshot,
+    hashProductionText,
+  } = await import("../dist/index.js");
+
+  const raw = {
+    projectId: "proj-01",
+    title: "Demo Short Film",
+    docs: [{ docId: "doc-script", path: "./docs/script.md", role: "script" }],
+    characters: [
+      { characterId: "char-a", name: "Narrator", docRef: "doc:doc-script", voiceProfileId: "voice-1" },
+      { characterId: "char-b", name: "Guest", docRef: "doc:doc-script", voiceProfileId: "voice-2" },
+    ],
+    scenes: [
+      { sceneId: "scene-1", title: "Opening", scene3dPath: "scenes/opening.pi3d", canvasNodeId: "grp-1", cameraIds: ["cam-wide", "cam-close"] },
+      { sceneId: "scene-2", title: "Finale", scene3dPath: "scenes/finale.pi3d", canvasNodeId: "grp-2", cameraIds: ["cam-end"] },
+    ],
+    shots: [
+      { shotId: "shot-01", sceneId: "scene-1", canvasNodeId: "node-s1", cameraId: "cam-wide", startSec: 0, endSec: 4, lineIds: ["L01"], lockedByHuman: false, revision: 1 },
+      { shotId: "shot-02", sceneId: "scene-1", canvasNodeId: "node-s2", cameraId: "cam-close", startSec: 4, endSec: 8, lineIds: ["L02"], lockedByHuman: true, revision: 2 },
+      { shotId: "shot-03", sceneId: "scene-2", canvasNodeId: "node-s3", cameraId: "cam-end", startSec: 8, endSec: 12, lineIds: ["L03"], lockedByHuman: false, revision: 1 },
+    ],
+    lines: [
+      { lineId: "L01", characterId: "char-a", shotId: "shot-01", text: "Hello world.", audioId: "aud-1", lockedByHuman: false },
+      { lineId: "L02", characterId: "char-a", shotId: "shot-02", text: "Locked line.", audioId: "aud-2", lockedByHuman: true },
+      { lineId: "L03", characterId: "char-b", shotId: "shot-03", text: "Closing thought.", audioId: "aud-3", lockedByHuman: false },
+    ],
+    audio: [
+      { audioId: "aud-1", lineId: "L01", path: "audio/L01.mp3", sha256: "aaa", durationSec: 3.6 },
+      { audioId: "aud-2", lineId: "L02", path: "audio/L02.mp3", sha256: "bbb", durationSec: 3.9 },
+      { audioId: "aud-3", lineId: "L03", path: "audio/L03.mp3", sha256: "ccc", durationSec: 4.0 },
+    ],
+  };
+
+  const manifest = normalizeProductionManifest(raw);
+  assert.equal(manifest.schema, PRODUCTION_MANIFEST_SCHEMA);
+  assert.equal(isProductionManifest(manifest), true);
+  assert.equal(manifest.docs[0].path, "docs/script.md");
+  assert.equal(manifest.lines[0].textHash, hashProductionText("Hello world."));
+
+  // Editing 1 line (L01) pinpoints ONLY shot-01, aud-1, and scene-1 (never touches shot-03/scene-2/aud-3)
+  const lineImpact = computeChangeImpact(manifest, { changedLineIds: ["L01"] });
+  assert.deepEqual(lineImpact.affectedLineIds, ["L01"]);
+  assert.deepEqual(lineImpact.affectedAudioIds, ["aud-1"]);
+  assert.deepEqual(lineImpact.affectedShotIds, ["shot-01"]);
+  assert.deepEqual(lineImpact.affectedSceneIds, ["scene-1"]);
+  assert.deepEqual(lineImpact.humanLockedSkipped, []);
+  assert.ok(lineImpact.recommendedActions.some(a => a.action === "regenerate-tts"));
+  assert.ok(lineImpact.recommendedActions.some(a => a.action === "rerender-scene"));
+
+  // Editing char-a skips locked line L02 and affects only unlocked L01
+  const charImpact = computeChangeImpact(manifest, { changedCharacterIds: ["char-a"] });
+  assert.deepEqual(charImpact.affectedLineIds, ["L01"]);
+  assert.deepEqual(charImpact.affectedAudioIds, ["aud-1"]);
+  assert.deepEqual(charImpact.affectedShotIds, ["shot-01"]);
+  assert.equal(charImpact.humanLockedSkipped.some(s => s.kind === "line" && s.id === "L02"), true);
+
+  // Editing scene-1 skips locked shot-02 and affects only unlocked shot-01
+  const sceneImpact = computeChangeImpact(manifest, { changedSceneIds: ["scene-1"] });
+  assert.deepEqual(sceneImpact.affectedShotIds, ["shot-01"]);
+  assert.deepEqual(sceneImpact.affectedLineIds, []);
+  assert.equal(sceneImpact.humanLockedSkipped.some(s => s.kind === "shot" && s.id === "shot-02"), true);
+
+  // Snapshot & rollback respects lockedByHuman protection
+  const withSnap = createManifestSnapshot(manifest, "Before Gate 2", { snapshotId: "snap-gate-2", createdAt: 1000 });
+  assert.equal(withSnap.snapshots.length, 1);
+
+  const mutated = normalizeProductionManifest({
+    ...withSnap,
+    shots: withSnap.shots.map(s =>
+      s.shotId === "shot-01"
+        ? { ...s, cameraId: "cam-alt", revision: 9 }
+        : s.shotId === "shot-02"
+          ? { ...s, cameraId: "cam-human-locked", lockedByHuman: true, revision: 5 }
+          : s,
+    ),
+    lines: withSnap.lines.map(l =>
+      l.lineId === "L01"
+        ? { ...l, text: "Changed draft" }
+        : l.lineId === "L02"
+          ? { ...l, text: "Human refined locked line", lockedByHuman: true }
+          : l,
+    ),
+  });
+
+  const rolledBack = rollbackManifestSnapshot(mutated, "snap-gate-2");
+  // Unlocked shot-01 & L01 rolled back to snapshot values
+  assert.equal(rolledBack.shots.find(s => s.shotId === "shot-01")?.cameraId, "cam-wide");
+  assert.equal(rolledBack.lines.find(l => l.lineId === "L01")?.text, "Hello world.");
+  // Human-locked shot-02 & L02 preserved untouched!
+  assert.equal(rolledBack.shots.find(s => s.shotId === "shot-02")?.cameraId, "cam-human-locked");
+  assert.equal(rolledBack.lines.find(l => l.lineId === "L02")?.text, "Human refined locked line");
+});

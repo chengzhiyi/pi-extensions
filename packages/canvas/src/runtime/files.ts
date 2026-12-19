@@ -22,6 +22,8 @@ interface AssetRule {
 const ASSET_RULES: Record<string, AssetRule> = {
   '.md': { binary: false, maxBytes: 4 * 1024 * 1024, mime: 'text/markdown' },
   '.svg': { binary: false, maxBytes: 4 * 1024 * 1024, mime: 'image/svg+xml' },
+  '.pi3d': { binary: false, maxBytes: 4 * 1024 * 1024, mime: 'application/json' },
+  '.json': { binary: false, maxBytes: 4 * 1024 * 1024, mime: 'application/json' },
   '.png': { binary: true, maxBytes: 32 * 1024 * 1024, mime: 'image/png' },
   '.jpg': { binary: true, maxBytes: 32 * 1024 * 1024, mime: 'image/jpeg' },
   '.webp': { binary: true, maxBytes: 32 * 1024 * 1024, mime: 'image/webp' },

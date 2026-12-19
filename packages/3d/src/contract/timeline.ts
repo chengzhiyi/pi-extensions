@@ -7,6 +7,10 @@
  * (`breathe`, `autoBlink`), timeline event drivers, and deterministic constraints.
  */
 import {
+  evaluateSceneActingAt,
+  type EvaluatedActingActorState,
+} from './acting.ts';
+import {
   clamp,
   evaluateAutoBlink,
   evaluateEventEnvelope,
@@ -66,6 +70,14 @@ export interface EvaluatedSceneFrame {
   emissiveIntensities: Record<string, number>;
   /** Event-driven light intensity overrides keyed by lightId. */
   lightIntensities: Record<string, number>;
+  /** Evaluated displaySpace boundary crossing progress (`0..1`) keyed by actor objectId. */
+  crossProgress: Record<string, number>;
+  /** Evaluated displaySurface virtual hour of day (`0..24`) keyed by screen objectId. */
+  displayTimeOfDay: Record<string, number>;
+  /** Evaluated typewriter progress (`0..1`) keyed by `"<screenId>"` or `"<screenId>::<windowId>"`. */
+  typingProgress: Record<string, number>;
+  /** Evaluated declarative character acting & bipedal locomotion states keyed by objectId. */
+  acting: Record<string, EvaluatedActingActorState>;
 }
 
 /**
@@ -413,12 +425,26 @@ function evaluateSceneCore(
   const visibilityOverrides: Record<string, boolean> = {};
   const emissiveIntensities: Record<string, number> = {};
   const lightIntensities: Record<string, number> = {};
+  const crossProgress: Record<string, number> = {};
+  const displayTimeOfDay: Record<string, number> = {};
+  const typingProgress: Record<string, number> = {};
   const objSpecById = new Map<string, (typeof scene.objects)[number]>();
   const lightSpecById = new Map<string, (typeof scene.lights)[number]>();
   for (const light of scene.lights) lightSpecById.set(light.id, light);
 
   for (const obj of scene.objects) {
     objSpecById.set(obj.id, obj);
+    if (obj.displaySpace) {
+      crossProgress[obj.id] =
+        obj.displaySpace.crossProgress !== undefined
+          ? clamp(obj.displaySpace.crossProgress, 0, 1)
+          : obj.displaySpace.mode === 'outside'
+            ? 1
+            : 0;
+    }
+    if (obj.displaySurface?.timeOfDay !== undefined) {
+      displayTimeOfDay[obj.id] = obj.displaySurface.timeOfDay;
+    }
     objects[obj.id] = {
       position: [...obj.position],
       rotation: [...obj.rotation],
@@ -684,6 +710,18 @@ function evaluateSceneCore(
       morphWeights[track.targetId] = clamp(sampled, 0, 1);
       continue;
     }
+    if (track.property === 'crossProgress' && typeof sampled === 'number') {
+      crossProgress[track.targetId] = clamp(sampled, 0, 1);
+      continue;
+    }
+    if (track.property === 'displayTimeOfDay' && typeof sampled === 'number') {
+      displayTimeOfDay[track.targetId] = ((sampled % 24) + 24) % 24;
+      continue;
+    }
+    if (track.property === 'typingProgress' && typeof sampled === 'number') {
+      typingProgress[track.targetId] = clamp(sampled, 0, 1);
+      continue;
+    }
 
     const target = objects[track.targetId] ?? ensureSubNodeTarget(track.targetId);
     if (!target) continue;
@@ -808,6 +846,33 @@ function evaluateSceneCore(
           }
           continue;
         }
+        if (act.property === 'crossProgress') {
+          const prev = crossProgress[act.targetId] ?? 0;
+          if (typeof act.delta === 'number') {
+            crossProgress[act.targetId] = clamp(prev + act.delta * env, 0, 1);
+          } else if (typeof act.value === 'number') {
+            crossProgress[act.targetId] = clamp(prev + (act.value - prev) * env, 0, 1);
+          }
+          continue;
+        }
+        if (act.property === 'displayTimeOfDay') {
+          const prev = displayTimeOfDay[act.targetId] ?? 12;
+          if (typeof act.delta === 'number') {
+            displayTimeOfDay[act.targetId] = ((prev + act.delta * env) % 24 + 24) % 24;
+          } else if (typeof act.value === 'number') {
+            displayTimeOfDay[act.targetId] = ((prev + (act.value - prev) * env) % 24 + 24) % 24;
+          }
+          continue;
+        }
+        if (act.property === 'typingProgress') {
+          const prev = typingProgress[act.targetId] ?? 0;
+          if (typeof act.delta === 'number') {
+            typingProgress[act.targetId] = clamp(prev + act.delta * env, 0, 1);
+          } else if (typeof act.value === 'number') {
+            typingProgress[act.targetId] = clamp(prev + (act.value - prev) * env, 0, 1);
+          }
+          continue;
+        }
 
         const target = objects[act.targetId] ?? ensureSubNodeTarget(act.targetId);
         if (!target) continue;
@@ -865,6 +930,46 @@ function evaluateSceneCore(
     }
   }
 
+  // Pass 5b: Evaluate declarative character acting & bipedal locomotion (`scene.characters` / `scene.acting`)
+  const acting = evaluateSceneActingAt(scene.characters, scene.acting, time);
+  const profileByObjId = new Map<string, NonNullable<Scene3DDocument['characters']>[number]>();
+  for (const ch of scene.characters ?? []) {
+    profileByObjId.set(ch.objectId, ch);
+  }
+  for (const [objId, actorState] of Object.entries(acting)) {
+    const objTr = objects[objId];
+    if (objTr && actorState.locomotion) {
+      objTr.position = [...actorState.locomotion.rootPosition] as Vec3;
+      objTr.rotation = [...actorState.locomotion.rootRotation] as Vec3;
+    }
+    const profile = profileByObjId.get(objId);
+    for (const [partKey, offset] of Object.entries(actorState.partOffsets)) {
+      const mapped = profile?.channels?.[partKey] ?? `${objId}::${partKey}`;
+      const subTarget = ensureSubNodeTarget(mapped);
+      if (subTarget) {
+        subTarget.position = [
+          subTarget.position[0] + offset.position[0],
+          subTarget.position[1] + offset.position[1],
+          subTarget.position[2] + offset.position[2],
+        ];
+        subTarget.rotation = [
+          subTarget.rotation[0] + offset.rotation[0],
+          subTarget.rotation[1] + offset.rotation[1],
+          subTarget.rotation[2] + offset.rotation[2],
+        ];
+        subTarget.scale = [
+          subTarget.scale[0] * offset.scale[0],
+          subTarget.scale[1] * offset.scale[1],
+          subTarget.scale[2] * offset.scale[2],
+        ];
+      }
+    }
+    for (const [morphKey, weight] of Object.entries(actorState.morphWeights)) {
+      const fullKey = normalizeMorphTargetKey(objId, morphKey);
+      morphWeights[fullKey] = clamp(Math.max(morphWeights[fullKey] ?? 0, weight), 0, 1);
+    }
+  }
+
   // Pass 6: Solve deterministic scene-object constraints (`spring`, `lookAt`, `twoBoneIk`)
   if (!skipConstraints && scene.constraints && scene.constraints.length > 0) {
     const sampleDrive = (objectId: string, t: number): SpringSampleInput => {
@@ -885,6 +990,10 @@ function evaluateSceneCore(
     visibilityOverrides,
     emissiveIntensities,
     lightIntensities,
+    crossProgress,
+    displayTimeOfDay,
+    typingProgress,
+    acting,
   };
 }
 

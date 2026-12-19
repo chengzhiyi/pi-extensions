@@ -6,10 +6,19 @@ import type { HostedRuntime, HostedRuntimeContext, HostedStateRecord } from '@ch
 import { scene3dTools } from '../contract/tools.ts';
 import { isRecord, Scene3DError } from '../contract/types.ts';
 import { createWorkspaceIO } from './files.ts';
+import {
+  createHeadlessRenderBridge,
+  type HeadlessRenderBridge,
+  type HeadlessRenderBridgeOptions,
+} from './headless-render-bridge.ts';
 import { normalizeCheckpoint, Scene3DStore, type Scene3DRenderBridge } from './store.ts';
 
+export { createHeadlessRenderBridge, type HeadlessRenderBridge, type HeadlessRenderBridgeOptions };
+
 export interface Scene3DRuntimeOptions {
-  renderBridge?: Scene3DRenderBridge;
+  /** Custom renderBridge; pass `null` to disable headless rendering, or omit to use the default Playwright headless bridge. */
+  renderBridge?: Scene3DRenderBridge | null;
+  headlessRenderOptions?: HeadlessRenderBridgeOptions;
 }
 
 const STATE_KEY = 'checkpoint';
@@ -30,6 +39,10 @@ export const createRuntime = (
   let disposed = false;
   let queue: Promise<unknown> = Promise.resolve();
   const uploads = new Map<string, PendingUpload>();
+  const ownedHeadlessBridge: HeadlessRenderBridge | null =
+    options.renderBridge === undefined ? createHeadlessRenderBridge(options.headlessRenderOptions) : null;
+  const effectiveRenderBridge: Scene3DRenderBridge | undefined =
+    options.renderBridge === null ? undefined : options.renderBridge ?? ownedHeadlessBridge ?? undefined;
 
   const guard = () => {
     if (disposed) throw new Scene3DError('Plugin disposed', 409, 'disposed');
@@ -98,10 +111,10 @@ export const createRuntime = (
 
         const resolvedInput = resolveUploadedInput(request.input);
         const io = createWorkspaceIO(ctx.broker);
-        const store = new Scene3DStore(io, options.renderBridge);
+        const store = new Scene3DStore(io, effectiveRenderBridge);
 
         if (request.kind === 'tool' && request.action === 'guide') {
-          return store.invokeTool('guide', resolvedInput, guard);
+          return store.invokeTool('guide', resolvedInput, guard, { cwd: request.scope.cwd });
         }
 
         const state = (await ctx.broker.call('state.read', { key: STATE_KEY })) as HostedStateRecord | null;
@@ -113,7 +126,7 @@ export const createRuntime = (
 
         const result =
           request.kind === 'tool'
-            ? await store.invokeTool(request.action, resolvedInput, guard)
+            ? await store.invokeTool(request.action, resolvedInput, guard, { cwd: request.scope.cwd })
             : request.kind === 'action'
               ? await store.invokeAction(request.action, resolvedInput, guard)
               : (() => {
@@ -139,6 +152,9 @@ export const createRuntime = (
       disposed = true;
       uploads.clear();
       await queue.catch(() => undefined);
+      if (ownedHeadlessBridge) {
+        await ownedHeadlessBridge.dispose().catch(() => undefined);
+      }
     },
   };
 };

@@ -14,6 +14,8 @@ import {
   buildSuggestionsFromOps,
   computeWordDiff,
 } from '../src/model/patch.ts';
+import { evaluateDocProductionImpact, parseDocProductionLinks } from '../src/model/production-links.ts';
+import { hashProductionText, normalizeProductionManifest } from '@chengzhiyi/pi-web-protocol';
 
 test('parseSections parses H1-H4 headings and ignores headings inside fenced code blocks', () => {
   const md = [
@@ -200,4 +202,63 @@ test('buildSuggestionsFromOps and applySuggestionToMarkdown handle replace, inse
       assert.match(step2.markdown, /- Added follow-up note/);
     }
   }
+});
+
+test('parseDocProductionLinks and evaluateDocProductionImpact detect frontmatter, #shot-xxx, [line:L01], panel links, and impact', () => {
+  const md = [
+    '---',
+    'piProduction:',
+    '  manifest: production.json',
+    '  role: script',
+    '  canvas: canvas:c-board',
+    '  scene3d: scenes/opening.pi3d',
+    '  video: video:main',
+    '---',
+    '# Episode Script',
+    '',
+    '## Shot 1 #shot-01',
+    '[line:L01] Updated opening line #shot-01',
+    '[line:L02] Unchanged second line #shot-02',
+    '',
+    'See `scenes/extra.pi3d` and `canvas:c-detail`.',
+  ].join('\n');
+
+  const links = parseDocProductionLinks(md);
+  assert.equal(links.hasLinks, true);
+  assert.equal(links.manifestPath, 'production.json');
+  assert.equal(links.role, 'script');
+  assert.deepEqual(links.shotIds, ['shot-01', 'shot-02']);
+  assert.equal(links.lines.length, 2);
+  assert.equal(links.lines[0]!.lineId, 'L01');
+  assert.equal(links.lines[0]!.text, 'Updated opening line');
+  assert.ok(links.panelLinks.some((p) => p.contentId === 'canvas:c-board' && p.panelKind === 'editor'));
+  assert.ok(links.panelLinks.some((p) => p.contentId === 'scene3d:scenes/opening.pi3d' && p.panelKind === 'editor'));
+  assert.ok(links.panelLinks.some((p) => p.contentId === 'video:main' && p.panelKind === 'workspace'));
+  assert.ok(links.panelLinks.some((p) => p.contentId === 'scene3d:scenes/extra.pi3d'));
+
+  const manifest = normalizeProductionManifest({
+    scenes: [
+      { sceneId: 'scene-1', title: 'Opening', scene3dPath: 'scenes/opening.pi3d', cameraIds: ['cam-1'] },
+      { sceneId: 'scene-2', title: 'Ending', scene3dPath: 'scenes/ending.pi3d', cameraIds: ['cam-2'] },
+    ],
+    shots: [
+      { shotId: 'shot-01', sceneId: 'scene-1', canvasNodeId: 'node-1', startSec: 0, endSec: 4, lineIds: ['L01'], lockedByHuman: false, revision: 1 },
+      { shotId: 'shot-02', sceneId: 'scene-2', canvasNodeId: 'node-2', startSec: 4, endSec: 8, lineIds: ['L02'], lockedByHuman: false, revision: 1 },
+    ],
+    lines: [
+      { lineId: 'L01', characterId: 'char-1', shotId: 'shot-01', text: 'Old opening line', textHash: hashProductionText('Old opening line'), audioId: 'aud-1', lockedByHuman: false },
+      { lineId: 'L02', characterId: 'char-1', shotId: 'shot-02', text: 'Unchanged second line', textHash: hashProductionText('Unchanged second line'), audioId: 'aud-2', lockedByHuman: false },
+    ],
+    audio: [
+      { audioId: 'aud-1', lineId: 'L01', path: 'audio/L01.mp3', sha256: '111', durationSec: 3.1 },
+      { audioId: 'aud-2', lineId: 'L02', path: 'audio/L02.mp3', sha256: '222', durationSec: 2.9 },
+    ],
+  });
+
+  const evaluated = evaluateDocProductionImpact(md, manifest);
+  assert.deepEqual(evaluated.changedLineIds, ['L01']);
+  assert.deepEqual(evaluated.impact?.affectedLineIds, ['L01']);
+  assert.deepEqual(evaluated.impact?.affectedAudioIds, ['aud-1']);
+  assert.deepEqual(evaluated.impact?.affectedShotIds, ['shot-01']);
+  assert.deepEqual(evaluated.impact?.affectedSceneIds, ['scene-1']);
 });

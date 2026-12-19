@@ -92,6 +92,20 @@ export function scene3dTools(): HostedToolDescriptor[] {
             description: 'Rig constraints: `lookAt`, `twoBoneIk`, or deterministic 60Hz `spring`.',
           },
           removeConstraintIds: { type: 'array', items: { type: 'string' } },
+          upsertCharacters: {
+            type: 'array',
+            items: { type: 'object' },
+            description: 'Style-neutral character profiles (`{ id, objectId, proportions?, channels?, secondaryTargets?, blinkTarget?, lipSyncTarget?, gazeTarget? }`).',
+          },
+          removeCharacterIds: { type: 'array', items: { type: 'string' } },
+          updateActing: {
+            type: 'object',
+            description: 'Declarative acting repertoires, cueSheet, and bipedal locomotionRoutes (`{ repertoires?, cueSheet?, locomotionRoutes? }`). Pass `null` to clear.',
+          },
+          updateCameraRules: {
+            type: 'object',
+            description: 'Declarative framing/containment QA rules (`{ keepScreenVisible?, stayInsideScreen?, minScreenMargin?, minSubtitleMargin?, maxScreenWidthFraction? }`).',
+          },
           updateEnvironment: {
             type: 'object',
             description: 'Partial environment `{ preset, envIntensity, toneMapping: "aces"|"agx"|"neutral"|"none", hdrPath?, grid, floor, fog }`.',
@@ -219,6 +233,10 @@ export function scene3dTools(): HostedToolDescriptor[] {
             items: { type: 'string' },
             description: 'Object IDs to project into 16:9 and 9:16 (`x in [656, 1264]/1920`) framing bounds.',
           },
+          cameraRules: {
+            type: 'object',
+            description: 'Optional per-call camera framing & screen-containment rules (`{ keepScreenVisible?, stayInsideScreen?, minScreenMargin?, minSubtitleMargin?, maxScreenWidthFraction? }`), merged on top of `scene.cameraRules`.',
+          },
         },
       },
     },
@@ -252,6 +270,7 @@ export function scene3dTools(): HostedToolDescriptor[] {
             description: 'Optional workspace `.pi3d` or `.png`/`.jpg`/`.webp` path to diff/compare against.',
           },
           showSafeZone: { type: 'boolean', description: 'Include 16:9 & 9:16 safe-zone evaluation/overlay metadata.' },
+          grid: { type: 'boolean', description: 'When `true` and multiple `times` are provided, also stitch a labeled multi-timestamp contact sheet PNG.' },
         },
       },
     },
@@ -305,7 +324,12 @@ export const SCENE3D_GUIDE_TEXT = `# @chengzhiyi/pi-3d Declarative Stage Guide
 - \`camera\`: \`{ position: [x,y,z], target: [x,y,z], fov: 40, locked?: boolean }\`
 - \`lights\`: array of \`{ id, type: "ambient"|"directional"|"point"|"spot"|"hemisphere", color, intensity, position?, target?, castShadow?, shadowExtent?, shadowBias? }\`
 - \`objects\`: array of nodes, each with stable \`id\`:
-  - \`type\`: \`"box" | "roundedBox" | "sphere" | "cylinder" | "cone" | "torus" | "torusKnot" | "plane" | "capsule" | "ring" | "icosahedron" | "extrude" | "lathe" | "tube" | "badge" | "photoPlate" | "glb" | "group"\`
+  - \`type\`: \`"box" | "roundedBox" | "sphere" | "cylinder" | "cone" | "torus" | "torusKnot" | "plane" | "capsule" | "ring" | "icosahedron" | "extrude" | "lathe" | "tube" | "badge" | "photoPlate" | "displaySurface" | "macWindow" | "macFolder" | "mascot" | "glb" | "group"\`
+  - **In-screen animated space & narrative primitives**:
+    - \`displaySurface\`: interactive high-DPI device screen with dynamic Canvas2D desktop UI (animated wallpaper/time-of-day, live clock, managed windows, typewriter reveal, cursor & click ripples, dock bounce, notifications) AND nested 3D Render-To-Texture so actors referencing \`displaySpace: { screenId, mode: "inside"|"crossing"|"outside", crossProgress?: 0..1, pixelPos?: [px,py] }\` render inside the screen aperture and smoothly cross into the physical room!
+    - \`macWindow\`: style-neutral 3D floating window card (\`windowKind\`, \`title\`, \`lines\`, \`progress\`, \`accentColor\`)
+    - \`macFolder\`: style-neutral 3D hinged folder (\`label\`, \`openAmount\`, \`badgeCount\`)
+    - \`mascot\`: style-neutral articulated 3D character rig (\`mascotStyle\`, \`expression\`, \`bodyColor\`, \`eyeOpen\`, \`mouthOpen\`) driven automatically by \`characters\` + \`acting\` (\`cueSheet\`, \`locomotionRoutes\`).
   - **Sculpted smooth shapes** (prefer these over raw cubes for cars/hardware/furniture!):
     - \`roundedBox\`: chamfered box (\`{ width, height, depth, radius, segments }\`)
     - \`extrude\`: 2D silhouette extruded with bevels (\`{ points: [[x,y],...], holes?: [[[x,y],...]], depth, bevelSize, bevelThickness, bevelSegments, smoothCurve?: true }\`) — ideal for smooth car side silhouettes, aerodynamic wings, architectural cantilevers

@@ -25,15 +25,59 @@ import {
   buildAmbienceDuckingExpr,
   buildAudioMixArgs,
   buildTempoFilter,
+  buildTwoPassLoudnormFilter,
+  parseLoudnormJson,
   probeRubberband,
   runAudioMix,
 } from './audio-mixer.js';
 import {
+  analyzeSubtitleRegionRgb24,
   evaluateQaChecks,
   parseFfmpegQaStderr,
   parseFfprobeOutput,
   runVideoQa,
 } from './qa.js';
+import {
+  assertGoogleCloudAdcOnly,
+  buildCloudTtsRequestPayload,
+  buildVertexTtsRequestPayload,
+  createGoogleCloudGeminiTtsProvider,
+  createGoogleVertexGeminiTtsProvider,
+  getAdcAccessToken,
+  googleCloudGeminiTtsProvider,
+  googleVertexGeminiTtsProvider,
+  inferLanguageCode,
+  pcm16ToWav,
+  resetAdcCache,
+  resolveGcpProjectId,
+} from './google-cloud-tts.js';
+import {
+  DEFAULT_VOICE_DIR,
+  analyzeWavAudio,
+  buildSpeechDspFilterChain,
+  buildVoiceAssemblyArgs,
+  countSpeechUnits,
+  formatAssTimestamp,
+  formatSrtTimestamp,
+  parseWavPcm,
+  runVoiceDirector,
+  serializeAss,
+  serializeSrt,
+} from './voice-director.js';
+import {
+  DEFAULT_JOBS_DIR,
+  DEFAULT_RENDER_CACHE_DIR,
+  buildScene3dEncodeArgs,
+  computeShotCacheKey,
+  createScene3dJobManager,
+  isValidPngBuffer,
+  launchChromiumWithGpuFallback,
+  loadRenderTimeline,
+  renderScene3d,
+  resolvePlaywrightChromium,
+  resolveStageEnginePath,
+  startSceneAssetServer,
+} from './scene3d-renderer.js';
 import {
   buildH264EncoderArgs,
   createPi3dOpenFilmPage,
@@ -95,12 +139,50 @@ export {
   buildAmbienceDuckingExpr,
   buildAudioMixArgs,
   buildTempoFilter,
+  buildTwoPassLoudnormFilter,
+  parseLoudnormJson,
   probeRubberband,
   runAudioMix,
+  analyzeSubtitleRegionRgb24,
   evaluateQaChecks,
   parseFfmpegQaStderr,
   parseFfprobeOutput,
   runVideoQa,
+  assertGoogleCloudAdcOnly,
+  buildCloudTtsRequestPayload,
+  buildVertexTtsRequestPayload,
+  createGoogleCloudGeminiTtsProvider,
+  createGoogleVertexGeminiTtsProvider,
+  getAdcAccessToken,
+  googleCloudGeminiTtsProvider,
+  googleVertexGeminiTtsProvider,
+  inferLanguageCode,
+  pcm16ToWav,
+  resetAdcCache,
+  resolveGcpProjectId,
+  DEFAULT_VOICE_DIR,
+  analyzeWavAudio,
+  buildSpeechDspFilterChain,
+  buildVoiceAssemblyArgs,
+  countSpeechUnits,
+  formatAssTimestamp,
+  formatSrtTimestamp,
+  parseWavPcm,
+  runVoiceDirector,
+  serializeAss,
+  serializeSrt,
+  DEFAULT_JOBS_DIR,
+  DEFAULT_RENDER_CACHE_DIR,
+  buildScene3dEncodeArgs,
+  computeShotCacheKey,
+  createScene3dJobManager,
+  isValidPngBuffer,
+  launchChromiumWithGpuFallback,
+  loadRenderTimeline,
+  renderScene3d,
+  resolvePlaywrightChromium,
+  resolveStageEnginePath,
+  startSceneAssetServer,
   buildH264EncoderArgs,
   createPi3dOpenFilmPage,
   probeH264Encoders,
@@ -256,7 +338,34 @@ export const TOOLS = [
         maxBlackIntervals: { type: 'integer', minimum: 0 },
         maxFreezeIntervals: { type: 'integer', minimum: 0 },
         requireAudio: { type: 'boolean' },
+        allowAudioClipping: { type: 'boolean' },
+        maxClipPeakDBFS: { type: 'number' },
+        maxSilenceRatio: { type: 'number', minimum: 0, maximum: 1 },
+        frameCount: { type: 'integer', minimum: 1 },
+        frameCountTolerance: { type: 'integer', minimum: 0 },
+        requireBt709: { type: 'boolean' },
       } },
+      subtitleCheck: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['timestamps'],
+        properties: {
+          timestamps: { type: 'array', items: { type: 'number', minimum: 0 } },
+          region: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              xStartRatio: { type: 'number', minimum: 0, maximum: 1 },
+              xEndRatio: { type: 'number', minimum: 0, maximum: 1 },
+              yStartRatio: { type: 'number', minimum: 0, maximum: 1 },
+              yEndRatio: { type: 'number', minimum: 0, maximum: 1 },
+            },
+          },
+          brightThreshold: { type: 'number', minimum: 1, maximum: 255 },
+          minContrastDelta: { type: 'number', minimum: 1, maximum: 255 },
+          minBrightPixelRatio: { type: 'number', minimum: 0, maximum: 1 },
+        },
+      },
     } } },
   { name: 'video_tts_sync', label: 'Sync TTS audio', action: 'tts_sync', readonly: false,
     description: 'Concurrently synthesize and SHA-256 content-hash cache dialogue lines into validated WAV files (bounded 1..8 workers, atomic writes, pronunciation mapping without mutating captions, and full support for tts.enabled: false).',
@@ -275,6 +384,8 @@ export const TOOLS = [
         text: { type: 'string' },
         voiceKey: { type: 'string' },
         voiceId: { type: 'string' },
+        voiceName: { type: 'string' },
+        languageCode: { type: 'string' },
         provider: { type: 'string' },
         model: { type: 'string' },
         rate: { type: 'number' },
@@ -314,6 +425,7 @@ export const TOOLS = [
       channels: { type: 'integer', minimum: 1, maximum: 2 },
       loopBgm: { type: 'boolean' },
       loopAmbience: { type: 'boolean' },
+      twoPassLoudnorm: { type: 'boolean', description: 'Use accurate two-pass EBU R128 loudnorm + true-peak calibration (default true).' },
       dryRun: { type: 'boolean', description: 'If true, return the deterministic FFmpeg filter graph without running ffmpeg.' },
     } } },
   { name: 'video_captions_patch', label: 'Patch captions safely', action: 'captions_patch', readonly: false,
@@ -375,6 +487,113 @@ export const TOOLS = [
       audioCodec: { type: 'string', enum: ['copy', 'aac', 'none'] },
       dryRun: { type: 'boolean', description: 'Preview derived HTML metadata and FFmpeg args without writing files or running ffmpeg.' },
     } } },
+  { name: 'video_render_scene3d', label: 'Render 3D scene video', action: 'render_scene3d', readonly: false,
+    description: 'Zero-glue multi-worker headless renderer for @chengzhiyi/pi-3d (.pi3d) scenes or declarative multi-shot .pivideo.json manifests. Supports instant PNG previews (mode="preview") and full hardware-accelerated MP4 renders (mode="render") with SHA-256 per-shot/per-frame caching, crash-safe resume, subtitle burn-in, audio muxing, and optional background execution.',
+    parameters: { type: 'object', additionalProperties: false, properties: {
+      folder: { type: 'string', description: 'Optional workspace-relative film folder.' },
+      scenePath: { type: 'string', description: 'Workspace-relative .pi3d scene file (or .pivideo.json manifest).' },
+      manifestPath: { type: 'string', description: 'Workspace-relative .pivideo.json multi-shot timeline manifest.' },
+      shots: {
+        type: 'array',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['scenePath'],
+          properties: {
+            shotId: { type: 'string' },
+            scenePath: { type: 'string' },
+            startSec: { type: 'number', minimum: 0 },
+            endSec: { type: 'number', minimum: 0 },
+            cameraId: { type: 'string' },
+            qualityPreset: { type: 'string', enum: ['draft', 'studio', 'cinema'] },
+            supersample: { type: 'number', enum: [1, 1.5, 2] },
+          },
+        },
+      },
+      mode: { type: 'string', enum: ['preview', 'render'], description: 'Default "render" encodes MP4; "preview" renders PNG snapshots at `times` and returns images.' },
+      background: { type: 'boolean', description: 'If true (render mode), start in background and return jobId immediately (poll with video_job, cancel with video_cancel).' },
+      times: { type: 'array', items: { type: 'number', minimum: 0 }, description: 'Preview timestamps in seconds (mode="preview").' },
+      shotIds: { type: 'array', items: { type: 'string' }, description: 'Optional subset of shotIds to render.' },
+      startSec: { type: 'number', minimum: 0 },
+      endSec: { type: 'number', minimum: 0 },
+      cameraId: { type: 'string' },
+      workers: { type: 'integer', minimum: 1, maximum: 8 },
+      resume: { type: 'boolean', description: 'Reuse valid cached PNG frames (default true).' },
+      width: { type: 'integer', minimum: 64, maximum: 7680 },
+      height: { type: 'integer', minimum: 64, maximum: 4320 },
+      fps: { type: 'number', minimum: 1, maximum: 120 },
+      audioPath: { type: 'string', description: 'Optional workspace-relative audio file to mux with exact A/V sync.' },
+      subtitlesPath: { type: 'string', description: 'Optional workspace-relative .ass, .vtt, or .srt subtitle file to burn in.' },
+      outputPath: { type: 'string', description: 'Workspace-relative output MP4 path.' },
+      cacheDir: { type: 'string', description: 'Optional workspace-relative render cache dir (default <folder>/.film/cache/renders).' },
+      stageEnginePath: { type: 'string', description: 'Optional path to @chengzhiyi/pi-3d dist/stage-engine.js (auto-discovered if omitted).' },
+      qualityPreset: { type: 'string', enum: ['draft', 'studio', 'cinema'] },
+      supersample: { type: 'number', enum: [1, 1.5, 2] },
+      crf: { type: 'integer', minimum: 0, maximum: 51 },
+      preferHardware: { type: 'boolean' },
+      softwareGl: { type: 'boolean' },
+    } } },
+  { name: 'video_cancel', label: 'Cancel video job', action: 'cancel_job', readonly: false,
+    description: 'Cancel any running OpenFilm or scene3d render job cleanly by jobId.',
+    parameters: { type: 'object', additionalProperties: false, required: ['jobId'], properties: {
+      jobId: { type: 'string', description: 'Job ID returned by video_render or video_render_scene3d.' },
+      folder: { type: 'string', description: 'Optional workspace-relative film folder for locating persisted job state.' },
+    } } },
+  { name: 'video_voice_direct', label: 'Direct multi-character voiceover', action: 'voice_direct', readonly: false,
+    description: 'Multi-character Voice Director workflow using Google Cloud ADC Gemini-TTS (or custom registered provider): multi-take generation (1..5), raw take preservation in .film/voice/takes/, automated speech anomaly detection, SHA-256 take locking (.film/voice/selected.json), single-line pickup regeneration, per-line trim/fade/gap + speech DSP conditioning, master narration.wav + timing.json + .vtt/.srt/.ass captions.',
+    parameters: { type: 'object', additionalProperties: false, required: ['lines'], properties: {
+      folder: { type: 'string', description: 'Optional workspace-relative film folder.' },
+      voiceDir: { type: 'string', description: 'Workspace-relative voice working directory (default <folder>/.film/voice).' },
+      characters: { type: 'object', description: 'Character casting map: { [character]: { voiceName, languageCode, modelName, provider, personaPrompt, speakingRate, pitch } }.' },
+      lines: {
+        type: 'array',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['id', 'text'],
+          properties: {
+            id: { type: 'string' },
+            text: { type: 'string' },
+            character: { type: 'string' },
+            voiceKey: { type: 'string' },
+            voiceName: { type: 'string' },
+            languageCode: { type: 'string' },
+            modelName: { type: 'string' },
+            provider: { type: 'string' },
+            stylePrompt: { type: 'string' },
+            direction: { type: 'string' },
+            speakingRate: { type: 'number', minimum: 0.25, maximum: 2.5 },
+            pitch: { type: 'number' },
+            trimStartSec: { type: 'number', minimum: 0 },
+            trimEndSec: { type: 'number', minimum: 0 },
+            fadeInSec: { type: 'number', minimum: 0 },
+            fadeOutSec: { type: 'number', minimum: 0 },
+            gapAfterSec: { type: 'number', minimum: 0 },
+            lock: { type: 'boolean' },
+          },
+        },
+      },
+      takesPerLine: { type: 'integer', minimum: 1, maximum: 5 },
+      workers: { type: 'integer', minimum: 1, maximum: 8 },
+      maxRetries: { type: 'integer', minimum: 0, maximum: 8 },
+      pickupLineIds: { type: 'array', items: { type: 'string' }, description: 'Regenerate only these line IDs; other lines keep their existing selected takes.' },
+      forcePickup: { type: 'boolean', description: 'Allow regenerating lines that are SHA-256 locked in selected.json.' },
+      selections: { type: 'object', description: 'Explicit per-line take selection, lock status, and trim/fade/gap edits keyed by lineId.' },
+      lockSelected: { type: 'boolean', description: 'Lock selected takes with SHA-256 in selected.json.' },
+      pronunciationMap: { type: 'object' },
+      providerConfig: { type: 'object', description: 'Google Cloud ADC options (projectId, location, sampleRateHertz). AI Studio API keys are strictly forbidden.' },
+      assemble: { type: 'boolean', description: 'Assemble master narration.wav with FFmpeg speech DSP (default true).' },
+      outputPath: { type: 'string', description: 'Workspace-relative path for assembled narration.wav.' },
+      timingPath: { type: 'string', description: 'Workspace-relative path for timing.json.' },
+      vttPath: { type: 'string' },
+      srtPath: { type: 'string' },
+      assPath: { type: 'string' },
+      fps: { type: 'number', minimum: 1, maximum: 120 },
+      sampleRate: { type: 'integer', minimum: 8000, maximum: 192000 },
+      channels: { type: 'integer', minimum: 1, maximum: 2 },
+      defaultGapAfterSec: { type: 'number', minimum: 0 },
+      dsp: { type: 'object', description: 'Speech DSP overrides (enabled, highpassHz, warmthGainDb, deEssGainDb, limiter, limiterDb).' },
+    } } },
 ];
 
 /** `options` is for tests only (the host passes just the context). */
@@ -383,6 +602,7 @@ export const createRuntime = (ctx, options = {}) => {
   const installWaitMs = options.installWaitMs ?? INSTALL_WAIT_MS, pollMs = options.pollMs ?? 2000;
   /** The film each session works on (in memory: the agent names it again after a restart). */
   const current = new Map();
+  const scene3dJobs = options.scene3dJobs ?? createScene3dJobManager();
   const folderOf = (sessionId, input, required = false) => {
     const f = input?.folder ?? (required ? undefined : current.get(sessionId));
     if (typeof f !== 'string' || !f) fail('Give the film folder (workspace-relative), e.g. "videos/launch", or open one with video_open first');
@@ -444,7 +664,32 @@ export const createRuntime = (ctx, options = {}) => {
       }
       case 'job': {
         if (typeof input?.jobId !== 'string') fail('jobId is required');
+        if (scene3dJobs.hasJob(input.jobId)) {
+          const folder = typeof input?.folder === 'string' && input.folder.trim() ? input.folder.trim() : current.get(sessionId);
+          const localJob = await scene3dJobs.getJob(input.jobId, { cwd: scope.cwd, folder, waitMs: input.waitMs ?? 0 });
+          if (localJob) return localJob;
+        }
         return jobView(await broker.call('jobs.status', { jobId: input.jobId, waitMs: input.waitMs ?? 0 }));
+      }
+      case 'cancel_job': {
+        if (typeof input?.jobId !== 'string' || !input.jobId.trim()) fail('jobId is required');
+        const folder = typeof input?.folder === 'string' && input.folder.trim() ? input.folder.trim() : current.get(sessionId);
+        if (scene3dJobs.hasJob(input.jobId)) {
+          const cancelled = await scene3dJobs.cancelJob(input.jobId, { cwd: scope.cwd, folder });
+          if (cancelled) {
+            return result([text(`Cancelled scene3d render job ${cancelled.jobId} (state: ${cancelled.state}).`)], {
+              jobId: cancelled.jobId,
+              kind: 'scene3d',
+              state: cancelled.state,
+            });
+          }
+        }
+        const job = await broker.call('jobs.cancel', { jobId: input.jobId });
+        return result([text(`Cancelled job ${job.jobId} (state: ${job.state}).`)], {
+          jobId: job.jobId,
+          kind: 'openfilm',
+          state: job.state,
+        });
       }
       case 'manual': {
         const job = await run('manual', undefined, pick(input, ['skill']));
@@ -466,6 +711,7 @@ export const createRuntime = (ctx, options = {}) => {
           contactSheetFps: input?.contactSheetFps,
           cacheDir: cacheTarget?.absolute,
           expected: input?.expected,
+          subtitleCheck: input?.subtitleCheck,
           ffmpegBin: options.ffmpegBin,
           ffprobeBin: options.ffprobeBin,
         });
@@ -492,6 +738,8 @@ export const createRuntime = (ctx, options = {}) => {
           metrics: qa.metrics,
           blackIntervals: qa.blackIntervals,
           freezeIntervals: qa.freezeIntervals,
+          silenceIntervals: qa.silenceIntervals ?? [],
+          subtitleChecks: qa.subtitleChecks ?? [],
           images: qa.images.map((img) => ({ label: img.label, mimeType: img.mimeType, bytes: img.bytes })),
         });
       }
@@ -566,6 +814,7 @@ export const createRuntime = (ctx, options = {}) => {
           channels: input?.channels,
           loopBgm: input?.loopBgm,
           loopAmbience: input?.loopAmbience,
+          twoPassLoudnorm: input?.twoPassLoudnorm,
           ffmpegBin: options.ffmpegBin,
           ffprobeBin: options.ffprobeBin,
         };
@@ -584,11 +833,15 @@ export const createRuntime = (ctx, options = {}) => {
         }
         const mixRunner = typeof options.runAudioMix === 'function' ? options.runAudioMix : runAudioMix;
         const mixed = await mixRunner(mixSpec);
-        const summary = `Audio mix complete: ${outTarget.relative} (${mixed.probe.durationSec ?? '?'}s, ${mixed.probe.codec ?? '?'} ${mixed.probe.sampleRate ?? '?'}Hz ${mixed.probe.channels ?? '?'}ch, target ${mixed.profile.loudness.targetLUFS} LUFS)`;
+        const lufsTag = mixed.loudness?.integratedLUFS != null
+          ? `, measured ${mixed.loudness.integratedLUFS} LUFS / ${mixed.loudness.truePeakDBTP ?? '?'} dBTP`
+          : '';
+        const summary = `Audio mix complete: ${outTarget.relative} (${mixed.probe.durationSec ?? '?'}s, ${mixed.probe.codec ?? '?'} ${mixed.probe.sampleRate ?? '?'}Hz ${mixed.probe.channels ?? '?'}ch, target ${mixed.profile.loudness.targetLUFS} LUFS${lufsTag})`;
         return result([text(summary)], {
           outputPath: outTarget.relative,
           dryRun: false,
           probe: mixed.probe,
+          loudness: mixed.loudness ?? null,
           usedRubberband: mixed.usedRubberband,
           buses: mixed.buses,
           profile: mixed.profile,
@@ -767,6 +1020,134 @@ export const createRuntime = (ctx, options = {}) => {
 
         return result([text(summaryLines.join('\n'))], details);
       }
+      case 'render_scene3d': {
+        const folder = typeof input?.folder === 'string' && input.folder.trim() ? input.folder.trim() : current.get(sessionId);
+        // Validate any workspace-relative paths up front to prevent traversal
+        if (typeof input?.scenePath === 'string' && input.scenePath.trim()) {
+          resolveWorkspacePath(scope.cwd, input.scenePath, { folder, label: 'scenePath' });
+        }
+        if (typeof input?.manifestPath === 'string' && input.manifestPath.trim()) {
+          resolveWorkspacePath(scope.cwd, input.manifestPath, { folder, label: 'manifestPath' });
+        }
+        if (typeof input?.outputPath === 'string' && input.outputPath.trim()) {
+          resolveWorkspacePath(scope.cwd, input.outputPath, { folder, label: 'outputPath' });
+        }
+        if (typeof input?.audioPath === 'string' && input.audioPath.trim()) {
+          resolveWorkspacePath(scope.cwd, input.audioPath, { folder, label: 'audioPath' });
+        }
+        if (typeof input?.subtitlesPath === 'string' && input.subtitlesPath.trim()) {
+          resolveWorkspacePath(scope.cwd, input.subtitlesPath, { folder, label: 'subtitlesPath' });
+        }
+        if (typeof input?.cacheDir === 'string' && input.cacheDir.trim()) {
+          resolveWorkspacePath(scope.cwd, input.cacheDir, { folder, label: 'cacheDir' });
+        }
+        const mode = input?.mode === 'preview' ? 'preview' : 'render';
+        const renderOptions = {
+          cwd: scope.cwd,
+          folder,
+          scenePath: input?.scenePath,
+          manifestPath: input?.manifestPath,
+          shots: input?.shots,
+          mode,
+          times: input?.times,
+          shotIds: input?.shotIds,
+          startSec: input?.startSec,
+          endSec: input?.endSec,
+          cameraId: input?.cameraId,
+          workers: input?.workers,
+          resume: input?.resume,
+          width: input?.width,
+          height: input?.height,
+          fps: input?.fps,
+          audioPath: input?.audioPath,
+          subtitlesPath: input?.subtitlesPath,
+          outputPath: input?.outputPath,
+          cacheDir: input?.cacheDir,
+          stageEnginePath: input?.stageEnginePath ?? options.stageEnginePath,
+          qualityPreset: input?.qualityPreset,
+          supersample: input?.supersample,
+          crf: input?.crf,
+          preferHardware: input?.preferHardware,
+          softwareGl: input?.softwareGl,
+          ffmpegBin: options.ffmpegBin,
+          chromium: options.chromium,
+          playwrightModule: options.playwrightModule,
+          renderFrameOverride: options.renderScene3dFrame,
+        };
+        const runner = typeof options.renderScene3d === 'function' ? options.renderScene3d : renderScene3d;
+
+        if (input?.background === true && mode === 'render') {
+          const started = scene3dJobs.startJob({ ...renderOptions, renderFn: runner });
+          return result(
+            [text(`Started background scene3d render job ${started.jobId} (poll with video_job, cancel with video_cancel).`)],
+            started,
+          );
+        }
+
+        const rendered = await runner(renderOptions);
+        if (rendered.mode === 'preview') {
+          const content = [
+            text(`Rendered ${rendered.previews.length} scene3d preview frame(s) (${rendered.width}x${rendered.height}, ${rendered.cacheHits} cached, ${rendered.cacheMisses} rendered, backend=${rendered.gpuBackend}).`),
+          ];
+          for (const p of rendered.previews) {
+            content.push({ type: 'image', data: p.data, mimeType: p.mimeType });
+          }
+          return result(content, {
+            ...rendered,
+            previews: rendered.previews.map(({ data: _b64, ...meta }) => meta),
+          });
+        }
+        return result(
+          [text(`Rendered scene3d MP4: ${rendered.outputPath} (${rendered.width}x${rendered.height} @ ${rendered.fps} fps, ${rendered.totalFrames} frames, ${rendered.cacheHits} cached, encoder=${rendered.encoder}).`)],
+          rendered,
+        );
+      }
+      case 'voice_direct': {
+        if (!Array.isArray(input?.lines) || input.lines.length === 0) fail('lines array is required');
+        const folder = typeof input?.folder === 'string' && input.folder.trim() ? input.folder.trim() : current.get(sessionId);
+        const defaultVoiceRel = folder ? join(folder, DEFAULT_VOICE_DIR) : DEFAULT_VOICE_DIR;
+        const voiceTarget = resolveWorkspacePath(scope.cwd, input?.voiceDir ?? defaultVoiceRel, { folder, label: 'voiceDir' });
+        const resolveOptOut = (raw, label) => (typeof raw === 'string' && raw.trim()
+          ? resolveWorkspacePath(scope.cwd, raw, { folder, label }).absolute
+          : undefined);
+        const voiceRunner = typeof options.runVoiceDirector === 'function' ? options.runVoiceDirector : runVoiceDirector;
+        const directed = await voiceRunner({
+          cwd: scope.cwd,
+          voiceDir: voiceTarget.absolute,
+          characters: input?.characters,
+          lines: input.lines,
+          takesPerLine: input?.takesPerLine,
+          workers: input?.workers,
+          maxRetries: input?.maxRetries,
+          pickupLineIds: input?.pickupLineIds,
+          forcePickup: input?.forcePickup,
+          selections: input?.selections,
+          lockSelected: input?.lockSelected,
+          pronunciationMap: input?.pronunciationMap,
+          providerConfig: input?.providerConfig,
+          assemble: input?.assemble,
+          outputPath: resolveOptOut(input?.outputPath, 'outputPath'),
+          timingPath: resolveOptOut(input?.timingPath, 'timingPath'),
+          vttPath: resolveOptOut(input?.vttPath, 'vttPath'),
+          srtPath: resolveOptOut(input?.srtPath, 'srtPath'),
+          assPath: resolveOptOut(input?.assPath, 'assPath'),
+          fps: input?.fps,
+          sampleRate: input?.sampleRate,
+          channels: input?.channels,
+          defaultGapAfterSec: input?.defaultGapAfterSec,
+          dsp: input?.dsp,
+          ffmpegBin: options.ffmpegBin,
+          synthesizeLine: options.ttsSynthesizeLine,
+          providers: options.ttsProviders,
+        });
+        const summary = [
+          `Voice director complete (${directed.lines.length} lines, ${directed.totalDurationSec}s / ${directed.totalFrames} frames @ ${directed.fps} fps):`,
+          `${directed.generatedTakes} take(s) generated, ${directed.lockedCount} locked, ${directed.flaggedCount} flagged with anomalies.`,
+          directed.narration ? `Master narration: ${directed.narration.outputPath}` : 'Assembly skipped (assemble=false).',
+          `Timing: ${directed.timingPath} · Captions: ${directed.captions.vtt}, ${directed.captions.srt}, ${directed.captions.ass}`,
+        ].join('\n');
+        return result([text(summary)], directed);
+      }
       // ── frame actions (the person's panel) ──
       case 'setup': {
         // `start: true` begins the install; otherwise only the state (missing / installing / ready / error, progress, missing programs).
@@ -800,11 +1181,17 @@ export const createRuntime = (ctx, options = {}) => {
         return { open: true, url: studio.url, origin: studio.origin, folder: studio.folder };
       }
       case 'jobs': {
-        const { jobs } = await broker.call('jobs.list', {});
-        return { jobs: jobs.filter((j) => j.command === 'render').map(jobView) };
+        const brokerJobs = await broker.call('jobs.list', {}).then((r) => r.jobs.filter((j) => j.command === 'render').map(jobView)).catch(() => []);
+        const localJobs = scene3dJobs.listJobs();
+        return { jobs: [...localJobs, ...brokerJobs] };
       }
       case 'cancel': {
         if (typeof input?.jobId !== 'string') fail('jobId is required');
+        if (scene3dJobs.hasJob(input.jobId)) {
+          const folder = typeof input?.folder === 'string' && input.folder.trim() ? input.folder.trim() : current.get(sessionId);
+          const cancelled = await scene3dJobs.cancelJob(input.jobId, { cwd: scope.cwd, folder });
+          if (cancelled) return { jobId: cancelled.jobId, state: cancelled.state };
+        }
         const job = await broker.call('jobs.cancel', { jobId: input.jobId });
         return { jobId: job.jobId, state: job.state };
       }

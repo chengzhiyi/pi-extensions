@@ -12,7 +12,9 @@ import type {
   HostedRuntime,
   HostedRuntimeContext,
   HostedStateRecord,
+  ProductionManifest,
 } from '@chengzhiyi/pi-web-protocol';
+import { normalizeProductionManifest } from '@chengzhiyi/pi-web-protocol';
 import { DOC_ID_RE, docTools, stripDocAliasPrefix, validatePatchOps } from '../contract/tools.ts';
 import type {
   DocComment,
@@ -26,6 +28,7 @@ import type {
 } from '../contract/types.ts';
 import { computeDocStats, normalizeMarkdown, parseOutline, parseSections } from '../model/markdown.ts';
 import { PatchAnchorError, applySuggestionToMarkdown, buildSuggestionsFromOps } from '../model/patch.ts';
+import { evaluateDocProductionImpact, parseDocProductionLinks } from '../model/production-links.ts';
 
 export const DOC_SCHEMA = 1;
 const MAX_FILE_BYTES = 16 * 1024 * 1024;
@@ -617,6 +620,7 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
         const stats = computeDocStats(record.markdown);
         const openComments = record.comments.filter((c) => c.status === 'open');
         const pendingSuggestions = record.suggestions.filter((s) => s.status === 'pending');
+        const productionLinks = parseDocProductionLinks(record.markdown);
 
         if (input.outlineOnly === true) {
           return {
@@ -628,6 +632,7 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
             stats,
             openComments,
             pendingSuggestions,
+            ...(productionLinks.hasLinks ? { productionLinks } : {}),
           };
         }
 
@@ -651,6 +656,7 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
             stats,
             openComments,
             pendingSuggestions,
+            ...(productionLinks.hasLinks ? { productionLinks } : {}),
           };
         }
 
@@ -664,6 +670,7 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
           stats,
           openComments,
           pendingSuggestions,
+          ...(productionLinks.hasLinks ? { productionLinks } : {}),
         };
       }
 
@@ -977,6 +984,39 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
         pushSnapshot(record, 'revert', `Reverted to rev ${target.rev}`);
         await writeState(`doc.${record.docId}`, revision, record);
         return payloadForUi(record);
+      }
+
+      case 'production_links': {
+        const markdown =
+          typeof input.markdown === 'string'
+            ? normalizeMarkdown(input.markdown)
+            : (await loadRecord(input.docId)).record.markdown;
+        const parsed = parseDocProductionLinks(markdown);
+        const candidatePath =
+          typeof input.manifestPath === 'string' && input.manifestPath.trim()
+            ? normalizeWorkspacePath(input.manifestPath)
+            : parsed.manifestPath ?? 'production.json';
+        let manifest: ProductionManifest | null = null;
+        if (candidatePath.toLowerCase().endsWith('.json')) {
+          try {
+            const file = (await broker.call('workspace.read', {
+              path: candidatePath,
+              encoding: 'utf-8',
+            })) as { content?: string; text?: string } | null;
+            const rawText = file?.content ?? file?.text;
+            if (typeof rawText === 'string' && rawText.trim()) {
+              manifest = normalizeProductionManifest(JSON.parse(rawText));
+            }
+          } catch {
+            // Manifest file is optional; ignore missing or unreadable files
+          }
+        }
+        const summary = evaluateDocProductionImpact(markdown, manifest);
+        return {
+          ...summary,
+          manifestPath: manifest ? candidatePath : parsed.manifestPath,
+          manifestLoaded: Boolean(manifest),
+        };
       }
 
       case 'upload':

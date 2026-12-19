@@ -40,7 +40,8 @@
       "workspace",
       "workspace.binary",
       "panels",
-      "messages"
+      "messages",
+      "browser.media"
     ],
     "display": {
       "name": "Canvas",
@@ -79,6 +80,7 @@
       }
     },
     "browser": {
+      "media": true,
       "allow": [
         "clipboard-read",
         "clipboard-write",
@@ -145,6 +147,18 @@
           "extension": ".wav",
           "binary": true,
           "maxBytes": 67108864,
+          "createDirectory": "canvases"
+        },
+        {
+          "extension": ".pi3d",
+          "binary": false,
+          "maxBytes": 4194304,
+          "createDirectory": "scenes"
+        },
+        {
+          "extension": ".json",
+          "binary": false,
+          "maxBytes": 4194304,
           "createDirectory": "canvases"
         }
       ]

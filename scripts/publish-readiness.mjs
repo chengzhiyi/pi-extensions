@@ -6,24 +6,44 @@ import { readWorkspace } from './workspace.mjs';
 
 /** Existing packages use OIDC; new names require an explicit one-shot staging run and scoped token. */
 export async function publishingReadiness(names, { lookup = readPublishedPackage, hasToken = false, stageNewPackages = false } = {}) {
-  const missing = (await Promise.all(names.map(async name => await lookup(name) ? null : name))).filter(Boolean);
-  return { ready: missing.length === 0 || (hasToken && stageNewPackages), missing };
+  const results = await Promise.all(names.map(async name => ({ name, published: Boolean(await lookup(name)) })));
+  const publishable = results.filter(item => item.published).map(item => item.name);
+  const missing = results.filter(item => !item.published).map(item => item.name);
+  const staging = missing.length > 0 && Boolean(hasToken) && Boolean(stageNewPackages);
+  const ready = publishable.length > 0 || staging;
+  return { ready, publishable, missing, staging };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const packages = await readWorkspace(process.cwd());
   const stageNewPackages = process.env.GITHUB_EVENT_NAME === 'workflow_dispatch' && process.env.CI_STAGE_NEW_PACKAGES === 'true';
-  const { ready, missing } = await publishingReadiness(packages.map(pkg => pkg.manifest.name), {
+  const { ready, publishable, missing, staging } = await publishingReadiness(packages.map(pkg => pkg.manifest.name), {
     hasToken: Boolean(process.env.NPM_TOKEN),
     stageNewPackages,
-    // A staging run counts a placeholder-only name as new here; the publish job reads npm's
-    // stage queue (it has the credentials) and stops if the same version is already staged.
-    ...(stageNewPackages ? { lookup: name => readPublishedPackage(name, fetch, { onPlaceholder: () => null }) } : {}),
+    // Treat placeholder-only names as uninitialized so they never block already-published packages.
+    lookup: name => readPublishedPackage(name, fetch, { onPlaceholder: () => null }),
   });
-  if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `ready=${ready}\n`);
-  if (!ready) {
-    const message = `npm publication is waiting for first-package setup: ${missing.join(', ')}. Inspect npm Staged Packages and previous release artifacts before retrying. A new name requires a scoped NPM_TOKEN and an explicit workflow_dispatch with stage_new_packages=true. CI stages the exact archive for human 2FA promotion; it does not directly publish a new name. After promotion configure Trusted Publishing and resume CI without the staging flag. All build, test and package checks passed; no package was published by this job.`;
+  if (process.env.GITHUB_OUTPUT) {
+    await appendFile(process.env.GITHUB_OUTPUT, `ready=${ready}\nstaging=${staging}\n`);
+  }
+  if (missing.length > 0 && !staging) {
+    const scope = ready
+      ? `Continuing publication for initialized packages (${publishable.join(', ')}); skipping uninitialized packages: ${missing.join(', ')}.`
+      : `npm publication is waiting for first-package setup: ${missing.join(', ')}. No initialized packages are ready to publish.`;
+    const message = `${scope} Inspect npm Staged Packages and previous release artifacts before retrying. A new name requires a scoped NPM_TOKEN and an explicit workflow_dispatch with stage_new_packages=true. CI stages the exact archive for human 2FA promotion; it does not directly publish a new name. After promotion configure Trusted Publishing and resume CI without the staging flag.`;
     console.log(`::warning::${message}`);
-    if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, `### npm initialization required\n\n${message}\n`);
+    if (process.env.GITHUB_STEP_SUMMARY) {
+      const heading = ready ? '### npm partial initialization notice' : '### npm initialization required';
+      const detail = [
+        heading,
+        '',
+        message,
+        '',
+        `- **Initialized (proceeding)**: ${publishable.length ? publishable.map(n => `\`${n}\``).join(', ') : '_none_'}`,
+        `- **Awaiting first-package setup (skipped)**: ${missing.map(n => `\`${n}\``).join(', ')}`,
+        '',
+      ].join('\n');
+      await appendFile(process.env.GITHUB_STEP_SUMMARY, detail);
+    }
   }
 }

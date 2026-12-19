@@ -3,7 +3,8 @@
  * agent tool execution, and human UI actions.
  */
 import { randomUUID } from 'node:crypto';
-import { autoLayoutCanvas, extractOrderedMediaForVideo, getUpstreamContext } from '../contract/graph.ts';
+import { normalizeProductionManifest, type ProductionManifest } from '@chengzhiyi/pi-web-protocol';
+import { autoLayoutCanvas, computeCanvasNodeChangeImpact, extractOrderedMediaForVideo, getUpstreamContext } from '../contract/graph.ts';
 import { applyCanvasPatch, resolveNodeProposal, setNodesLocked } from '../contract/patch.ts';
 import { createTemplateDocument, type CanvasTemplateId } from '../contract/templates.ts';
 import { canvasGuideText } from '../contract/tools.ts';
@@ -286,6 +287,7 @@ export class CanvasStore {
           staleDownstreamNodes: result.staleDownstreamNodes,
           addedEdges: result.addedEdges,
           removedEdges: result.removedEdges,
+          ...(result.productionImpact ? { productionImpact: result.productionImpact } : {}),
           note:
             result.conflictedLockedNodes.length > 0
               ? `Locked nodes (${result.conflictedLockedNodes.join(', ')}) were preserved; reviewable proposals were attached for the user.`
@@ -535,6 +537,31 @@ export class CanvasStore {
 
       case 'read_asset':
         return this.io.readAsset(input.path);
+
+      case 'production_impact': {
+        const draft = this.findDraft(input.canvasId);
+        const changedNodeIds = Array.isArray(input.changedNodeIds)
+          ? input.changedNodeIds.filter((s): s is string => typeof s === 'string')
+          : [];
+        const manifestPath =
+          typeof input.manifestPath === 'string' && input.manifestPath.trim()
+            ? input.manifestPath.trim()
+            : draft.document['x-pi']?.productionManifestPath ?? 'production.json';
+        let manifest: ProductionManifest | null = null;
+        try {
+          const asset = await this.io.readAsset(manifestPath);
+          if (asset.text) {
+            manifest = normalizeProductionManifest(JSON.parse(asset.text));
+          }
+        } catch {
+          // Optional manifest file
+        }
+        return {
+          manifestLoaded: Boolean(manifest),
+          manifestPath: manifest ? manifestPath : null,
+          impact: computeCanvasNodeChangeImpact(draft.document, changedNodeIds, manifest),
+        };
+      }
 
       case 'import_asset': {
         const fileName = typeof input.fileName === 'string' && input.fileName.trim() ? input.fileName.trim() : '';

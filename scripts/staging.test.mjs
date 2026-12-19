@@ -90,11 +90,12 @@ test('ambiguous npm output is retained before validation with credential values 
   assert.equal(JSON.parse(await readFile(join(options.destination, 'first-publication-stage.json'), 'utf8')).status, 'stage-unconfirmed');
 });
 
-test('CI retains exact artifacts and only syncs manifests after full publication', async () => {
+test('CI retains exact artifacts, syncs confirmed releases even on partial failure, and fails on errors', async () => {
   const workflow = await readFile(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
   assert.match(workflow, /id: release\n\s+run: pnpm release/);
   assert.match(workflow, /if: always\(\)\n\s+uses: actions\/upload-artifact@v4/);
-  assert.match(workflow, /name: Sync confirmed release versions to main\n\s+if: steps.release.outputs.published == 'true'/);
+  assert.match(workflow, /name: Sync confirmed release versions to main\n\s+if: always\(\) && steps\.release\.outputs\.published == 'true'/);
+  assert.match(workflow, /if: always\(\) && steps\.release\.outputs\.has_failures == 'true'/);
 });
 
 test('a version is staged unless that same version is already awaiting a decision', () => {

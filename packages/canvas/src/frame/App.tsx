@@ -19,9 +19,11 @@ import {
   type NodeChange,
   type OnSelectionChangeParams,
 } from '@xyflow/react';
+import type { ProductionChangeImpact } from '@chengzhiyi/pi-web-protocol';
 import {
   buildVideoHandoffSummary,
   collectReviseNotes,
+  computeCanvasNodeChangeImpact,
   computeFourGateSummary,
   extractAnimaticFrames,
   extractOrderedMediaForVideo,
@@ -51,6 +53,7 @@ import {
   isHosted,
   lifecycle,
   notifyHost,
+  openHostPanel,
   reportHostContext,
   reportHostPointerActivity,
   sendHostMessage,
@@ -195,6 +198,7 @@ function CanvasInner() {
   const [showNewMenu, setShowNewMenu] = useState(false);
   const [showFourGateBar, setShowFourGateBar] = useState<boolean | null>(null);
   const [showAnimatic, setShowAnimatic] = useState(false);
+  const [lastImpact, setLastImpact] = useState<{ nodeId: string; impact: ProductionChangeImpact } | null>(null);
 
   // Open .canvas modal state
   const [showOpenModal, setShowOpenModal] = useState(false);
@@ -444,13 +448,37 @@ function CanvasInner() {
     });
   }, []);
 
+  const handleOpenPanel = useCallback(
+    async (kind: 'workspace' | 'editor', contentId: string, title: string) => {
+      await flushSync();
+      try {
+        await openHostPanel(kind, contentId, title);
+      } catch (err) {
+        void notifyHost(err instanceof Error ? err.message : String(err), 'error');
+      }
+    },
+    [flushSync],
+  );
+
   const callbacks = useMemo<CanvasNodeCallbacks>(
     () => ({
       onUpdateNode: (nodeId, updater) => {
-        mutateDocument((doc) => ({
-          ...doc,
-          nodes: doc.nodes.map((n) => (n.id === nodeId ? updater(n) : n)),
-        }));
+        mutateDocument((doc) => {
+          const nextDoc: CanvasDocument = {
+            ...doc,
+            nodes: doc.nodes.map((n) => (n.id === nodeId ? updater(n) : n)),
+          };
+          const impact = computeCanvasNodeChangeImpact(nextDoc, [nodeId]);
+          const hasImpact =
+            impact.affectedLineIds.length > 0 ||
+            impact.affectedShotIds.length > 0 ||
+            impact.affectedSceneIds.length > 0 ||
+            impact.humanLockedSkipped.length > 0;
+          if (hasImpact) {
+            setLastImpact({ nodeId, impact });
+          }
+          return nextDoc;
+        });
       },
       onResolveProposal: (nodeId, decision) => {
         void handleResolveProposal(nodeId, decision).catch((err) => notifyHost(String(err), 'error'));
@@ -460,8 +488,11 @@ function CanvasInner() {
         void setHostFlags({ busy: editing });
       },
       onToggleSafeZone: handleToggleSafeZone,
+      onOpenPanel: (kind, contentId, title) => {
+        void handleOpenPanel(kind, contentId, title);
+      },
     }),
-    [handleResolveProposal, handleToggleSafeZone, mutateDocument],
+    [handleOpenPanel, handleResolveProposal, handleToggleSafeZone, mutateDocument],
   );
 
   const selectedNodeSet = useMemo(() => new Set(selectedNodeIds), [selectedNodeIds]);
@@ -707,7 +738,7 @@ function CanvasInner() {
     for (let i = 0; i < list.length; i += 1) {
       const file = list[i]!;
       const ext = file.name.slice(file.name.lastIndexOf('.')).toLowerCase();
-      const isText = ext === '.md' || ext === '.svg';
+      const isText = ext === '.md' || ext === '.svg' || ext === '.pi3d' || ext === '.json';
       try {
         let workspacePath = `canvases/${file.name}`;
         if (isHosted) {
@@ -1060,7 +1091,7 @@ function CanvasInner() {
             ref={fileInputRef}
             type="file"
             multiple
-            accept=".png,.jpg,.jpeg,.webp,.svg,.mp4,.webm,.mp3,.wav,.md"
+            accept=".png,.jpg,.jpeg,.webp,.svg,.mp4,.webm,.mp3,.wav,.md,.pi3d,.json"
             style={{ display: 'none' }}
             onChange={(e) => {
               if (e.target.files) void importFilesAt(e.target.files);
@@ -1169,6 +1200,38 @@ function CanvasInner() {
                 {zh ? `汇总 ${reviseItems.length} 条修改意见给 Agent ↗` : `Send Revise Notes to Agent (${reviseItems.length})`}
               </button>
             )}
+          </div>
+        </div>
+      )}
+
+      {lastImpact && (
+        <div className="pc-impact-bar" data-testid="canvas-impact-bar">
+          <span>
+            {zh
+              ? `联动影响：${lastImpact.impact.affectedLineIds.length} 台词 · ${lastImpact.impact.affectedShotIds.length} 镜 · ${lastImpact.impact.affectedSceneIds.length} 场景`
+              : `Impact: ${lastImpact.impact.affectedLineIds.length} line(s) · ${lastImpact.impact.affectedShotIds.length} shot(s) · ${lastImpact.impact.affectedSceneIds.length} scene(s)`}
+            {lastImpact.impact.humanLockedSkipped.length > 0 &&
+              (zh
+                ? ` · 🔒 已保护 ${lastImpact.impact.humanLockedSkipped.length} 锁定项`
+                : ` · 🔒 ${lastImpact.impact.humanLockedSkipped.length} locked protected`)}
+          </span>
+          <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+            <button
+              type="button"
+              className="pc-btn pc-btn-subtle"
+              onClick={() => {
+                const imp = lastImpact.impact;
+                const text = zh
+                  ? `画布节点 ${lastImpact.nodeId} 已变更，请按影响范围增量更新（不要重做整片，切勿覆盖已锁定项）：shots=${imp.affectedShotIds.join(',') || 'none'} lines=${imp.affectedLineIds.join(',') || 'none'} scenes=${imp.affectedSceneIds.join(',') || 'none'}`
+                  : `Canvas node ${lastImpact.nodeId} changed. Please apply incremental updates only (preserve locked items): shots=${imp.affectedShotIds.join(',') || 'none'} lines=${imp.affectedLineIds.join(',') || 'none'} scenes=${imp.affectedSceneIds.join(',') || 'none'}`;
+                void fillHostComposer(text);
+              }}
+            >
+              {zh ? '发给 Agent 增量更新 ↗' : 'Send Impact to Agent ↗'}
+            </button>
+            <button type="button" className="pc-btn" onClick={() => setLastImpact(null)}>
+              ✕
+            </button>
           </div>
         </div>
       )}

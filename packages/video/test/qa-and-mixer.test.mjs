@@ -8,8 +8,8 @@ import { mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { probeRubberband, runAudioMix } from '../src/server/audio-mixer.js';
-import { evaluateQaChecks, parseFfmpegQaStderr, parseFfprobeOutput, runVideoQa } from '../src/server/qa.js';
+import { buildTwoPassLoudnormFilter, parseLoudnormJson, probeRubberband, runAudioMix } from '../src/server/audio-mixer.js';
+import { analyzeSubtitleRegionRgb24, evaluateQaChecks, parseFfmpegQaStderr, parseFfprobeOutput, runVideoQa } from '../src/server/qa.js';
 import { createPi3dOpenFilmPage, resolveH264EncoderArgs } from '../src/server/pi3d-bridge.js';
 
 const execFileAsync = promisify(execFile);
@@ -339,4 +339,108 @@ test('resolveH264EncoderArgs selects h264_videotoolbox on macOS when available a
   assert.equal(macNoVtFallback.hardware, false);
   assert(!macNoVtFallback.args.includes('bt709'));
   assert(macNoVtFallback.args.includes('+faststart'));
+});
+
+test('two-pass loudnorm parser, filter builder, and end-to-end LUFS ± 0.5 & true-peak accuracy', { skip: !HAS_FFMPEG ? 'ffmpeg/ffprobe not available' : false }, async (t) => {
+  const sampleJson = parseLoudnormJson('info\n{\n  "input_i": "-21.4",\n  "input_tp": "-3.2",\n  "input_lra": "4.5",\n  "input_thresh": "-31.5",\n  "target_offset": "0.1"\n}\n');
+  assert.equal(sampleJson.input_i, -21.4);
+  const f2 = buildTwoPassLoudnormFilter({ targetLUFS: -14, truePeakDBTP: -1, targetLRA: 7, measured: sampleJson });
+  assert.match(f2, /measured_I=-21\.4/);
+  assert.match(f2, /linear=true/);
+
+  const dir = await makeTmpDir(t, 'e2e-twopass');
+  const voicePath = join(dir, 'voice.wav');
+  const bgmPath = join(dir, 'bgm.wav');
+  const outPath = join(dir, 'master-twopass.wav');
+
+  await Promise.all([
+    execFileAsync('ffmpeg', ['-hide_banner', '-y', '-f', 'lavfi', '-i', 'sine=f=300:d=3.5:r=48000', '-af', 'volume=-18dB', '-ac', '2', voicePath]),
+    execFileAsync('ffmpeg', ['-hide_banner', '-y', '-f', 'lavfi', '-i', 'sine=f=180:d=3.5:r=48000', '-af', 'volume=-20dB', '-ac', '2', bgmPath]),
+  ]);
+
+  const mixed = await runAudioMix({
+    outputPath: outPath,
+    durationSec: 3.5,
+    twoPassLoudnorm: true,
+    projectAudio: {
+      preset: 'social-cinematic', // targetLUFS: -14.0, truePeakDBTP: -1.0
+      bgm: { enabled: true, gainDb: -16, outroFadeOutSec: 0.4 },
+    },
+    voiceSegments: [{ path: voicePath }],
+    bgmPath,
+  });
+
+  assert.equal(mixed.loudness.twoPass, true);
+  assert(
+    Math.abs(mixed.loudness.integratedLUFS - -14.0) <= 0.5,
+    `expected integratedLUFS within -14.0 ± 0.5, got ${mixed.loudness.integratedLUFS}`,
+  );
+  assert(
+    mixed.loudness.truePeakDBTP <= -1.0,
+    `expected truePeakDBTP <= -1.0, got ${mixed.loudness.truePeakDBTP}`,
+  );
+});
+
+test('QA checks: audio clipping, silence ratio, exact frameCount, bt709, and subtitle pixel visibility analyzer', () => {
+  const probe = parseFfprobeOutput({
+    format: { format_name: 'mov,mp4', duration: '2.000' },
+    streams: [
+      {
+        codec_type: 'video',
+        codec_name: 'h264',
+        pix_fmt: 'yuv420p',
+        width: 1920,
+        height: 1080,
+        avg_frame_rate: '30/1',
+        nb_frames: '60',
+        duration: '2.000',
+        color_space: 'bt709',
+        color_primaries: 'bt709',
+        color_transfer: 'bt709',
+      },
+      { codec_type: 'audio', codec_name: 'aac', sample_rate: '48000', channels: 2, duration: '2.000' },
+    ],
+  });
+
+  const scan = parseFfmpegQaStderr(
+    'frame=   60 fps=0.0\n' +
+    '[silencedetect] silence_start: 0.0\n' +
+    '[silencedetect] silence_end: 1.5 | silence_duration: 1.5\n' +
+    '[Parsed_volumedetect] max_volume: -0.1 dB\n' +
+    'Summary:\n  Integrated loudness:\n    I: -14.0 LUFS\n  True peak:\n    Peak: -0.1 dBFS\n',
+    2.0,
+    2.0,
+  );
+  assert.equal(scan.audioStats.clippingDetected, true);
+  assert.equal(scan.audioStats.silenceRatio, 0.75);
+
+  const evalRes = evaluateQaChecks(
+    { ...probe, decodedFrames: 60, loudness: scan.loudness, audioStats: scan.audioStats },
+    scan,
+    {
+      frameCount: 60,
+      requireBt709: true,
+      allowAudioClipping: false,
+      maxSilenceRatio: 0.5,
+    },
+    true,
+  );
+  assert.equal(evalRes.checks.find((c) => c.name === 'frame_count').pass, true);
+  assert.equal(evalRes.checks.find((c) => c.name === 'bt709').pass, true);
+  assert.equal(evalRes.checks.find((c) => c.name === 'audio_clipping').pass, false);
+  assert.equal(evalRes.checks.find((c) => c.name === 'audio_silence_ratio').pass, false);
+
+  // Pure RGB24 subtitle visibility check: solid dark frame = invisible; white glyph pixels on dark bg = visible
+  const darkBuf = Buffer.alloc(40 * 20 * 3, 18);
+  const darkStats = analyzeSubtitleRegionRgb24(darkBuf, 40, 20);
+  assert.equal(darkStats.visible, false);
+
+  const withGlyph = Buffer.from(darkBuf);
+  for (let i = 0; i < 40; i++) {
+    withGlyph[i * 3] = 250;
+    withGlyph[i * 3 + 1] = 250;
+    withGlyph[i * 3 + 2] = 250;
+  }
+  const glyphStats = analyzeSubtitleRegionRgb24(withGlyph, 40, 20);
+  assert.equal(glyphStats.visible, true);
 });

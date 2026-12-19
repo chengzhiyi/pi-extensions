@@ -52,6 +52,13 @@ export interface PiCanvasNodeMeta {
   proposal?: PiCanvasProposal;
   gate?: PiCanvasGate;
   gateReview?: PiCanvasGateReview;
+  /** Unified 4-plugin production link fields (pi-docs <-> pi-canvas <-> pi-3d <-> pi-video). */
+  shotId?: string;
+  sceneId?: string;
+  scene3dPath?: string;
+  docRef?: string;
+  lineIds?: string[];
+  cameraId?: string;
 }
 
 export interface PiCanvasEdgeMeta {
@@ -115,6 +122,7 @@ export interface CanvasDocument {
     title?: string;
     template?: 'blank' | 'research' | 'storyboard';
     requireConfirmNew?: boolean;
+    productionManifestPath?: string;
   };
 }
 
@@ -246,6 +254,28 @@ function normalizeProposal(raw: unknown): PiCanvasProposal | undefined {
   };
 }
 
+function normalizeRelativeLinkPath(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim().replaceAll('\\', '/').replace(/^\.?\/+/, '');
+  if (!trimmed || trimmed.length > 1024 || trimmed.includes('..') || /[\x00-\x1f]/.test(trimmed)) return undefined;
+  return trimmed;
+}
+
+function normalizeIdList(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const cleaned = item.trim().slice(0, 120);
+    if (!cleaned || seen.has(cleaned)) continue;
+    seen.add(cleaned);
+    out.push(cleaned);
+    if (out.length >= 200) break;
+  }
+  return out.length ? out : undefined;
+}
+
 export function normalizeNodeMeta(raw: unknown): PiCanvasNodeMeta | undefined {
   if (!isRecord(raw)) return undefined;
   const meta: PiCanvasNodeMeta = {};
@@ -261,6 +291,14 @@ export function normalizeNodeMeta(raw: unknown): PiCanvasNodeMeta | undefined {
   if (typeof raw.gate === 'number' && VALID_GATES.has(raw.gate as PiCanvasGate)) meta.gate = raw.gate as PiCanvasGate;
   const gateReview = normalizeGateReview(raw.gateReview);
   if (gateReview) meta.gateReview = gateReview;
+  if (typeof raw.shotId === 'string' && raw.shotId.trim()) meta.shotId = raw.shotId.trim().slice(0, 120);
+  if (typeof raw.sceneId === 'string' && raw.sceneId.trim()) meta.sceneId = raw.sceneId.trim().slice(0, 120);
+  const scene3dPath = normalizeRelativeLinkPath(raw.scene3dPath);
+  if (scene3dPath) meta.scene3dPath = scene3dPath;
+  if (typeof raw.docRef === 'string' && raw.docRef.trim()) meta.docRef = raw.docRef.trim().slice(0, 256);
+  const lineIds = normalizeIdList(raw.lineIds);
+  if (lineIds) meta.lineIds = lineIds;
+  if (typeof raw.cameraId === 'string' && raw.cameraId.trim()) meta.cameraId = raw.cameraId.trim().slice(0, 120);
   return Object.keys(meta).length ? meta : undefined;
 }
 
@@ -362,11 +400,13 @@ export function normalizeCanvas(raw: unknown): CanvasDocument {
     const template = raw['x-pi'].template === 'blank' || raw['x-pi'].template === 'research' || raw['x-pi'].template === 'storyboard'
       ? raw['x-pi'].template
       : undefined;
+    const productionManifestPath = normalizeRelativeLinkPath(raw['x-pi'].productionManifestPath);
     doc['x-pi'] = {
       version: 1,
       ...(typeof raw['x-pi'].title === 'string' && raw['x-pi'].title.trim() ? { title: raw['x-pi'].title.trim().slice(0, 160) } : {}),
       ...(template ? { template } : {}),
       ...(typeof raw['x-pi'].requireConfirmNew === 'boolean' ? { requireConfirmNew: raw['x-pi'].requireConfirmNew } : {}),
+      ...(productionManifestPath ? { productionManifestPath } : {}),
     };
   }
   return doc;

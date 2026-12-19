@@ -102,6 +102,12 @@
           "binary": false,
           "maxBytes": 16777216,
           "createDirectory": "docs"
+        },
+        {
+          "extension": ".json",
+          "binary": false,
+          "maxBytes": 4194304,
+          "createDirectory": "docs"
         }
       ]
     },

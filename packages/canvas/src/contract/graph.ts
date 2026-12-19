@@ -6,6 +6,16 @@
  * - Ordered media sequence extraction (for `pi-video` handoff)
  */
 import {
+  computeChangeImpact,
+  normalizeProductionManifest,
+  type ProductionAudioLink,
+  type ProductionChangeImpact,
+  type ProductionLineLink,
+  type ProductionManifest,
+  type ProductionSceneLink,
+  type ProductionShotLink,
+} from '@chengzhiyi/pi-web-protocol';
+import {
   classifyFileMediaKind,
   cloneDocument,
   nodeDisplayName,
@@ -574,6 +584,12 @@ export interface VideoHandoffShot {
   audioRef: string | null;
   reviewStatus: PiCanvasGateReviewStatus;
   safeZoneChecked: boolean;
+  shotId?: string;
+  sceneId?: string;
+  scene3dPath?: string;
+  docRef?: string;
+  lineIds?: string[];
+  cameraId?: string;
 }
 
 export function buildVideoHandoffSummary(
@@ -587,6 +603,18 @@ export function buildVideoHandoffSummary(
   },
 ): { shots: VideoHandoffShot[]; totalDurationSec: number; prompt: string } {
   const filter = options.selectedIds && options.selectedIds.length > 0 ? new Set(options.selectedIds) : null;
+  const nodeById = new Map(doc.nodes.map((n) => [n.id, n]));
+  const metaLinksOf = (nodeId: string) => {
+    const meta = nodeById.get(nodeId)?.['x-pi'];
+    return {
+      ...(meta?.shotId ? { shotId: meta.shotId } : {}),
+      ...(meta?.sceneId ? { sceneId: meta.sceneId } : {}),
+      ...(meta?.scene3dPath ? { scene3dPath: meta.scene3dPath } : {}),
+      ...(meta?.docRef ? { docRef: meta.docRef } : {}),
+      ...(meta?.lineIds?.length ? { lineIds: meta.lineIds } : {}),
+      ...(meta?.cameraId ? { cameraId: meta.cameraId } : {}),
+    };
+  };
   const mediaAssets = extractOrderedMediaForVideo(doc, options.selectedIds);
   const animaticFrames = extractAnimaticFrames(doc).filter((f) => !filter || filter.has(f.nodeId));
 
@@ -606,6 +634,7 @@ export function buildVideoHandoffSummary(
         audioRef: m.audioRef ?? frame?.audioRef ?? null,
         reviewStatus: m.reviewStatus ?? frame?.status ?? 'pending',
         safeZoneChecked: Boolean(options.safeZoneCheckedIds?.has(m.nodeId)),
+        ...metaLinksOf(m.nodeId),
       };
     });
   } else {
@@ -620,6 +649,7 @@ export function buildVideoHandoffSummary(
       audioRef: f.audioRef ?? null,
       reviewStatus: f.status,
       safeZoneChecked: Boolean(options.safeZoneCheckedIds?.has(f.nodeId)),
+      ...metaLinksOf(f.nodeId),
     }));
   }
 
@@ -646,4 +676,201 @@ export function buildVideoHandoffSummary(
 
   const prompt = `${intro}\n\n${mdRows}\n\n\`\`\`json\n${JSON.stringify(manifest, null, 2)}\n\`\`\``;
   return { shots, totalDurationSec, prompt };
+}
+
+export interface CanvasPanelJumpTarget {
+  plugin: 'docs' | '3d' | 'video';
+  kind: 'editor' | 'workspace';
+  contentId: string;
+  title: string;
+}
+
+/**
+ * Derive direct cross-plugin panel jump targets (`scene3d:...`, `doc:...`, `video:...`) from a canvas node.
+ */
+export function getNodePanelJumpTargets(node: CanvasNode): CanvasPanelJumpTarget[] {
+  const targets: CanvasPanelJumpTarget[] = [];
+  const seen = new Set<string>();
+  const meta = node['x-pi'];
+
+  const pushTarget = (target: CanvasPanelJumpTarget) => {
+    if (seen.has(target.contentId)) return;
+    seen.add(target.contentId);
+    targets.push(target);
+  };
+
+  const scene3dRaw = meta?.scene3dPath || (node.type === 'file' && /\.pi3d$/i.test(node.file) ? node.file : undefined);
+  if (scene3dRaw) {
+    const contentId = scene3dRaw.startsWith('scene3d:') ? scene3dRaw : `scene3d:${scene3dRaw}`;
+    pushTarget({ plugin: '3d', kind: 'editor', contentId, title: meta?.sceneId || nodeDisplayName(node) });
+  }
+
+  const docRaw = meta?.docRef || (node.type === 'file' && /\.(md|markdown|pidoc)$/i.test(node.file) ? node.file : undefined);
+  if (docRaw) {
+    const contentId = docRaw.startsWith('doc:') ? docRaw : `doc:${docRaw}`;
+    pushTarget({ plugin: 'docs', kind: 'editor', contentId, title: nodeDisplayName(node) });
+  }
+
+  const isVideoTarget =
+    meta?.role === 'output' ||
+    meta?.gate === 4 ||
+    (node.type === 'file' && classifyFileMediaKind(node.file) === 'video') ||
+    Boolean(meta?.shotId && meta?.scene3dPath);
+  if (isVideoTarget) {
+    const videoId = meta?.shotId || node.id;
+    pushTarget({
+      plugin: 'video',
+      kind: 'workspace',
+      contentId: videoId.startsWith('video:') ? videoId : `video:${videoId}`,
+      title: nodeDisplayName(node),
+    });
+  }
+
+  return targets;
+}
+
+/**
+ * Build or enrich a `ProductionManifest` from a canvas document's `x-pi` production link metadata.
+ */
+export function buildProductionManifestFromCanvas(
+  doc: CanvasDocument,
+  existingManifest?: ProductionManifest | null,
+): ProductionManifest {
+  const base = existingManifest ? normalizeProductionManifest(existingManifest) : normalizeProductionManifest({});
+  const scenesById = new Map<string, ProductionSceneLink>(base.scenes.map((s) => [s.sceneId, { ...s, cameraIds: [...s.cameraIds] }]));
+  const shotsById = new Map<string, ProductionShotLink>(base.shots.map((s) => [s.shotId, { ...s, lineIds: [...s.lineIds] }]));
+  const linesById = new Map<string, ProductionLineLink>(base.lines.map((l) => [l.lineId, { ...l }]));
+  const audioById = new Map<string, ProductionAudioLink>(base.audio.map((a) => [a.audioId, { ...a }]));
+
+  let cursorSec = 0;
+  for (const node of sortNodesAlongFlow(doc.nodes.filter((n) => n.type !== 'group'), doc.edges)) {
+    const meta = node['x-pi'];
+    if (!meta) continue;
+    const hasProd = Boolean(meta.shotId || meta.sceneId || meta.scene3dPath || meta.lineIds?.length || meta.cameraId);
+    if (!hasProd) continue;
+
+    const sceneId = meta.sceneId || (meta.scene3dPath ? `scene-${meta.scene3dPath.replace(/[^\w-]+/g, '-')}` : '');
+    if (sceneId) {
+      const existingScene = scenesById.get(sceneId);
+      const cameras = new Set(existingScene?.cameraIds ?? []);
+      if (meta.cameraId) cameras.add(meta.cameraId);
+      scenesById.set(sceneId, {
+        sceneId,
+        title: existingScene?.title ?? meta.title ?? sceneId,
+        ...(meta.scene3dPath || existingScene?.scene3dPath ? { scene3dPath: meta.scene3dPath ?? existingScene?.scene3dPath } : {}),
+        ...(existingScene?.canvasNodeId ? { canvasNodeId: existingScene.canvasNodeId } : { canvasNodeId: node.id }),
+        cameraIds: [...cameras],
+        ...(existingScene?.lockedByHuman !== undefined ? { lockedByHuman: existingScene.lockedByHuman } : {}),
+      });
+    }
+
+    if (meta.shotId) {
+      const existingShot = shotsById.get(meta.shotId);
+      const dur = meta.gateReview?.durationSec ?? (existingShot ? Math.max(0.5, existingShot.endSec - existingShot.startSec) : 3);
+      const startSec = existingShot?.startSec ?? cursorSec;
+      const endSec = existingShot?.endSec ?? Math.round((startSec + dur) * 1000) / 1000;
+      cursorSec = Math.max(cursorSec, endSec);
+      const lineSet = new Set([...(existingShot?.lineIds ?? []), ...(meta.lineIds ?? [])]);
+      shotsById.set(meta.shotId, {
+        shotId: meta.shotId,
+        sceneId: sceneId || existingShot?.sceneId || '',
+        canvasNodeId: node.id,
+        ...(meta.cameraId || existingShot?.cameraId ? { cameraId: meta.cameraId ?? existingShot?.cameraId } : {}),
+        startSec,
+        endSec,
+        lineIds: [...lineSet],
+        lockedByHuman: Boolean(meta.locked ?? existingShot?.lockedByHuman),
+        revision: existingShot?.revision ?? 1,
+        ...(meta.title || existingShot?.title ? { title: meta.title ?? existingShot?.title } : {}),
+        ...(meta.docRef || existingShot?.docRef ? { docRef: meta.docRef ?? existingShot?.docRef } : {}),
+      });
+    }
+
+    for (const lineId of meta.lineIds ?? []) {
+      const existingLine = linesById.get(lineId);
+      const audioId = existingLine?.audioId ?? (meta.gateReview?.audioRef ? `audio-${lineId}` : undefined);
+      linesById.set(lineId, {
+        lineId,
+        characterId: existingLine?.characterId ?? '',
+        shotId: meta.shotId ?? existingLine?.shotId ?? '',
+        text: existingLine?.text ?? (node.type === 'text' ? node.text : meta.gateReview?.caption ?? ''),
+        textHash: existingLine?.textHash ?? '',
+        ...(existingLine?.selectedTakeId ? { selectedTakeId: existingLine.selectedTakeId } : {}),
+        ...(audioId ? { audioId } : {}),
+        lockedByHuman: Boolean(existingLine?.lockedByHuman || (meta.role === 'script' && meta.locked)),
+      });
+      if (meta.gateReview?.audioRef && audioId && !audioById.has(audioId)) {
+        audioById.set(audioId, {
+          audioId,
+          lineId,
+          path: meta.gateReview.audioRef,
+          sha256: '',
+          durationSec: meta.gateReview.durationSec ?? 0,
+        });
+      }
+    }
+  }
+
+  return normalizeProductionManifest({
+    ...base,
+    scenes: [...scenesById.values()],
+    shots: [...shotsById.values()],
+    lines: [...linesById.values()],
+    audio: [...audioById.values()],
+  });
+}
+
+function extractInlineProductionIds(node: CanvasNode): { lineIds: string[]; shotIds: string[] } {
+  const lineIds = new Set<string>(node['x-pi']?.lineIds ?? []);
+  const shotIds = new Set<string>(node['x-pi']?.shotId ? [node['x-pi'].shotId] : []);
+  if (node.type === 'text' && node.text) {
+    for (const m of node.text.matchAll(/\[line:([a-zA-Z0-9._-]+)\]/g)) {
+      lineIds.add(m[1]!);
+    }
+    for (const m of node.text.matchAll(/(?:^|[\s([`'"*])#(shot-[a-zA-Z0-9_-]+)/g)) {
+      shotIds.add(m[1]!);
+    }
+  }
+  return { lineIds: [...lineIds], shotIds: [...shotIds] };
+}
+
+/**
+ * Compute unified 4-plugin `ProductionChangeImpact` when one or more storyboard/script/scene cards change.
+ */
+export function computeCanvasNodeChangeImpact(
+  doc: CanvasDocument,
+  changedNodeIds: readonly string[],
+  existingManifest?: ProductionManifest | null,
+): ProductionChangeImpact {
+  const manifest = buildProductionManifestFromCanvas(doc, existingManifest);
+  const nodeMap = new Map(doc.nodes.map((n) => [n.id, n]));
+  const changedLineIds = new Set<string>();
+  const changedShotIds = new Set<string>();
+  const changedSceneIds = new Set<string>();
+
+  for (const id of changedNodeIds) {
+    const node = nodeMap.get(id);
+    if (!node) continue;
+    const meta = node['x-pi'];
+    const inline = extractInlineProductionIds(node);
+    const isScriptNode = meta?.role === 'script';
+
+    if (isScriptNode || (inline.lineIds.length > 0 && !meta?.shotId)) {
+      for (const lineId of inline.lineIds) changedLineIds.add(lineId);
+    }
+    if (meta?.shotId) {
+      changedShotIds.add(meta.shotId);
+    } else if (inline.shotIds.length > 0 && !isScriptNode) {
+      for (const shotId of inline.shotIds) changedShotIds.add(shotId);
+    }
+    if (meta?.sceneId && !meta?.shotId && !isScriptNode) {
+      changedSceneIds.add(meta.sceneId);
+    }
+  }
+
+  return computeChangeImpact(manifest, {
+    changedLineIds: [...changedLineIds],
+    changedShotIds: [...changedShotIds],
+    changedSceneIds: [...changedSceneIds],
+  });
 }

@@ -23,6 +23,7 @@ export const DEFAULT_AUDIO_PROFILE = Object.freeze({
     provider: 'default',
     model: '',
     voiceId: 'default',
+    languageCode: '',
     rate: 1.0,
     pitch: 0,
     stylePrompt: '',
@@ -117,6 +118,8 @@ const LINE_TTS_SHORTHAND_KEYS = new Set([
   'provider',
   'model',
   'voiceId',
+  'voiceName',
+  'languageCode',
   'rate',
   'pitch',
   'stylePrompt',
@@ -277,12 +280,20 @@ function normalizeTier(rawTier, isLineTier = false) {
     }
   }
   if (isPlainObject(tier.tts)) {
+    if (typeof tier.tts.voiceName === 'string' && tier.tts.voiceName.trim()) {
+      if (!tier.tts.voiceId || tier.tts.voiceId === 'default') tier.tts.voiceId = tier.tts.voiceName.trim();
+      delete tier.tts.voiceName;
+    }
     const parsedRate = normalizeRateValue(tier.tts.rate);
     if (parsedRate !== undefined) tier.tts.rate = parsedRate;
     normalizePostChainAliases(tier.tts.postChain);
     if (isPlainObject(tier.tts.voices)) {
       for (const voiceEntry of Object.values(tier.tts.voices)) {
         if (!isPlainObject(voiceEntry)) continue;
+        if (typeof voiceEntry.voiceName === 'string' && voiceEntry.voiceName.trim()) {
+          if (!voiceEntry.voiceId || voiceEntry.voiceId === 'default') voiceEntry.voiceId = voiceEntry.voiceName.trim();
+          delete voiceEntry.voiceName;
+        }
         const vRate = normalizeRateValue(voiceEntry.rate);
         if (vRate !== undefined) voiceEntry.rate = vRate;
         normalizePostChainAliases(voiceEntry.postChain);
