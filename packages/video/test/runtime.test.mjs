@@ -1,7 +1,7 @@
 // pi-video runtime against a fake host broker: tool routing, what reaches the model, install waits, frame actions.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdir, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -144,8 +144,38 @@ test('new tools: video_tts_sync, video_audio_mix, and video_qa through runtime.i
     return b;
   };
 
+const HAS_FFMPEG =
+  spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' }).status === 0 &&
+  spawnSync('ffprobe', ['-version'], { stdio: 'ignore' }).status === 0;
+const TINY_PNG_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+
   const rt = createRuntime({ broker: broker({}) }, {
     ttsSynthesizeLine: async () => makeWav(4800),
+    ...(!HAS_FFMPEG
+      ? {
+          runAudioMix: async (spec) => ({
+            outputPath: spec.outputPath,
+            probe: { durationSec: 0.6, codec: 'pcm_s16le', sampleRate: 48000, channels: 2 },
+            usedRubberband: false,
+            buses: { voice: true, sfx: false, ambience: false, bgm: false },
+            profile: { loudness: { targetLUFS: -14, truePeakDBTP: -1, targetLRA: 7 } },
+          }),
+          runVideoQa: async () => ({
+            pass: true,
+            checks: [{ name: 'decode', pass: true, message: 'ok' }],
+            metrics: {
+              durationSec: 0.6,
+              avDriftSec: 0.005,
+              video: { codec: 'h264', width: 320, height: 180, fps: 24, nbFrames: 14 },
+              audio: { codec: 'aac', sampleRate: 48000, channels: 2 },
+              loudness: { integratedLUFS: -16, truePeakDBTP: -1.5 },
+            },
+            blackIntervals: [],
+            freezeIntervals: [],
+            images: [{ label: 'contact-sheet', mimeType: 'image/png', data: TINY_PNG_B64, bytes: 68 }],
+          }),
+        }
+      : {}),
   });
   const wsInvoke = (action, input) => rt.invoke({
     requestId: 'r-new',
@@ -196,14 +226,16 @@ test('new tools: video_tts_sync, video_audio_mix, and video_qa through runtime.i
 
   // 3. video_qa returning hosted tool-result with PNG contact sheet image
   const sampleMp4 = join(ws, 'videos/demo/sample.mp4');
-  await execFileAsync('ffmpeg', [
-    '-hide_banner', '-y',
-    '-f', 'lavfi', '-i', 'testsrc2=duration=0.6:size=320x180:rate=24',
-    '-f', 'lavfi', '-i', 'sine=frequency=440:duration=0.6:sample_rate=48000',
-    '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', '26',
-    '-c:a', 'aac', '-b:a', '128k', '-shortest',
-    sampleMp4,
-  ]);
+  if (HAS_FFMPEG) {
+    await execFileAsync('ffmpeg', [
+      '-hide_banner', '-y',
+      '-f', 'lavfi', '-i', 'testsrc2=duration=0.6:size=320x180:rate=24',
+      '-f', 'lavfi', '-i', 'sine=frequency=440:duration=0.6:sample_rate=48000',
+      '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', '26',
+      '-c:a', 'aac', '-b:a', '128k', '-shortest',
+      sampleMp4,
+    ]);
+  }
   const qaRes = await wsInvoke('qa', {
     folder: 'videos/demo',
     videoPath: 'sample.mp4',

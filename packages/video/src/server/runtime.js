@@ -330,7 +330,8 @@ export const createRuntime = (ctx, options = {}) => {
         const cacheTarget = typeof input?.cacheDir === 'string' && input.cacheDir.trim()
           ? resolveWorkspacePath(scope.cwd, input.cacheDir, { folder, label: 'cacheDir' })
           : null;
-        const qa = await runVideoQa({
+        const qaRunner = typeof options.runVideoQa === 'function' ? options.runVideoQa : runVideoQa;
+        const qa = await qaRunner({
           videoPath: target.absolute,
           compareWithPath: compareTarget?.absolute,
           contactSheetFps: input?.contactSheetFps,
@@ -452,7 +453,8 @@ export const createRuntime = (ctx, options = {}) => {
             profile: built.profile,
           });
         }
-        const mixed = await runAudioMix(mixSpec);
+        const mixRunner = typeof options.runAudioMix === 'function' ? options.runAudioMix : runAudioMix;
+        const mixed = await mixRunner(mixSpec);
         const summary = `Audio mix complete: ${outTarget.relative} (${mixed.probe.durationSec ?? '?'}s, ${mixed.probe.codec ?? '?'} ${mixed.probe.sampleRate ?? '?'}Hz ${mixed.probe.channels ?? '?'}ch, target ${mixed.profile.loudness.targetLUFS} LUFS)`;
         return result([text(summary)], {
           outputPath: outTarget.relative,

@@ -2,19 +2,22 @@
 // createPi3dOpenFilmPage CSP compliance, and resolveH264EncoderArgs.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { probeRubberband, runAudioMix } from '../src/server/audio-mixer.js';
-import { runVideoQa } from '../src/server/qa.js';
+import { evaluateQaChecks, parseFfmpegQaStderr, parseFfprobeOutput, runVideoQa } from '../src/server/qa.js';
 import { createPi3dOpenFilmPage, resolveH264EncoderArgs } from '../src/server/pi3d-bridge.js';
 
 const execFileAsync = promisify(execFile);
 const pkgRoot = fileURLToPath(new URL('..', import.meta.url));
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const HAS_FFMPEG =
+  spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' }).status === 0 &&
+  spawnSync('ffprobe', ['-version'], { stdio: 'ignore' }).status === 0;
 
 async function makeTmpDir(t, prefix) {
   const dir = join(pkgRoot, `.tmp-test-${prefix}-${process.pid}-${randomBytes(4).toString('hex')}`);
@@ -25,7 +28,50 @@ async function makeTmpDir(t, prefix) {
   return dir;
 }
 
-test('end-to-end runAudioMix: wordless foley + ambience timed ducking + BGM sidechain ducking + loudnorm', async (t) => {
+test('QA parser & threshold evaluator work deterministically without requiring ffmpeg binary', () => {
+  const probe = parseFfprobeOutput({
+    format: { format_name: 'mov,mp4', duration: '15.000', bit_rate: '8600000', size: '16000000' },
+    streams: [
+      { codec_type: 'video', codec_name: 'h264', pix_fmt: 'yuv420p', width: 1920, height: 1080, avg_frame_rate: '24/1', nb_frames: '360', duration: '15.000', color_space: 'bt709' },
+      { codec_type: 'audio', codec_name: 'aac', sample_rate: '48000', channels: 2, duration: '15.012' },
+    ],
+  });
+  assert.equal(probe.video.width, 1920);
+  assert.equal(probe.video.fps, 24);
+  assert.equal(probe.avDriftSec, 0.012);
+
+  const cleanScan = parseFfmpegQaStderr('Summary:\n  Integrated loudness:\n    I:         -14.2 LUFS\n    LRA:         6.5 LU\n  True peak:\n    Peak:       -1.2 dBFS\n');
+  assert.equal(cleanScan.blackIntervals.length, 0);
+  assert.equal(cleanScan.freezeIntervals.length, 0);
+  assert.equal(cleanScan.loudness.integratedLUFS, -14.2);
+  assert.equal(cleanScan.loudness.truePeakDBTP, -1.2);
+  const okEval = evaluateQaChecks(
+    { ...probe, loudness: cleanScan.loudness },
+    cleanScan,
+    { width: 1920, height: 1080, fps: 24, durationSec: 15, targetLUFS: -14, lufsTolerance: 0.8, maxTruePeakDBTP: -1.0, maxAvDriftSec: 0.03 },
+    { decodeOk: true },
+  );
+  assert.equal(okEval.pass, true);
+
+  const badScan = parseFfmpegQaStderr(
+    '[blackdetect] black_start:0 black_end:0.3 black_duration:0.3\n' +
+    '[freezedetect] lavfi.freezedetect.freeze_start: 1.0\n' +
+    'Summary:\n  Integrated loudness:\n    I:         -24.0 LUFS\n  True peak:\n    Peak:       +0.5 dBFS\n',
+  );
+  assert.equal(badScan.blackIntervals.length, 1);
+  assert.equal(badScan.freezeIntervals.length, 1);
+  const badEval = evaluateQaChecks(
+    { ...probe, loudness: badScan.loudness },
+    badScan,
+    { targetLUFS: -14, lufsTolerance: 1.0, maxTruePeakDBTP: -1.0 },
+    { decodeOk: true },
+  );
+  assert.equal(badEval.pass, false);
+  assert.equal(badEval.checks.find((c) => c.name === 'black_frames').pass, false);
+  assert.equal(badEval.checks.find((c) => c.name === 'freeze_frames').pass, false);
+});
+
+test('end-to-end runAudioMix: wordless foley + ambience timed ducking + BGM sidechain ducking + loudnorm', { skip: !HAS_FFMPEG ? 'ffmpeg/ffprobe not available' : false }, async (t) => {
   const dir = await makeTmpDir(t, 'e2e-mix');
   const bgmPath = join(dir, 'bgm.wav');
   const ambPath = join(dir, 'rain.wav');
@@ -92,7 +138,7 @@ test('end-to-end runAudioMix: wordless foley + ambience timed ducking + BGM side
   assert(voiceMix.probe.durationSec > 0.5);
 });
 
-test('end-to-end runVideoQa: passes valid MP4, fails black & frozen MP4s, generates contact sheet & comparison PNGs', async (t) => {
+test('end-to-end runVideoQa: passes valid MP4, fails black & frozen MP4s, generates contact sheet & comparison PNGs', { skip: !HAS_FFMPEG ? 'ffmpeg/ffprobe not available' : false }, async (t) => {
   const dir = await makeTmpDir(t, 'e2e-qa');
   const validMp4 = join(dir, 'valid.mp4');
   const variantMp4 = join(dir, 'variant.mp4');
