@@ -2,11 +2,15 @@
  * Hosted v2 runtime entrypoint for `@chengzhiyi/pi-3d`.
  * Runs inside pi-webapp's isolated plugin worker; communicates exclusively via broker & JSON IPC.
  */
-import type { CreateHostedRuntime, HostedStateRecord } from '@chengzhiyi/pi-web-protocol';
+import type { HostedRuntime, HostedRuntimeContext, HostedStateRecord } from '@chengzhiyi/pi-web-protocol';
 import { scene3dTools } from '../contract/tools.ts';
 import { isRecord, Scene3DError } from '../contract/types.ts';
 import { createWorkspaceIO } from './files.ts';
-import { normalizeCheckpoint, Scene3DStore } from './store.ts';
+import { normalizeCheckpoint, Scene3DStore, type Scene3DRenderBridge } from './store.ts';
+
+export interface Scene3DRuntimeOptions {
+  renderBridge?: Scene3DRenderBridge;
+}
 
 const STATE_KEY = 'checkpoint';
 const MAX_UPLOAD_CHUNKS = 256;
@@ -19,7 +23,10 @@ interface PendingUpload {
   chars: number;
 }
 
-export const createRuntime: CreateHostedRuntime = (ctx) => {
+export const createRuntime = (
+  ctx: HostedRuntimeContext,
+  options: Scene3DRuntimeOptions = {},
+): HostedRuntime => {
   let disposed = false;
   let queue: Promise<unknown> = Promise.resolve();
   const uploads = new Map<string, PendingUpload>();
@@ -91,7 +98,7 @@ export const createRuntime: CreateHostedRuntime = (ctx) => {
 
         const resolvedInput = resolveUploadedInput(request.input);
         const io = createWorkspaceIO(ctx.broker);
-        const store = new Scene3DStore(io);
+        const store = new Scene3DStore(io, options.renderBridge);
 
         if (request.kind === 'tool' && request.action === 'guide') {
           return store.invokeTool('guide', resolvedInput, guard);

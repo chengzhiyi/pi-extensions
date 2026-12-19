@@ -32,6 +32,18 @@ await build({
   },
 });
 
+// 3. Standalone offline deterministic Stage3DEngine ESM bundle (for OpenFilm `window.film` & headless renderers)
+await build({
+  entryPoints: ['src/frame/engine-entry.ts'],
+  outfile: 'dist/stage-engine.js',
+  bundle: true,
+  conditions: ['production'],
+  platform: 'browser',
+  format: 'esm',
+  target: 'es2022',
+  minify: true,
+});
+
 await cp('src/assets/icon.svg', 'dist/icon.svg');
 await cp('src/assets/artwork.svg', 'dist/artwork.svg');
 

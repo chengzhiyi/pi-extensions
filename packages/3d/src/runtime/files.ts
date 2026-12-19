@@ -3,11 +3,30 @@
  * (`.glb`, `.png`, `.mp4`, `.webm`). All path checks fail closed before broker IPC.
  */
 import type { HostedBroker } from '@chengzhiyi/pi-web-protocol';
-import { MAX_SCENE_BYTES, normalizeScene, Scene3DError, type Scene3DDocument } from '../contract/types.ts';
+import {
+  MAX_SCENE_BYTES,
+  normalizeScene,
+  normalizeSceneWithDiagnostics,
+  Scene3DError,
+  type NormalizeSceneDiagnostics,
+  type Scene3DDocument,
+} from '../contract/types.ts';
 
 const ALLOWED_BINARY_EXTS = new Set(['.glb', '.png', '.mp4', '.webm']);
+const ALLOWED_ASSET_EXTS = new Set(['.glb', '.png', '.jpg', '.jpeg', '.webp', '.hdr', '.mp4', '.webm']);
 const MAX_BINARY_BYTES = 64 * 1024 * 1024;
-const MAX_PNG_BYTES = 32 * 1024 * 1024;
+const MAX_IMAGE_BYTES = 32 * 1024 * 1024;
+
+function assetMimeFromPath(path: string): string {
+  const lower = path.toLowerCase();
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.glb')) return 'model/gltf-binary';
+  if (lower.endsWith('.mp4')) return 'video/mp4';
+  if (lower.endsWith('.webm')) return 'video/webm';
+  return 'application/octet-stream';
+}
 
 export function assertRelativePath(value: unknown, allowedExts: Set<string>): string {
   if (typeof value !== 'string') throw new Scene3DError('需要工作区相对路径', 400, 'invalid_path');
@@ -58,9 +77,17 @@ export function defaultImportedModelPath(fileName: string): string {
 }
 
 export interface SceneWorkspaceIO {
-  readScene(path: unknown): Promise<{ scene: Scene3DDocument; hash: string; path: string }>;
+  readScene(path: unknown): Promise<{
+    scene: Scene3DDocument;
+    warnings: string[];
+    diagnostics: NormalizeSceneDiagnostics;
+    hash: string;
+    path: string;
+  }>;
   saveScene(path: unknown, scene: Scene3DDocument, expectedHash: string | null, guard: () => void): Promise<{ hash: string; path: string }>;
   readBinary(path: unknown): Promise<{ base64: string; bytes: number; hash: string; path: string }>;
+  readAsset(path: unknown): Promise<{ base64: string; bytes: number; hash: string; path: string; mime: string }>;
+  assetExists(path: unknown): Promise<boolean>;
   saveBinary(path: unknown, base64: string, expectedHash: string | null, guard: () => void): Promise<{ hash: string; bytes: number; path: string }>;
 }
 
@@ -79,7 +106,14 @@ export function createWorkspaceIO(broker: HostedBroker): SceneWorkspaceIO {
       } catch {
         throw new Scene3DError(`场景文件不是有效 JSON：${path}`, 400, 'invalid_scene');
       }
-      return { scene: normalizeScene(parsed), hash: result.hash, path };
+      const norm = normalizeSceneWithDiagnostics(parsed);
+      return {
+        scene: norm.doc,
+        warnings: norm.warnings,
+        diagnostics: norm.diagnostics,
+        hash: result.hash,
+        path,
+      };
     },
 
     async saveScene(rawPath, scene, expectedHash, guard) {
@@ -100,7 +134,7 @@ export function createWorkspaceIO(broker: HostedBroker): SceneWorkspaceIO {
 
     async readBinary(rawPath) {
       const path = assertRelativePath(rawPath, ALLOWED_BINARY_EXTS);
-      const maxBytes = path.toLowerCase().endsWith('.png') ? MAX_PNG_BYTES : MAX_BINARY_BYTES;
+      const maxBytes = path.toLowerCase().endsWith('.png') ? MAX_IMAGE_BYTES : MAX_BINARY_BYTES;
       const result = (await broker.call('workspace.read', {
         path,
         encoding: 'base64',
@@ -110,13 +144,47 @@ export function createWorkspaceIO(broker: HostedBroker): SceneWorkspaceIO {
       return { base64: result.base64, bytes: result.bytes, hash: result.hash, path };
     },
 
+    async readAsset(rawPath) {
+      const path = assertRelativePath(rawPath, ALLOWED_ASSET_EXTS);
+      const lower = path.toLowerCase();
+      const isImage = lower.endsWith('.png') || lower.endsWith('.jpg') || lower.endsWith('.jpeg') || lower.endsWith('.webp');
+      const maxBytes = isImage ? MAX_IMAGE_BYTES : MAX_BINARY_BYTES;
+      const result = (await broker.call('workspace.read', {
+        path,
+        encoding: 'base64',
+        maxBytes,
+      })) as { base64: string; bytes: number; hash: string } | null;
+      if (!result) throw new Scene3DError(`资产文件不存在：${path}`, 404, 'not_found');
+      return {
+        base64: result.base64,
+        bytes: result.bytes,
+        hash: result.hash,
+        path,
+        mime: assetMimeFromPath(path),
+      };
+    },
+
+    async assetExists(rawPath) {
+      try {
+        const path = assertRelativePath(rawPath, ALLOWED_ASSET_EXTS);
+        const result = await broker.call('workspace.read', {
+          path,
+          encoding: 'base64',
+          maxBytes: MAX_BINARY_BYTES,
+        });
+        return result !== null && result !== undefined;
+      } catch {
+        return false;
+      }
+    },
+
     async saveBinary(rawPath, base64, expectedHash, guard) {
       const path = assertRelativePath(rawPath, ALLOWED_BINARY_EXTS);
       if (typeof base64 !== 'string' || !/^[A-Za-z0-9+/]*={0,2}$/.test(base64)) {
         throw new Scene3DError('无效的 base64 导出内容', 400, 'invalid_input');
       }
       const bytes = Buffer.from(base64, 'base64').length;
-      const limit = path.toLowerCase().endsWith('.png') ? MAX_PNG_BYTES : MAX_BINARY_BYTES;
+      const limit = path.toLowerCase().endsWith('.png') ? MAX_IMAGE_BYTES : MAX_BINARY_BYTES;
       if (bytes === 0 || bytes > limit) {
         throw new Scene3DError(`导出文件大小超出限制（${bytes} bytes）`, 413, 'too_large');
       }

@@ -3,9 +3,20 @@
  */
 import type { HostedFrameHandshake, HostedViewContribution, HostedViewMount } from '@chengzhiyi/pi-web-protocol';
 
+export interface SafeAreaInsets {
+  top?: number;
+  right?: number;
+  bottom?: number;
+  left?: number;
+}
+
+export type ExtendedHostedViewMount = HostedViewMount & {
+  safeAreaInsets?: SafeAreaInsets;
+};
+
 export interface HostState {
   connected: boolean;
-  mount: HostedViewMount | null;
+  mount: ExtendedHostedViewMount | null;
   dirty: boolean;
   busy: boolean;
   frozen: boolean;
@@ -16,7 +27,25 @@ export interface FrameLifecycleHooks {
   freeze?: () => Promise<void> | void;
   restore?: () => Promise<void> | void;
   dispose?: () => Promise<void> | void;
-  onMountChange?: (mount: HostedViewMount) => void;
+  onMountChange?: (mount: ExtendedHostedViewMount) => void;
+}
+
+function sanitizeSafeAreaInsets(raw: unknown): SafeAreaInsets | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const r = raw as Record<string, unknown>;
+  const clampPx = (v: unknown): number | undefined =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(400, Math.round(v))) : undefined;
+  const top = clampPx(r.top);
+  const right = clampPx(r.right);
+  const bottom = clampPx(r.bottom);
+  const left = clampPx(r.left);
+  if (top === undefined && right === undefined && bottom === undefined && left === undefined) return undefined;
+  return {
+    ...(top !== undefined ? { top } : {}),
+    ...(right !== undefined ? { right } : {}),
+    ...(bottom !== undefined ? { bottom } : {}),
+    ...(left !== undefined ? { left } : {}),
+  };
 }
 
 const params = new URL(window.location.href).searchParams;
@@ -106,6 +135,16 @@ export function notifyHost(message: string, level: 'info' | 'error' = 'info'): P
   return hostCall<void>('notify', { message: String(message).slice(0, 4000), level }).catch(() => undefined);
 }
 
+export function notifyHostToggleComposer(): void {
+  if (!isHosted || !port) return;
+  void hostCall<void>('toggleComposer', {}).catch(() => undefined);
+}
+
+export function notifyHostPointerActivity(): void {
+  if (!isHosted || !port) return;
+  void hostCall<void>('pointerActivity', {}).catch(() => undefined);
+}
+
 export async function downloadBlob(blob: Blob, name: string): Promise<void> {
   if (isHosted && port && hostState.mount?.hostUi?.downloadFile) {
     await hostCall('downloadFile', { blob, name }, true);
@@ -180,14 +219,16 @@ async function handleHostRequest(method: string, input: unknown): Promise<unknow
       return CONTRIBUTION;
     case 'initialize': {
       if (hostState.mount) throw new Error('Already initialized');
-      const m = input as HostedViewMount;
+      const m = input as ExtendedHostedViewMount;
       if (!m || !VALID_KINDS.has(m.kind) || typeof m.sessionId !== 'string') {
         throw new Error('Invalid mount payload');
       }
+      const safeAreaInsets = sanitizeSafeAreaInsets(m.safeAreaInsets);
       hostState.mount = {
         ...m,
         locale: m.locale === 'zh' ? 'zh' : 'en',
         theme: m.theme === 'dark' ? 'dark' : 'light',
+        ...(safeAreaInsets ? { safeAreaInsets } : {}),
       };
       hostState.connected = true;
       emitHostChange();
@@ -197,16 +238,18 @@ async function handleHostRequest(method: string, input: unknown): Promise<unknow
     }
     case 'update': {
       if (!hostState.mount) throw new Error('Not initialized');
-      const patch = (input ?? {}) as Partial<HostedViewMount>;
+      const patch = (input ?? {}) as Partial<ExtendedHostedViewMount>;
       if (patch.sessionId && patch.sessionId !== hostState.mount.sessionId) {
         throw new Error('Session cannot change');
       }
+      const safeAreaInsets = sanitizeSafeAreaInsets(patch.safeAreaInsets);
       hostState.mount = {
         ...hostState.mount,
         ...(patch.theme ? { theme: patch.theme } : {}),
         ...(patch.locale ? { locale: patch.locale } : {}),
         ...(typeof patch.visible === 'boolean' ? { visible: patch.visible } : {}),
         ...(typeof patch.contentId === 'string' ? { contentId: patch.contentId } : {}),
+        ...(safeAreaInsets ? { safeAreaInsets } : {}),
       };
       emitHostChange();
       lifecycle.onMountChange?.(hostState.mount);
