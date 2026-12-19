@@ -252,6 +252,8 @@ export interface HostedViewMount {
   safeAreaInsets?: HostedSafeAreaInsets;
   /** Optional host theme color palette synchronized alongside `theme`. */
   palette?: HostedPalette;
+  /** Optional capability-qualified same-origin base URL for streaming reviewed read-only workspace assets. */
+  workspaceAssetBase?: string;
   /** Optional data-only host UI services. Frames must retain their legacy UI when absent. */
   hostUi?: { toolCard?: true; autoResize?: true; notifications?: true; downloadFile?: true };
 }
