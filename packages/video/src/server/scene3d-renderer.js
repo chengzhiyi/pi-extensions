@@ -353,13 +353,28 @@ export async function resolvePlaywrightChromium({
   );
 }
 
+const SYSTEM_CHROME_CANDIDATES_BY_PLATFORM = Object.freeze({
+  darwin: [
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Chromium.app/Contents/MacOS/Chromium',
+    '/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary',
+  ],
+  win32: [
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+  ],
+  linux: ['/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome'],
+});
+
 /**
- * Launches Chromium preferring hardware Metal GPU on macOS with automatic SwiftShader fallback.
+ * Launches Chromium preferring hardware Metal GPU on macOS with automatic SwiftShader fallback,
+ * falling back to system Chrome/Chromium when Playwright's bundled binary is absent.
  */
 export async function launchChromiumWithGpuFallback(chromium, {
   platform = process.platform,
   softwareGl = false,
   executablePath,
+  env = process.env,
 } = {}) {
   const attempts = [];
   if (!softwareGl && platform === 'darwin') {
@@ -386,17 +401,60 @@ export async function launchChromiumWithGpuFallback(chromium, {
     ],
   });
 
+  const explicitExec = (typeof executablePath === 'string' && executablePath.trim())
+    || (typeof env?.PI_VIDEO_CHROME_EXECUTABLE === 'string' && env.PI_VIDEO_CHROME_EXECUTABLE.trim())
+    || (typeof env?.CHROME_PATH === 'string' && env.CHROME_PATH.trim())
+    || null;
+
+  const systemCandidates = SYSTEM_CHROME_CANDIDATES_BY_PLATFORM[platform] ?? SYSTEM_CHROME_CANDIDATES_BY_PLATFORM.linux;
+  const existingSystemBins = [];
+  if (!explicitExec) {
+    for (const bin of systemCandidates) {
+      if (await fileExists(bin)) existingSystemBins.push(bin);
+    }
+  }
+
   let lastError = null;
+  const isMissingBinaryError = (err) => /executable doesn't exist|enoent|playwright install|cannot find/i.test(String(err?.message ?? err ?? ''));
+
   for (const attempt of attempts) {
+    // 1. Default Playwright binary (or explicit override)
     try {
       const browser = await chromium.launch({
         headless: true,
-        ...(executablePath ? { executablePath } : {}),
+        ...(explicitExec ? { executablePath: explicitExec } : {}),
         args: attempt.args,
       });
       return { browser, backend: attempt.backend };
     } catch (error) {
       lastError = error;
+      if (explicitExec || !isMissingBinaryError(error)) continue;
+    }
+
+    // 2. System Chrome channel (when Playwright's bundled browser binary is absent)
+    try {
+      const browser = await chromium.launch({
+        headless: true,
+        channel: 'chrome',
+        args: attempt.args,
+      });
+      return { browser, backend: attempt.backend };
+    } catch (error) {
+      lastError = error;
+    }
+
+    // 3. Known system Chrome / Chromium binary paths
+    for (const bin of existingSystemBins) {
+      try {
+        const browser = await chromium.launch({
+          headless: true,
+          executablePath: bin,
+          args: attempt.args,
+        });
+        return { browser, backend: attempt.backend };
+      } catch (error) {
+        lastError = error;
+      }
     }
   }
   throw Object.assign(
@@ -545,16 +603,35 @@ window.__piScene3d = {
   async renderFrame(cfg) {
     if (!activeEngine) throw new Error('No active shot loaded');
     const t = Math.max(0, Number(cfg.timeSec) || 0);
+    let dataUrl = null;
     if (typeof activeEngine.renderDeterministicFrame === 'function') {
-      activeEngine.renderDeterministicFrame(t, cfg.width, cfg.height, {
+      const ret = activeEngine.renderDeterministicFrame(t, cfg.width, cfg.height, {
         hideGrid: true,
         qualityPreset: cfg.qualityPreset,
         supersample: cfg.supersample,
       });
+      if (typeof ret === 'string' && ret.startsWith('data:image/png;base64,')) {
+        dataUrl = ret;
+      }
     } else if (typeof activeEngine.setTime === 'function') {
       activeEngine.setTime(t, true);
     }
-    return { ok: true, timeSec: t };
+    if (!dataUrl) {
+      const canvas = document.querySelector('#pi3d-stage canvas');
+      if (canvas && typeof canvas.toDataURL === 'function' && canvas.width === cfg.width && canvas.height === cfg.height) {
+        try {
+          const url = canvas.toDataURL('image/png');
+          if (typeof url === 'string' && url.startsWith('data:image/png;base64,')) {
+            dataUrl = url;
+          }
+        } catch {}
+      }
+    }
+    return {
+      ok: true,
+      timeSec: t,
+      ...(dataUrl ? { pngBase64: dataUrl.slice('data:image/png;base64,'.length) } : {}),
+    };
   },
 };
 </script>
@@ -1272,7 +1349,7 @@ export async function renderScene3d(options) {
                   },
                 );
                 checkAborted(signal);
-                await page.evaluate(
+                const frameRes = await page.evaluate(
                   (cfg) => window.__piScene3d.renderFrame(cfg),
                   {
                     timeSec: task.timeSec,
@@ -1282,7 +1359,9 @@ export async function renderScene3d(options) {
                     supersample: shot.supersample,
                   },
                 );
-                const pngBuf = await page.screenshot({ type: 'png', clip: { x: 0, y: 0, width, height } });
+                const pngBuf = typeof frameRes?.pngBase64 === 'string' && frameRes.pngBase64.length > 64
+                  ? Buffer.from(frameRes.pngBase64, 'base64')
+                  : await page.screenshot({ type: 'png', clip: { x: 0, y: 0, width, height }, animations: 'disabled', timeout: 60_000 });
                 if (!isValidPngBuffer(pngBuf)) {
                   throw Object.assign(new Error(`Captured invalid PNG at shot ${shot.shotId} frame ${task.frameIndex}`), {
                     code: 'invalid_frame_png',
