@@ -70,6 +70,8 @@ export interface HostedPluginManifest {
 export interface HostedBrowserPermissions {
   /** `'wasm-unsafe-eval'` for this plugin's frames (capability `browser.wasm`). */
   wasm?: boolean;
+  /** Media playback (`blob:` / `data:` / host-served media) for this plugin's frames (capability `browser.media`). */
+  media?: boolean;
   /** Host-run services this plugin's frames may embed, by name (capability `browser.frames`). The host adds the exact
    *  loopback origin of each to the frame's `frame-src`; the plugin never names an origin. */
   frames?: string[];
@@ -87,6 +89,7 @@ export const HOSTED_CAPABILITIES = Object.freeze({
   scheduler: "scheduler",
   sessions: "sessions",
   wasm: "browser.wasm",
+  media: "browser.media",
   frames: "browser.frames",
   downloads: "browser.downloads",
   declarativeUi: "ui.declarative",
@@ -112,8 +115,38 @@ export interface HostedInvocation {
   input: unknown;
 }
 export interface HostedStateRecord { revision: number; schema: number; value: unknown }
+export type HostedStateScope = "session" | "workspace";
+export interface HostedStateReadInput {
+  key: string;
+  scope?: HostedStateScope;
+}
+export interface HostedStateCompareAndSwapInput {
+  key: string;
+  expectedRevision: number;
+  schema?: number;
+  value: unknown;
+  scope?: HostedStateScope;
+}
+export interface HostedWorkspaceListInput {
+  prefix?: string;
+  maxDepth?: number;
+  maxEntries?: number;
+}
+export interface HostedWorkspaceListEntry {
+  path: string;
+  size: number;
+  mtimeMs: number;
+  extension: string;
+}
+export interface HostedWorkspaceListResult {
+  entries: HostedWorkspaceListEntry[];
+  truncated: boolean;
+}
 /** Calls are scoped by the host to the authenticated invocation; never trust caller-supplied cwd. */
 export interface HostedBroker {
+  call(method: "state.read", input: HostedStateReadInput): Promise<HostedStateRecord | null>;
+  call(method: "state.compareAndSwap", input: HostedStateCompareAndSwapInput): Promise<HostedStateRecord>;
+  call(method: "workspace.list", input?: HostedWorkspaceListInput): Promise<HostedWorkspaceListResult>;
   call(method: "state.read" | "state.compareAndSwap" | "workspace.read" | "workspace.commit" | "legacy.read", input: unknown): Promise<unknown>;
   call(method: "jobs.start", input: HostedJobStart): Promise<HostedJobView>;
   call(method: "jobs.status", input: { jobId: string; waitMs?: number }): Promise<HostedJobView>;
@@ -190,6 +223,23 @@ export interface HostedFrameHandshake {
 export interface HostedRpcRequest { type: "request"; id: string; method: string; input?: unknown }
 export interface HostedRpcResponse { type: "response"; id: string; ok: boolean; value?: unknown; error?: { code: string; message: string; status?: number; reason?: string } }
 export type HostedRpcMessage = HostedRpcRequest | HostedRpcResponse;
+export interface HostedSafeAreaInsets {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
+export interface HostedPalette {
+  background: string;
+  surface: string;
+  text: string;
+  muted: string;
+  border: string;
+  hover: string;
+  accent: string;
+  accentText: string;
+  danger: string;
+}
 export interface HostedViewMount {
   kind: "controller" | "workspace" | "editor" | "tool";
   sessionId: string;
@@ -198,6 +248,10 @@ export interface HostedViewMount {
   contentId?: string;
   visible?: boolean;
   title?: string;
+  /** Optional host-reserved chrome safe-area insets (px) so frames avoid overlapping host controls. */
+  safeAreaInsets?: HostedSafeAreaInsets;
+  /** Optional host theme color palette synchronized alongside `theme`. */
+  palette?: HostedPalette;
   /** Optional data-only host UI services. Frames must retain their legacy UI when absent. */
   hostUi?: { toolCard?: true; autoResize?: true; notifications?: true; downloadFile?: true };
 }
@@ -206,7 +260,13 @@ export type HostedUiRequest =
   | { method: "toolPresentation"; input: { title: string } }
   | { method: "resize"; input: { height: number } }
   | { method: "notify"; input: { message: string; level: "info" | "error" } }
-  | { method: "downloadFile"; input: { blob: Blob; name: string } };
+  | { method: "downloadFile"; input: { blob: Blob; name: string } }
+  | { method: "toggleComposer" }
+  | { method: "pointerActivity"; input?: { kind: "down" | "drag" | "up" } }
+  | { method: "sendMessage"; input: { text: string } }
+  | { method: "fillComposer"; input: { text: string } }
+  | { method: "reportContext"; input: { detail?: string; reference?: string } | null }
+  | { method: "openPanel"; input: { kind: string; contentId: string; title?: string } };
 export type HostedEntryCategory = "workspace" | "design";
 export interface HostedViewContribution {
   entry: {
@@ -325,6 +385,7 @@ function hostedBrowserPermissions(value: unknown): value is HostedBrowserPermiss
   const b = value as HostedBrowserPermissions;
   const ALLOW = new Set(["microphone", "clipboard-read", "clipboard-write", "fullscreen"]);
   return (b.wasm === undefined || typeof b.wasm === "boolean")
+    && (b.media === undefined || typeof b.media === "boolean")
     && (b.frames === undefined || Array.isArray(b.frames) && b.frames.length <= 8 && b.frames.every(f => typeof f === "string" && /^[a-z][a-z0-9-]{0,31}$/.test(f)) && new Set(b.frames).size === b.frames.length)
     && (b.allow === undefined || Array.isArray(b.allow) && b.allow.length <= 8 && b.allow.every(f => typeof f === "string" && ALLOW.has(f)) && new Set(b.allow).size === b.allow.length);
 }
