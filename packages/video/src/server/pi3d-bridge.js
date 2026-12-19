@@ -129,13 +129,23 @@ const ready = (async () => {
     if (!clean || clean.startsWith('//') || /^[a-z][a-z0-9+.-]*:/i.test(clean)) {
       throw new Error(\`Forbidden asset URL: \${clean}\`);
     }
-    const resolved = new URL(clean, baseUrl);
-    if (resolved.origin !== pageOrigin) {
-      throw new Error(\`Cross-origin asset blocked: \${clean}\`);
+    const candidates =
+      clean.startsWith('./') || clean.startsWith('../')
+        ? [new URL(clean, baseUrl)]
+        : [new URL(clean, window.location.href), new URL(clean, baseUrl)];
+    const tried = new Set();
+    let lastStatus = 404;
+    for (const resolved of candidates) {
+      if (resolved.origin !== pageOrigin) {
+        throw new Error(\`Cross-origin asset blocked: \${clean}\`);
+      }
+      if (tried.has(resolved.href)) continue;
+      tried.add(resolved.href);
+      const res = await fetch(resolved.href);
+      if (res.ok) return res.arrayBuffer();
+      lastStatus = res.status;
     }
-    const res = await fetch(resolved.href);
-    if (!res.ok) throw new Error(\`Failed to load workspace asset (\${res.status}): \${clean}\`);
-    return res.arrayBuffer();
+    throw new Error(\`Failed to load workspace asset (\${lastStatus}): \${clean}\`);
   };
 
   const normalizedBase = typeof StageModule.normalizeScene === 'function' ? StageModule.normalizeScene(rawDoc) : rawDoc;
