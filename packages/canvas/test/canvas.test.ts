@@ -2,13 +2,16 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   autoLayoutCanvas,
+  buildProductionManifestFromCanvas,
   buildVideoHandoffSummary,
   collectReviseNotes,
+  computeCanvasNodeChangeImpact,
   computeFourGateSummary,
   computeGate1Budget,
   extractAnimaticFrames,
   extractOrderedMediaForVideo,
   formatReviseNotesPrompt,
+  getNodePanelJumpTargets,
   getUpstreamContext,
 } from '../src/contract/graph.ts';
 import { applyCanvasPatch, resolveNodeProposal, setNodesLocked } from '../src/contract/patch.ts';
@@ -236,4 +239,108 @@ test('Four-Gate summary, revise note collector, Animatic flow order, and Gate 4 
 
   assert.equal(stripCanvasAliasPrefix('canvas:c-1234abcd'), 'c-1234abcd');
   assert.equal(stripCanvasAliasPrefix('c-1234abcd'), 'c-1234abcd');
+});
+
+test('x-pi production link fields roundtrip, derive cross-plugin jump targets, and compute incremental change impact', () => {
+  const base = createTemplateDocument('blank', '4-Plugin Linked Board');
+  const patched = applyCanvasPatch(
+    base,
+    {
+      upsertNodes: [
+        {
+          id: 'script-card',
+          type: 'text',
+          x: 0,
+          y: 0,
+          width: 280,
+          height: 160,
+          text: '[line:L01] Opening hook line',
+          'x-pi': {
+            title: 'Script Beat',
+            role: 'script',
+            docRef: 'doc:script-ep1',
+            lineIds: ['L01'],
+          },
+        },
+        {
+          id: 'shot-card-1',
+          type: 'text',
+          x: 340,
+          y: 0,
+          width: 300,
+          height: 180,
+          text: 'Wide shot of the stage',
+          'x-pi': {
+            title: 'Shot 01',
+            role: 'shot',
+            gate: 2,
+            shotId: 'shot-01',
+            sceneId: 'scene-opening',
+            scene3dPath: 'scenes/opening.pi3d',
+            docRef: 'docs/script.md',
+            lineIds: ['L01'],
+            cameraId: 'cam-wide',
+            gateReview: { status: 'pending', durationSec: 4, audioRef: 'audio/L01.mp3' },
+          },
+        },
+        {
+          id: 'shot-card-2',
+          type: 'text',
+          x: 700,
+          y: 0,
+          width: 300,
+          height: 180,
+          text: 'Locked closing shot',
+          'x-pi': {
+            title: 'Shot 02',
+            role: 'shot',
+            gate: 2,
+            locked: true,
+            shotId: 'shot-02',
+            sceneId: 'scene-opening',
+            scene3dPath: 'scenes/opening.pi3d',
+            lineIds: ['L01'],
+            cameraId: 'cam-close',
+          },
+        },
+      ],
+    },
+    'human',
+  );
+
+  // Roundtrip JSON Canvas serialization preserves all 6 production link fields
+  const parsed = normalizeCanvas(JSON.parse(toJsonCanvasString(patched.document)));
+  const s1 = parsed.nodes.find((n) => n.id === 'shot-card-1')!;
+  assert.equal(s1['x-pi']?.shotId, 'shot-01');
+  assert.equal(s1['x-pi']?.sceneId, 'scene-opening');
+  assert.equal(s1['x-pi']?.scene3dPath, 'scenes/opening.pi3d');
+  assert.equal(s1['x-pi']?.docRef, 'docs/script.md');
+  assert.deepEqual(s1['x-pi']?.lineIds, ['L01']);
+  assert.equal(s1['x-pi']?.cameraId, 'cam-wide');
+
+  // Cross-plugin jump targets cover 3D, Docs, and Video panels
+  const jumps = getNodePanelJumpTargets(s1);
+  assert.ok(jumps.some((j) => j.plugin === '3d' && j.kind === 'editor' && j.contentId === 'scene3d:scenes/opening.pi3d'));
+  assert.ok(jumps.some((j) => j.plugin === 'docs' && j.kind === 'editor' && j.contentId === 'doc:docs/script.md'));
+  assert.ok(jumps.some((j) => j.plugin === 'video' && j.kind === 'workspace' && j.contentId === 'video:shot-01'));
+
+  // Synthesized manifest + computeChangeImpact when script-card changes
+  const manifest = buildProductionManifestFromCanvas(parsed);
+  assert.equal(manifest.shots.length, 2);
+  assert.equal(manifest.scenes.length, 1);
+
+  const impact = computeCanvasNodeChangeImpact(parsed, ['script-card']);
+  assert.deepEqual(impact.affectedLineIds, ['L01']);
+  assert.deepEqual(impact.affectedShotIds, ['shot-01']);
+  assert.deepEqual(impact.affectedSceneIds, ['scene-opening']);
+  assert.equal(impact.humanLockedSkipped.some((s) => s.kind === 'shot' && s.id === 'shot-02'), true);
+
+  // applyCanvasPatch also surfaces productionImpact
+  const editShot1 = applyCanvasPatch(
+    parsed,
+    { upsertNodes: [{ id: 'shot-card-1', type: 'text', text: 'Tighter framing' }] },
+    'human',
+  );
+  assert.deepEqual(editShot1.productionImpact?.affectedShotIds, ['shot-01']);
+  assert.deepEqual(editShot1.productionImpact?.affectedSceneIds, ['scene-opening']);
 });

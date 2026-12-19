@@ -24,6 +24,7 @@ import { SCENE3D_GUIDE_TEXT } from '../contract/tools.ts';
 import {
   createStarterScene,
   isRecord,
+  normalizeCameraRules,
   normalizeGlbMeta,
   normalizeScene,
   normalizeSceneWithDiagnostics,
@@ -48,6 +49,11 @@ export interface Scene3DLookRenderRequest {
   height: number;
   qualityPreset?: RenderQualityPreset;
   showSafeZone?: boolean;
+  grid?: boolean;
+  cwd?: string | null;
+  workspacePath?: string | null;
+  compareImage?: { data: string; mimeType: string } | null;
+  readWorkspaceAsset?: (relPath: string, scenePath?: string | null) => Promise<Buffer | null>;
 }
 
 export interface Scene3DLookRenderedFrame {
@@ -56,6 +62,9 @@ export interface Scene3DLookRenderedFrame {
   mimeType: 'image/png' | 'image/jpeg' | 'image/webp';
   width: number;
   height: number;
+  kind?: 'frame' | 'contact-sheet' | 'diff';
+  label?: string;
+  diffScore?: number;
 }
 
 export interface Scene3DRenderBridge {
@@ -272,7 +281,12 @@ export class Scene3DStore {
     return record;
   }
 
-  async invokeTool(action: string, input: Record<string, unknown>, guard: () => void): Promise<unknown> {
+  async invokeTool(
+    action: string,
+    input: Record<string, unknown>,
+    guard: () => void,
+    execContext?: { cwd?: string | null },
+  ): Promise<unknown> {
     switch (action) {
       case 'guide':
         return {
@@ -525,6 +539,7 @@ export class Scene3DStore {
         const safeZoneNodes = Array.isArray(input.safeZoneNodes)
           ? input.safeZoneNodes.filter((id): id is string => typeof id === 'string' && id.trim().length > 0).map((id) => id.trim()).slice(0, 64)
           : undefined;
+        const cameraRules = normalizeCameraRules(input.cameraRules);
 
         const referenced = collectReferencedWorkspaceAssets(resolved.scene);
         const missingAssets: ReferencedWorkspaceAsset[] = [];
@@ -542,6 +557,7 @@ export class Scene3DStore {
           times,
           contactPairs,
           safeZoneNodes,
+          cameraRules,
           diagnostics: resolved.diagnostics,
           warnings: resolved.warnings,
           missingAssets,
@@ -563,6 +579,11 @@ export class Scene3DStore {
         if (report.transparentDepthWriteHazards.length > 0) {
           summaryLines.push(
             `- Transparent depthWrite hazards (${report.transparentDepthWriteHazards.length}): ${report.transparentDepthWriteHazards.map((h) => h.id).join(', ')}`,
+          );
+        }
+        if (report.issues.length > 0) {
+          summaryLines.push(
+            `- QA issues (${report.issues.length}): ${report.issues.slice(0, 8).map((iss) => `[${iss.severity}:${iss.code}] ${iss.message}`).join(' | ')}`,
           );
         }
         for (const f of report.frames) {
@@ -602,6 +623,7 @@ export class Scene3DStore {
             ? input.qualityPreset
             : resolved.scene.render?.qualityPreset ?? 'draft';
         const showSafeZone = Boolean(input.showSafeZone);
+        const grid = Boolean(input.grid);
 
         const inspection = buildWorldInspectionReport(resolved.scene, {
           times,
@@ -612,6 +634,7 @@ export class Scene3DStore {
         const content: HostedToolResult['content'] = [];
         let sceneDiff: SceneDiffSummary | null = null;
         let compareImagePath: string | null = null;
+        let compareImagePayload: { data: string; mimeType: string } | null = null;
         const compareBlocks: Array<{ type: 'image'; data: string; mimeType: 'image/png' | 'image/jpeg' | 'image/webp' }> = [];
 
         if (typeof input.compareWithPath === 'string' && input.compareWithPath.trim()) {
@@ -623,6 +646,7 @@ export class Scene3DStore {
             const img = await this.io.readAsset(cmpPath);
             if (img.mime === 'image/png' || img.mime === 'image/jpeg' || img.mime === 'image/webp') {
               compareImagePath = img.path;
+              compareImagePayload = { data: img.base64, mimeType: img.mime };
               compareBlocks.push({ type: 'image', data: img.base64, mimeType: img.mime });
             }
           }
@@ -636,6 +660,18 @@ export class Scene3DStore {
               height,
               qualityPreset,
               showSafeZone,
+              grid,
+              cwd: execContext?.cwd ?? null,
+              workspacePath: resolved.workspacePath,
+              compareImage: compareImagePayload,
+              readWorkspaceAsset: async (relPath, scenePath) => {
+                try {
+                  const res = await this.io.readAsset(relPath, scenePath);
+                  return Buffer.from(res.base64, 'base64');
+                } catch {
+                  return null;
+                }
+              },
             })
           : [];
 

@@ -1,27 +1,81 @@
 import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
-import { assertStagingOptIn, confirmPublication, publicationEnvironment, publishInOrder, runRelease } from './publish.mjs';
+import {
+  assertStagingOptIn,
+  confirmPublication,
+  formatReleaseSummary,
+  isNonRetryableAuthError,
+  publicationEnvironment,
+  publishInOrder,
+  runRelease,
+  syncConfirmedManifests,
+} from './publish.mjs';
 
-const plan = [
-  { name: 'protocol', version: '0.1.1', fingerprint: 'protocol', publish: true },
-  { name: 'plugin', version: '0.1.1', fingerprint: 'plugin', publish: true },
-];
+const protocolItem = {
+  name: '@chengzhiyi/pi-web-protocol',
+  dir: 'packages/protocol',
+  version: '0.3.1',
+  fingerprint: 'fp-protocol',
+  publish: true,
+  latest: { version: '0.3.0' },
+  dependencyVersions: {},
+};
+const sheetsItem = {
+  name: '@chengzhiyi/pi-sheets',
+  dir: 'packages/sheets',
+  version: '0.1.2',
+  fingerprint: 'fp-sheets',
+  publish: true,
+  latest: { version: '0.1.1' },
+  dependencyVersions: { '@chengzhiyi/pi-web-protocol': '0.3.1' },
+};
+const videoItem = {
+  name: '@chengzhiyi/pi-video',
+  dir: 'packages/video',
+  version: '0.1.2',
+  fingerprint: 'fp-video',
+  publish: true,
+  latest: { version: '0.1.1' },
+  dependencyVersions: {},
+};
+const docsNewItem = {
+  name: '@chengzhiyi/pi-docs',
+  dir: 'packages/docs',
+  version: '0.1.0',
+  fingerprint: 'fp-docs',
+  publish: true,
+  latest: null,
+  dependencyVersions: { '@chengzhiyi/pi-web-protocol': '0.3.1' },
+};
+const docsDependentItem = {
+  name: '@chengzhiyi/pi-docs-ext',
+  dir: 'packages/docs-ext',
+  version: '0.1.0',
+  fingerprint: 'fp-docs-ext',
+  publish: true,
+  latest: { version: '0.0.9' },
+  dependencies: ['@chengzhiyi/pi-docs'],
+};
+
 const receipt = item => ({ version: item.version, piRelease: { fingerprint: item.fingerprint } });
 
 test('publication confirmation waits for asynchronous registry processing', async () => {
   let elapsed = 0;
-  const result = await confirmPublication(plan[0], {
-    lookup: async () => elapsed < 240000 ? null : receipt(plan[0]),
+  const result = await confirmPublication(protocolItem, {
+    lookup: async () => (elapsed < 240000 ? null : receipt(protocolItem)),
     wait: async ms => { elapsed += ms; },
   });
-  assert.deepEqual(result, receipt(plan[0]));
+  assert.deepEqual(result, receipt(protocolItem));
   assert.equal(elapsed, 240000);
 });
 
 test('publication confirmation is bounded and rejects a different receipt', async () => {
   let elapsed = 0;
-  const result = await confirmPublication(plan[0], {
-    lookup: async () => ({ version: '0.1.1', piRelease: { fingerprint: 'other' } }),
+  const result = await confirmPublication(protocolItem, {
+    lookup: async () => ({ version: protocolItem.version, piRelease: { fingerprint: 'other' } }),
     wait: async ms => { elapsed += ms; },
     attempts: 3,
   });
@@ -29,71 +83,239 @@ test('publication confirmation is bounded and rejects a different receipt', asyn
   assert.equal(elapsed, 30000);
 });
 
-test('failed protocol publication prevents dependent publication', async () => {
-  const published = [];
-  await assert.rejects(publishInOrder(plan, item => { published.push(item.name); throw new Error('auth failed'); }, () => null), /auth failed/);
-  assert.deepEqual(published, ['protocol']);
+test('isNonRetryableAuthError classifies OIDC and npm auth failures accurately', () => {
+  assert.equal(isNonRetryableAuthError(new Error('npm error code ENEEDAUTH\nYou need to authorize this machine')), true);
+  assert.equal(isNonRetryableAuthError(Object.assign(new Error('publish failed'), { stderr: 'npm error code E403 Forbidden' })), true);
+  assert.equal(isNonRetryableAuthError(new Error('E401 Unauthorized')), true);
+  assert.equal(isNonRetryableAuthError(new Error('E404 Not Found - PUT https://registry.npmjs.org/@chengzhiyi/pi-sheets')), true);
+  assert.equal(isNonRetryableAuthError(new Error('ECONNRESET socket hang up')), false);
+  assert.equal(isNonRetryableAuthError(new Error('lost response')), false);
 });
 
-test('an ambiguous npm failure with a confirmed receipt continues without another publish', async () => {
-  const published = [];
-  await publishInOrder(plan, item => { published.push(item.name); if (item.name === 'protocol') throw new Error('lost response'); }, receipt);
-  assert.deepEqual(published, ['protocol', 'plugin']);
+test('new uninitialized packages are skipped without blocking existing packages, skipping only their dependents', async () => {
+  const publishedCalls = [];
+  const result = await publishInOrder(
+    [protocolItem, docsNewItem, docsDependentItem, videoItem],
+    item => { publishedCalls.push(item.name); },
+    item => receipt(item),
+    null,
+    { stageNewPackages: false },
+  );
+  assert.deepEqual(publishedCalls, [protocolItem.name, videoItem.name]);
+  assert.equal(result.status, 'published');
+  assert.deepEqual(result.published.map(p => p.name), [protocolItem.name, videoItem.name]);
+  assert.deepEqual(result.skipped, [
+    { name: docsNewItem.name, version: docsNewItem.version, reason: 'awaiting-first-package-setup' },
+    {
+      name: docsDependentItem.name,
+      version: docsDependentItem.version,
+      reason: 'dependency-not-published',
+      blockedBy: [docsNewItem.name],
+    },
+  ]);
+  assert.deepEqual(result.failed, []);
 });
 
-test('a matching version without matching content is not accepted as successful', async () => {
-  await assert.rejects(publishInOrder(plan, () => {}, item => ({ version: item.version, piRelease: { fingerprint: 'other-content' } })), /not confirmed/);
+test('OIDC ENEEDAUTH failure on pi-sheets fails fast without polling confirm and does NOT block pi-video', async () => {
+  const publishCalls = [];
+  const confirmCalls = [];
+  const result = await publishInOrder(
+    [
+      { ...protocolItem, publish: false },
+      sheetsItem,
+      videoItem,
+    ],
+    item => {
+      publishCalls.push(item.name);
+      if (item.name === sheetsItem.name) {
+        const err = new Error('npm publish exited with status 1');
+        err.stderr = 'npm error code ENEEDAUTH\nnpm error This command requires you to be logged in. You need to authorize this machine';
+        throw err;
+      }
+    },
+    item => {
+      confirmCalls.push(item.name);
+      return receipt(item);
+    },
+  );
+
+  assert.deepEqual(publishCalls, [sheetsItem.name, videoItem.name]);
+  assert.deepEqual(confirmCalls, [videoItem.name]); // Never wasted 15 min polling confirmPublication for ENEEDAUTH
+  assert.equal(result.status, 'partial-failure');
+  assert.deepEqual(result.published.map(p => p.name), [videoItem.name]);
+  assert.equal(result.failed.length, 1);
+  assert.equal(result.failed[0].name, sheetsItem.name);
+  assert.equal(result.failed[0].authError, true);
+  assert.match(result.failed[0].error, /ENEEDAUTH/);
+});
+
+test('failure on pi-web-protocol skips its dependents while independent packages still publish', async () => {
+  const publishCalls = [];
+  const result = await publishInOrder(
+    [protocolItem, sheetsItem, docsNewItem, videoItem],
+    item => {
+      publishCalls.push(item.name);
+      if (item.name === protocolItem.name) {
+        throw new Error('E403 OIDC failed for @chengzhiyi/pi-web-protocol');
+      }
+    },
+    item => receipt(item),
+    () => assert.fail('dependent new package must not stage when protocol failed'),
+    { stageNewPackages: true },
+  );
+
+  assert.deepEqual(publishCalls, [protocolItem.name, videoItem.name]);
+  assert.equal(result.status, 'partial-failure');
+  assert.deepEqual(result.published.map(p => p.name), [videoItem.name]);
+  assert.deepEqual(result.failed.map(f => f.name), [protocolItem.name]);
+  assert.deepEqual(result.skipped.map(s => [s.name, s.reason, s.blockedBy]), [
+    [sheetsItem.name, 'dependency-not-published', [protocolItem.name]],
+    [docsNewItem.name, 'dependency-not-published', [protocolItem.name]],
+  ]);
+});
+
+test('an ambiguous non-auth npm failure with a confirmed receipt continues without another publish', async () => {
+  const published = [];
+  const result = await publishInOrder(
+    [protocolItem, sheetsItem],
+    item => {
+      published.push(item.name);
+      if (item.name === protocolItem.name) throw new Error('lost response');
+    },
+    receipt,
+  );
+  assert.deepEqual(published, [protocolItem.name, sheetsItem.name]);
+  assert.equal(result.status, 'published');
+  assert.deepEqual(result.published.map(p => p.name), [protocolItem.name, sheetsItem.name]);
+});
+
+test('a matching version without matching content is recorded as failed and blocks dependents', async () => {
+  const result = await publishInOrder(
+    [protocolItem, sheetsItem],
+    () => {},
+    item => ({ version: item.version, piRelease: { fingerprint: 'other-content' } }),
+  );
+  assert.equal(result.status, 'failed');
+  assert.equal(result.failed.length, 1);
+  assert.equal(result.failed[0].name, protocolItem.name);
+  assert.match(result.failed[0].error, /not confirmed/);
+  assert.deepEqual(result.skipped.map(s => s.name), [sheetsItem.name]);
 });
 
 test('unchanged packages are never published', async () => {
-  await publishInOrder(plan.map(item => ({ ...item, publish: false })), () => assert.fail('unexpected publish'), () => assert.fail('unexpected confirmation'));
+  const result = await publishInOrder(
+    [protocolItem, videoItem].map(item => ({ ...item, publish: false })),
+    () => assert.fail('unexpected publish'),
+    () => assert.fail('unexpected confirmation'),
+  );
+  assert.deepEqual(result, { status: 'published', published: [], staged: [], skipped: [], failed: [] });
 });
 
-test('new-name staging is opt-in and impossible on automatic push or an unchanged pending dispatch', () => {
-  assert.throws(() => assertStagingOptIn(plan, {}), /explicit workflow_dispatch/);
-  assert.throws(() => assertStagingOptIn(plan, { GITHUB_EVENT_NAME: 'push', CI_STAGE_NEW_PACKAGES: 'true' }), /explicit/);
-  assert.throws(() => assertStagingOptIn(plan, { GITHUB_EVENT_NAME: 'workflow_dispatch' }), /explicit/);
-  assert.doesNotThrow(() => assertStagingOptIn(plan, { GITHUB_EVENT_NAME: 'workflow_dispatch', CI_STAGE_NEW_PACKAGES: 'true' }));
-  assert.doesNotThrow(() => assertStagingOptIn(plan.map(item => ({ ...item, latest: receipt(item) })), {}));
-});
-
-test('first publication stages once, never confirms or publishes dependents, and returns a pending outcome', async () => {
+test('staging a new package skips only its dependents and still publishes unrelated packages', async () => {
   const events = [];
-  const result = await publishInOrder([
-    { ...plan[0], latest: { version: '0.1.0' } }, plan[1],
-    { name: 'later-dependent', publish: true },
-  ], item => events.push(`publish:${item.name}`), item => {
-    events.push(`confirm:${item.name}`); return receipt(item);
-  }, item => {
-    events.push(`stage:${item.name}`); return { stageId: 'fixture-stage', status: 'awaiting-promotion' };
-  });
-  assert.deepEqual(events, ['publish:protocol', 'confirm:protocol', 'stage:plugin']);
-  assert.equal(result.status, 'awaiting-promotion');
-  assert.equal(result.item, 'plugin');
+  const result = await publishInOrder(
+    [protocolItem, docsNewItem, docsDependentItem, videoItem],
+    item => events.push(`publish:${item.name}`),
+    item => {
+      events.push(`confirm:${item.name}`);
+      return receipt(item);
+    },
+    item => {
+      events.push(`stage:${item.name}`);
+      return { stageId: 'fixture-stage', status: 'awaiting-promotion' };
+    },
+    { stageNewPackages: true },
+  );
+  assert.deepEqual(events, [
+    `publish:${protocolItem.name}`,
+    `confirm:${protocolItem.name}`,
+    `stage:${docsNewItem.name}`,
+    `publish:${videoItem.name}`,
+    `confirm:${videoItem.name}`,
+  ]);
+  assert.equal(result.status, 'published-and-staged');
+  assert.deepEqual(result.published.map(p => p.name), [protocolItem.name, videoItem.name]);
+  assert.deepEqual(result.staged.map(s => [s.name, s.stageId]), [[docsNewItem.name, 'fixture-stage']]);
+  assert.deepEqual(result.skipped.map(s => [s.name, s.reason]), [[docsDependentItem.name, 'dependency-not-published']]);
 });
 
-test('staging failure cannot fall back to direct publication or advance the release', async () => {
+test('staging failure does not fall back to direct publish and blocks only its dependents', async () => {
   let stages = 0;
-  await assert.rejects(publishInOrder(plan, () => assert.fail('direct publish'), () => assert.fail('confirmation'), () => {
-    stages++; throw new Error('stage denied');
-  }), /stage denied/);
-  assert.equal(stages, 1);
-});
-
-test('after promotion, exact unchanged receipt is skipped and remaining packages retain OIDC', async () => {
   const published = [];
-  const result = await publishInOrder([
-    { ...plan[0], publish: false, latest: receipt(plan[0]) },
-    { ...plan[1], latest: { version: '0.1.0' } },
-  ], item => published.push(item.name), receipt, () => assert.fail('restaged initialized package'));
-  assert.deepEqual(published, ['plugin']);
-  assert.deepEqual(result, { status: 'published' });
+  const result = await publishInOrder(
+    [docsNewItem, docsDependentItem, videoItem],
+    item => {
+      assert.notEqual(item.name, docsNewItem.name, 'must not direct-publish uninitialized package');
+      published.push(item.name);
+    },
+    receipt,
+    () => {
+      stages++;
+      throw new Error('stage denied');
+    },
+    { stageNewPackages: true },
+  );
+  assert.equal(stages, 1);
+  assert.deepEqual(published, [videoItem.name]);
+  assert.equal(result.status, 'partial-failure');
+  assert.equal(result.failed[0].name, docsNewItem.name);
+  assert.deepEqual(result.skipped.map(s => s.name), [docsDependentItem.name]);
 });
 
-test('an earlier dependency failure prevents staging a new package', async () => {
-  await assert.rejects(publishInOrder([{ ...plan[0], latest: { version: '0.1.0' } }, plan[1]], () => {
-    throw new Error('protocol denied');
-  }, () => null, () => assert.fail('staged despite failed dependency')), /protocol denied/);
+test('syncConfirmedManifests keeps confirmed packages updated and reverts failed/skipped/staged manifests', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'pi-publish-sync-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  const items = [videoItem, sheetsItem, docsNewItem];
+  const originalManifests = new Map();
+  for (const item of items) {
+    const dir = join(root, item.dir);
+    await mkdir(dir, { recursive: true });
+    const orig = JSON.stringify({ name: item.name, version: item.latest?.version ?? item.version }, null, 2) + '\n';
+    originalManifests.set(item.name, orig);
+    const planned = JSON.stringify({ name: item.name, version: item.version, piRelease: { fingerprint: item.fingerprint, source: 'abc' } }, null, 2) + '\n';
+    await writeFile(join(dir, 'package.json'), planned);
+  }
+
+  const sync = await syncConfirmedManifests(root, items, originalManifests, new Set([videoItem.name]));
+  assert.deepEqual(sync.kept, [videoItem.name]);
+  assert.deepEqual(sync.reverted, [sheetsItem.name, docsNewItem.name]);
+
+  const videoDisk = JSON.parse(await readFile(join(root, videoItem.dir, 'package.json'), 'utf8'));
+  const sheetsDisk = JSON.parse(await readFile(join(root, sheetsItem.dir, 'package.json'), 'utf8'));
+  const docsDisk = JSON.parse(await readFile(join(root, docsNewItem.dir, 'package.json'), 'utf8'));
+  assert.equal(videoDisk.version, videoItem.version);
+  assert.equal(videoDisk.piRelease.fingerprint, videoItem.fingerprint);
+  assert.equal(sheetsDisk.version, '0.1.1');
+  assert.equal(sheetsDisk.piRelease, undefined);
+  assert.equal(docsDisk.version, '0.1.0');
+  assert.equal(docsDisk.piRelease, undefined);
+});
+
+test('formatReleaseSummary produces a readable Markdown table with all outcomes', () => {
+  const summary = formatReleaseSummary(
+    {
+      status: 'partial-failure',
+      published: [{ name: videoItem.name, version: videoItem.version }],
+      staged: [{ name: docsNewItem.name, version: docsNewItem.version, stageId: 'stg-1' }],
+      skipped: [{ name: docsDependentItem.name, version: docsDependentItem.version, reason: 'dependency-not-published', blockedBy: [docsNewItem.name] }],
+      failed: [{ name: sheetsItem.name, version: sheetsItem.version, error: 'ENEEDAUTH', authError: true }],
+    },
+    [{ ...protocolItem, publish: false }],
+  );
+  assert.match(summary, /partial-failure/);
+  assert.match(summary, /@chengzhiyi\/pi-video/);
+  assert.match(summary, /@chengzhiyi\/pi-sheets/);
+  assert.match(summary, /failed \(auth\/OIDC\)/);
+  assert.match(summary, /stg-1/);
+  assert.match(summary, /unchanged/);
+});
+
+test('staging opt-in refuses CI_STAGE_NEW_PACKAGES on automatic push while allowing normal push to skip new packages', () => {
+  assert.doesNotThrow(() => assertStagingOptIn([docsNewItem], {}));
+  assert.doesNotThrow(() => assertStagingOptIn([docsNewItem], { GITHUB_EVENT_NAME: 'push' }));
+  assert.throws(() => assertStagingOptIn([docsNewItem], { GITHUB_EVENT_NAME: 'push', CI_STAGE_NEW_PACKAGES: 'true' }), /explicit workflow_dispatch/);
+  assert.doesNotThrow(() => assertStagingOptIn([docsNewItem], { GITHUB_EVENT_NAME: 'workflow_dispatch', CI_STAGE_NEW_PACKAGES: 'true' }));
 });
 
 test('existing packages use tokenless OIDC without leaking or mutating bootstrap credentials', () => {

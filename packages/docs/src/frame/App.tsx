@@ -45,6 +45,11 @@ import {
   normalizeMarkdown,
   parseOutline,
 } from '../model/markdown.ts';
+import {
+  parseDocProductionLinks,
+  type DocPanelLink,
+  type DocProductionImpactSummary,
+} from '../model/production-links.ts';
 import { buildWorkspaceFileTree, type WorkspaceTreeNode } from '../model/workspace-tree.ts';
 import { BlockNoteDocEditor, type BlockNoteDocEditorHandle } from './BlockNoteDocEditor.tsx';
 import {
@@ -257,6 +262,7 @@ export function App() {
   const [wsTreeOpen, setWsTreeOpen] = useState(true);
   const [wsFilter, setWsFilter] = useState('');
   const [collapsedFolders, setCollapsedFolders] = useState<Record<string, boolean>>({});
+  const [prodImpact, setProdImpact] = useState<(DocProductionImpactSummary & { manifestLoaded?: boolean; manifestPath?: string | null }) | null>(null);
 
   const locale: Locale = mount?.locale === 'en' ? 'en' : 'zh';
   const theme: 'light' | 'dark' = mount?.theme === 'dark' ? 'dark' : 'light';
@@ -845,6 +851,71 @@ export function App() {
   const openCommentCount = doc?.comments.filter((c) => c.status === 'open').length ?? 0;
   const unsaved = doc ? doc.savedRev === null || doc.savedRev !== doc.rev || pendingMarkdownRef.current !== null : false;
 
+  const activeMarkdown = sourceMode ? sourceDraft : (pendingMarkdownRef.current ?? doc?.markdown ?? '');
+  const localProdLinks = useMemo(() => parseDocProductionLinks(activeMarkdown), [activeMarkdown]);
+
+  useEffect(() => {
+    if (!isHosted || !doc?.docId || !localProdLinks.hasLinks) {
+      setProdImpact(null);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      void invokeAction<DocProductionImpactSummary & { manifestLoaded?: boolean; manifestPath?: string | null }>(
+        'production_links',
+        { docId: doc.docId, markdown: activeMarkdown },
+      )
+        .then((res) => {
+          if (!cancelled) setProdImpact(res);
+        })
+        .catch(() => {
+          if (!cancelled) setProdImpact(null);
+        });
+    }, 350);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [doc?.docId, doc?.rev, activeMarkdown, localProdLinks.hasLinks]);
+
+  const effectivePanelLinks: DocPanelLink[] = prodImpact?.panelLinks?.length ? prodImpact.panelLinks : localProdLinks.panelLinks;
+
+  const handleOpenProductionPanel = useCallback(
+    async (link: DocPanelLink) => {
+      await flushSyncNow();
+      try {
+        await openHostPanel(link.panelKind, link.contentId, link.label);
+      } catch (err) {
+        showNotice(err instanceof Error ? err.message : String(err), 'error');
+      }
+    },
+    [flushSyncNow, showNotice],
+  );
+
+  const handleDispatchProductionImpact = useCallback(async () => {
+    if (!doc || !prodImpact?.impact) return;
+    await flushSyncNow();
+    const imp = prodImpact.impact;
+    const summaryLines = [
+      locale === 'en'
+        ? `Incremental production update requested from doc "${doc.title}" (doc:${doc.docId}, manifest: ${prodImpact.manifestPath ?? 'production.json'}):`
+        : `来自文档「${doc.title}」(doc:${doc.docId}, 清单: ${prodImpact.manifestPath ?? 'production.json'}) 的增量制作更新：`,
+      `- Changed lines: ${prodImpact.changedLineIds.join(', ') || '(none)'}`,
+      `- Affected shots: ${imp.affectedShotIds.join(', ') || '(none)'}`,
+      `- Affected audio: ${imp.affectedAudioIds.join(', ') || '(none)'}`,
+      `- Affected 3D scenes: ${imp.affectedSceneIds.join(', ') || '(none)'}`,
+      ...(imp.humanLockedSkipped.length
+        ? [`- Protected human-locked items (DO NOT overwrite): ${imp.humanLockedSkipped.map((s) => `${s.kind}:${s.id}`).join(', ')}`]
+        : []),
+    ];
+    const prompt = summaryLines.join('\n');
+    try {
+      await fillHostComposer(prompt);
+    } catch {
+      await sendHostMessage(prompt).catch(() => undefined);
+    }
+  }, [doc, flushSyncNow, locale, prodImpact]);
+
   const wsFileCount = useMemo(
     () => wsFiles.filter((e) => e.kind === 'file').length,
     [wsFiles],
@@ -1300,6 +1371,57 @@ export function App() {
                     </>
                   )}
                 </div>
+                {localProdLinks.hasLinks && (
+                  <div className="pi-prod-bar" data-testid="doc-production-links">
+                    <span className="pi-prod-title">{t.productionLinks}</span>
+                    {localProdLinks.shotIds.length > 0 && (
+                      <span className="pi-pill">{t.shotsLabel(localProdLinks.shotIds.length)}</span>
+                    )}
+                    {localProdLinks.lines.length > 0 && (
+                      <span className="pi-pill">{t.linesLabel(localProdLinks.lines.length)}</span>
+                    )}
+                    {prodImpact?.impact && prodImpact.changedLineIds.length > 0 && (
+                      <>
+                        <span className="pi-pill pi-pill-warn" data-testid="doc-production-impact">
+                          {t.impactLabel(
+                            prodImpact.changedLineIds.length,
+                            prodImpact.impact.affectedShotIds.length,
+                            prodImpact.impact.affectedSceneIds.length,
+                          )}
+                        </span>
+                        {prodImpact.impact.humanLockedSkipped.length > 0 && (
+                          <span className="pi-pill">
+                            🔒 {t.lockedSkippedLabel(prodImpact.impact.humanLockedSkipped.length)}
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          className="pi-link-btn pi-link-inline"
+                          data-testid="doc-dispatch-impact-btn"
+                          onClick={() => void handleDispatchProductionImpact()}
+                        >
+                          {t.sendImpactToAi}
+                        </button>
+                      </>
+                    )}
+                    {effectivePanelLinks.length > 0 && (
+                      <div className="pi-prod-jumps">
+                        {effectivePanelLinks.slice(0, 6).map((link) => (
+                          <button
+                            key={link.contentId}
+                            type="button"
+                            className="pi-prod-jump-btn"
+                            data-testid={`doc-jump-${link.plugin}`}
+                            title={link.contentId}
+                            onClick={() => void handleOpenProductionPanel(link)}
+                          >
+                            {link.label} ↗
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               {sourceMode ? (

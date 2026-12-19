@@ -36,6 +36,9 @@ test('tools: reviewed shape (names, actions, readonly), flat schemas', () => {
     ['video_audio_mix', 'audio_mix', false],
     ['video_captions_patch', 'captions_patch', false],
     ['video_dual_aspect', 'dual_aspect', false],
+    ['video_render_scene3d', 'render_scene3d', false],
+    ['video_cancel', 'cancel_job', false],
+    ['video_voice_direct', 'voice_direct', false],
   ]);
   for (const t of TOOLS) { assert.equal(t.parameters.type, 'object'); assert.equal(t.parameters.additionalProperties, false); assert.doesNotMatch(JSON.stringify(t.parameters), /\$ref/); }
   assert.match(TOOLS[0].description, /overrides/); assert.match(RULES, /\.vtt/); assert.match(RULES, /locked/);

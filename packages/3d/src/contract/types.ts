@@ -2,6 +2,12 @@
  * Declarative `.pi3d` v1 scene & motion schema, validation, and built-in starter templates.
  * Zero eval / zero external CDN assumptions — pure JSON for local-first Git workflows.
  */
+import {
+  normalizeActingConfig,
+  normalizeCharacterProfile,
+  type CharacterProfile,
+  type Scene3DActingConfig,
+} from './acting.ts';
 import { isSafeSceneAssetRef } from './paths.ts';
 
 export type Vec3 = [number, number, number];
@@ -23,8 +29,186 @@ export type Scene3DObjectType =
   | 'tube'
   | 'badge'
   | 'photoPlate'
+  | 'displaySurface'
+  | 'macWindow'
+  | 'macFolder'
+  | 'mascot'
   | 'glb'
   | 'group';
+
+export type DisplaySurfaceWindowKind =
+  | 'mail'
+  | 'chat'
+  | 'folder'
+  | 'terminal'
+  | 'browser'
+  | 'clock'
+  | 'notes'
+  | 'custom';
+
+export interface DisplaySurfaceWindowToggle {
+  id: string;
+  label: string;
+  checked: boolean;
+  x?: number;
+  y?: number;
+}
+
+export interface DisplaySurfaceWindowButton {
+  id: string;
+  label: string;
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+  active?: boolean;
+  primary?: boolean;
+}
+
+export interface DisplaySurfaceWindowSpec {
+  id: string;
+  kind: DisplaySurfaceWindowKind;
+  title: string;
+  /** Window top-left X in screen pixels (0..resolution[0]). */
+  x: number;
+  /** Window top-left Y in screen pixels (0..resolution[1]). */
+  y: number;
+  width: number;
+  height: number;
+  zIndex?: number;
+  open?: boolean;
+  /** Optional open/close animation timestamps (seconds). */
+  openTime?: number;
+  closeTime?: number;
+  opacity?: number;
+  scale?: number;
+  accentColor?: string;
+  bgColor?: string;
+  headerColor?: string;
+  textColor?: string;
+  lines?: string[];
+  /** Characters revealed per second for deterministic typewriter effect. */
+  typingCharsPerSec?: number;
+  typingStartTime?: number;
+  /** 0-based line index highlighted as selected. */
+  selectedLine?: number;
+  /** 0-based line indices shown as deleted / struck through. */
+  deletedLines?: number[];
+  /** Optional progress bar in `[0, 1]`. */
+  progress?: number;
+  toggles?: DisplaySurfaceWindowToggle[];
+  buttons?: DisplaySurfaceWindowButton[];
+  /** Optional keyframed drag/move waypoints inside screen pixel space. */
+  moveWaypoints?: Array<{ time: number; x: number; y: number }>;
+}
+
+export interface DisplaySurfaceCursorWaypoint {
+  time: number;
+  x: number;
+  y: number;
+  click?: boolean;
+}
+
+export interface DisplaySurfaceCursorSpec {
+  x: number;
+  y: number;
+  visible?: boolean;
+  clicking?: boolean;
+  waypoints?: DisplaySurfaceCursorWaypoint[];
+}
+
+export interface DisplaySurfaceNotificationSpec {
+  id: string;
+  title: string;
+  body?: string;
+  time?: number;
+  duration?: number;
+  accentColor?: string;
+}
+
+export interface DisplaySurfaceDockItem {
+  id: string;
+  label: string;
+  color?: string;
+  active?: boolean;
+  bounceAt?: number;
+}
+
+export type DisplayWallpaperStyle = 'gradient' | 'dusk' | 'night' | 'day' | 'grid' | 'minimal';
+
+export interface DisplaySurfaceSpec {
+  /** Offscreen Canvas2D / RT pixel resolution `[width, height]` (default `[1280, 720]`). */
+  resolution?: [number, number];
+  /** Virtual hour of day in `[0, 24)` driving animated wallpaper & sky/stars. */
+  timeOfDay?: number;
+  /** Optional static clock text override; otherwise formatted from `startClockMinutes + t * clockSpeed`. */
+  clockText?: string;
+  /** Starting clock time in minutes since midnight (default `570` = 09:30). */
+  startClockMinutes?: number;
+  /** Virtual minutes elapsed per timeline second (default `1`). */
+  clockSpeed?: number;
+  wallpaperStyle?: DisplayWallpaperStyle;
+  wallpaperColors?: [string, string];
+  showStars?: boolean;
+  showMenuBar?: boolean;
+  menuTitle?: string;
+  showDock?: boolean;
+  dockItems?: DisplaySurfaceDockItem[];
+  windows?: DisplaySurfaceWindowSpec[];
+  cursor?: DisplaySurfaceCursorSpec;
+  notifications?: DisplaySurfaceNotificationSpec[];
+  /** Nested 3D render-to-texture camera mode for in-screen actors. */
+  cameraMode?: 'orthographic' | 'perspective';
+  fov?: number;
+  /** Depth of the virtual stage behind the screen plane in world units (default `1.2`). */
+  stageDepth?: number;
+  borderRadius?: number;
+  bezelColor?: string;
+  bezelThickness?: number;
+}
+
+export interface DisplaySpaceAttachment {
+  /** Target `displaySurface` object ID. */
+  screenId: string;
+  /** `'inside'` renders strictly clipped inside the screen RT; `'crossing'` bridges screen <-> room via `crossProgress`; `'outside'` renders normally in room space. */
+  mode: 'inside' | 'crossing' | 'outside';
+  /** Boundary crossing progress: `0` = fully inside screen, `1` = fully stepped out into physical room. */
+  crossProgress?: number;
+  /** Optional actor anchor `[px, py]` in screen pixel coordinates (origin top-left). */
+  pixelPos?: [number, number];
+  /** Optional depth offset inside the screen stage (`<= 0` behind glass, `> 0` emerging forward). */
+  zDepth?: number;
+  /** Depth layer relative to screen windows (`zIndex`): windows above this layer occlude the actor. */
+  layerZ?: number;
+  /** Optional local scale multiplier while rendered inside the screen space. */
+  inScreenScale?: number;
+}
+
+export type MascotStyle = 'cube' | 'rounded' | 'capsule' | 'companion';
+export type MascotExpression =
+  | 'neutral'
+  | 'happy'
+  | 'curious'
+  | 'focused'
+  | 'surprised'
+  | 'sleepy'
+  | 'proud'
+  | 'concerned';
+
+export interface Scene3DCameraRules {
+  /** Display surface / screen object IDs whose all 4 screen corners must stay visible inside the 16:9 frame. */
+  keepScreenVisible?: string[];
+  /** Actor/screen pairs where the actor must stay inside the screen aperture without clipping or escaping. */
+  stayInsideScreen?: Array<{ actorId: string; screenId: string }>;
+  /** Minimum normalized margin from frame edges (default `0.03`). */
+  minScreenMargin?: number;
+  /** Reserved bottom normalized margin for subtitles (default `0.14`). */
+  minSubtitleMargin?: number;
+  /** Maximum fraction of viewport width a tracked screen may occupy before flagging over-zoom (default `0.94`). */
+  maxScreenWidthFraction?: number;
+  /** Optional minimum fraction of viewport width a tracked screen should occupy. */
+  minScreenWidthFraction?: number;
+}
 
 export interface Scene3DGeometryParams {
   width?: number;
@@ -66,6 +250,30 @@ export interface Scene3DGeometryParams {
   unlit?: boolean;
   /** Workspace-relative `.glb` path for `glb` objects, e.g. `scenes/model.glb`. */
   assetPath?: string;
+  /** Style-neutral desktop window primitive (`macWindow`) parameters. */
+  title?: string;
+  subtitle?: string;
+  lines?: string[];
+  windowKind?: DisplaySurfaceWindowKind;
+  headerColor?: string;
+  progress?: number;
+  showControls?: boolean;
+  /** Style-neutral folder primitive (`macFolder`) parameters. */
+  label?: string;
+  tabColor?: string;
+  openAmount?: number;
+  badgeCount?: number;
+  /** Style-neutral articulated character primitive (`mascot`) parameters. */
+  mascotStyle?: MascotStyle;
+  bodyColor?: string;
+  faceColor?: string;
+  limbColor?: string;
+  expression?: MascotExpression;
+  eyeOpen?: number;
+  mouthOpen?: number;
+  earTilt?: number;
+  antennaGlow?: number;
+  headScale?: number;
 }
 
 export type MaterialBlending = 'normal' | 'additive';
@@ -166,6 +374,10 @@ export interface Scene3DObject {
   morphOverrides?: Record<string, number>;
   /** Discovered embedded animations, named sub-nodes/bones, & morph targets for `glb` objects. */
   glbMeta?: Scene3DGlbMeta;
+  /** Dynamic animated device screen configuration for `displaySurface` objects. */
+  displaySurface?: DisplaySurfaceSpec;
+  /** Optional attachment placing this 3D object/actor inside or crossing a `displaySurface` screen space. */
+  displaySpace?: DisplaySpaceAttachment;
   castShadow?: boolean;
   receiveShadow?: boolean;
   visible?: boolean;
@@ -247,6 +459,10 @@ export interface Scene3DBloomSettings {
 export interface Scene3DGradeSettings {
   vignette?: number;
   exposure?: number;
+  /** Optional bottom gradient scrim strength (`0..1`) improving subtitle legibility. */
+  subtitleScrim?: number;
+  /** Enable subtle deterministic de-banding dither in post-FX (default `true` when post-FX runs). */
+  dither?: boolean;
 }
 
 export interface Scene3DRenderSettings {
@@ -269,6 +485,9 @@ export type TrackProperty =
   | 'opacity'
   | 'morphWeight'
   | 'preset'
+  | 'crossProgress'
+  | 'displayTimeOfDay'
+  | 'typingProgress'
   | 'activeCamera'
   | 'cameraPosition'
   | 'cameraTarget'
@@ -496,6 +715,9 @@ export interface Scene3DDocument {
   cameras: Record<string, Scene3DCamera>;
   presets?: Record<string, Scene3DPreset>;
   constraints?: Scene3DConstraint[];
+  characters?: CharacterProfile[];
+  acting?: Scene3DActingConfig;
+  cameraRules?: Scene3DCameraRules;
   lights: Scene3DLight[];
   objects: Scene3DObject[];
   timeline: Scene3DTimeline;
@@ -586,6 +808,10 @@ export interface Scene3DPatchInput {
   removePresetIds?: string[];
   upsertConstraints?: Scene3DConstraint[];
   removeConstraintIds?: string[];
+  upsertCharacters?: CharacterProfile[];
+  removeCharacterIds?: string[];
+  updateActing?: Partial<Scene3DActingConfig> | null;
+  updateCameraRules?: Partial<Scene3DCameraRules> | null;
   updateEnvironment?: Partial<Omit<Scene3DEnvironment, 'floor'>> & {
     floor?: Partial<Scene3DEnvironment['floor']>;
   };
@@ -639,8 +865,50 @@ const VALID_OBJECT_TYPES = new Set<Scene3DObjectType>([
   'tube',
   'badge',
   'photoPlate',
+  'displaySurface',
+  'macWindow',
+  'macFolder',
+  'mascot',
   'glb',
   'group',
+]);
+
+const OBJECT_TYPE_ALIASES: Record<string, Scene3DObjectType> = {
+  cubit: 'mascot',
+  character: 'mascot',
+  screen: 'displaySurface',
+  window: 'macWindow',
+  folder: 'macFolder',
+};
+
+const VALID_WINDOW_KINDS = new Set<DisplaySurfaceWindowKind>([
+  'mail',
+  'chat',
+  'folder',
+  'terminal',
+  'browser',
+  'clock',
+  'notes',
+  'custom',
+]);
+const VALID_WALLPAPER_STYLES = new Set<DisplayWallpaperStyle>([
+  'gradient',
+  'dusk',
+  'night',
+  'day',
+  'grid',
+  'minimal',
+]);
+const VALID_MASCOT_STYLES = new Set<MascotStyle>(['cube', 'rounded', 'capsule', 'companion']);
+const VALID_MASCOT_EXPRESSIONS = new Set<MascotExpression>([
+  'neutral',
+  'happy',
+  'curious',
+  'focused',
+  'surprised',
+  'sleepy',
+  'proud',
+  'concerned',
 ]);
 
 const VALID_LIGHT_TYPES = new Set<Scene3DLightType>(['ambient', 'directional', 'point', 'spot', 'hemisphere']);
@@ -654,6 +922,9 @@ const VALID_TRACK_PROPS = new Set<TrackProperty>([
   'opacity',
   'morphWeight',
   'preset',
+  'crossProgress',
+  'displayTimeOfDay',
+  'typingProgress',
   'activeCamera',
   'cameraPosition',
   'cameraTarget',
@@ -1217,7 +1488,291 @@ export function normalizeRenderSettings(raw: unknown): Scene3DRenderSettings | u
     if (typeof raw.grade.exposure === 'number' && Number.isFinite(raw.grade.exposure)) {
       grade.exposure = finiteNumber(raw.grade.exposure, 1, 0.1, 4);
     }
+    if (typeof raw.grade.subtitleScrim === 'number' && Number.isFinite(raw.grade.subtitleScrim)) {
+      grade.subtitleScrim = finiteNumber(raw.grade.subtitleScrim, 0, 0, 1);
+    }
+    if (typeof raw.grade.dither === 'boolean') {
+      grade.dither = raw.grade.dither;
+    }
     if (Object.keys(grade).length > 0) out.grade = grade;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+export function normalizeDisplaySurface(raw: unknown): DisplaySurfaceSpec | undefined {
+  if (!isRecord(raw)) return undefined;
+  const out: DisplaySurfaceSpec = {};
+  if (Array.isArray(raw.resolution) && raw.resolution.length >= 2) {
+    out.resolution = [
+      Math.round(finiteNumber(raw.resolution[0], 1280, 160, 4096)),
+      Math.round(finiteNumber(raw.resolution[1], 720, 120, 2160)),
+    ];
+  }
+  if (typeof raw.timeOfDay === 'number' && Number.isFinite(raw.timeOfDay)) {
+    out.timeOfDay = ((raw.timeOfDay % 24) + 24) % 24;
+  }
+  if (typeof raw.clockText === 'string' && raw.clockText.trim()) {
+    out.clockText = raw.clockText.trim().slice(0, 32);
+  }
+  if (typeof raw.startClockMinutes === 'number' && Number.isFinite(raw.startClockMinutes)) {
+    out.startClockMinutes = finiteNumber(raw.startClockMinutes, 570, 0, 1440);
+  }
+  if (typeof raw.clockSpeed === 'number' && Number.isFinite(raw.clockSpeed)) {
+    out.clockSpeed = finiteNumber(raw.clockSpeed, 1, -120, 120);
+  }
+  if (typeof raw.wallpaperStyle === 'string' && VALID_WALLPAPER_STYLES.has(raw.wallpaperStyle as DisplayWallpaperStyle)) {
+    out.wallpaperStyle = raw.wallpaperStyle as DisplayWallpaperStyle;
+  }
+  if (Array.isArray(raw.wallpaperColors) && raw.wallpaperColors.length >= 2) {
+    out.wallpaperColors = [
+      normalizeColor(raw.wallpaperColors[0], '#0f172a'),
+      normalizeColor(raw.wallpaperColors[1], '#1e3a5f'),
+    ];
+  }
+  if (typeof raw.showStars === 'boolean') out.showStars = raw.showStars;
+  if (typeof raw.showMenuBar === 'boolean') out.showMenuBar = raw.showMenuBar;
+  if (typeof raw.menuTitle === 'string' && raw.menuTitle.trim()) {
+    out.menuTitle = raw.menuTitle.trim().slice(0, 40);
+  }
+  if (typeof raw.showDock === 'boolean') out.showDock = raw.showDock;
+  if (Array.isArray(raw.dockItems)) {
+    const items: DisplaySurfaceDockItem[] = [];
+    for (let i = 0; i < Math.min(raw.dockItems.length, 16); i++) {
+      const it = raw.dockItems[i];
+      if (!isRecord(it)) continue;
+      items.push({
+        id: normalizeId(it.id, `dock-${i + 1}`),
+        label: typeof it.label === 'string' && it.label.trim() ? it.label.trim().slice(0, 32) : `App ${i + 1}`,
+        ...(typeof it.color === 'string' ? { color: normalizeColor(it.color, '#38bdf8') } : {}),
+        ...(typeof it.active === 'boolean' ? { active: it.active } : {}),
+        ...(typeof it.bounceAt === 'number' && Number.isFinite(it.bounceAt)
+          ? { bounceAt: finiteNumber(it.bounceAt, 0, 0, 600) }
+          : {}),
+      });
+    }
+    if (items.length > 0) out.dockItems = items;
+  }
+  if (Array.isArray(raw.windows)) {
+    const wins: DisplaySurfaceWindowSpec[] = [];
+    for (let i = 0; i < Math.min(raw.windows.length, 24); i++) {
+      const w = raw.windows[i];
+      if (!isRecord(w)) continue;
+      const kind: DisplaySurfaceWindowKind =
+        typeof w.kind === 'string' && VALID_WINDOW_KINDS.has(w.kind as DisplaySurfaceWindowKind)
+          ? (w.kind as DisplaySurfaceWindowKind)
+          : 'custom';
+      const win: DisplaySurfaceWindowSpec = {
+        id: normalizeId(w.id, `win-${i + 1}`),
+        kind,
+        title: typeof w.title === 'string' && w.title.trim() ? w.title.trim().slice(0, 80) : `Window ${i + 1}`,
+        x: finiteNumber(w.x, 120 + i * 40, -2000, 4096),
+        y: finiteNumber(w.y, 90 + i * 32, -2000, 2160),
+        width: finiteNumber(w.width, 480, 80, 4096),
+        height: finiteNumber(w.height, 300, 60, 2160),
+      };
+      if (typeof w.zIndex === 'number' && Number.isFinite(w.zIndex)) win.zIndex = Math.round(finiteNumber(w.zIndex, i, -100, 1000));
+      if (typeof w.open === 'boolean') win.open = w.open;
+      if (typeof w.openTime === 'number' && Number.isFinite(w.openTime)) win.openTime = finiteNumber(w.openTime, 0, 0, 600);
+      if (typeof w.closeTime === 'number' && Number.isFinite(w.closeTime)) win.closeTime = finiteNumber(w.closeTime, 600, 0, 600);
+      if (typeof w.opacity === 'number' && Number.isFinite(w.opacity)) win.opacity = finiteNumber(w.opacity, 1, 0, 1);
+      if (typeof w.scale === 'number' && Number.isFinite(w.scale)) win.scale = finiteNumber(w.scale, 1, 0.05, 4);
+      if (typeof w.accentColor === 'string') win.accentColor = normalizeColor(w.accentColor, '#38bdf8');
+      if (typeof w.bgColor === 'string') win.bgColor = normalizeColor(w.bgColor, '#0f172a');
+      if (typeof w.headerColor === 'string') win.headerColor = normalizeColor(w.headerColor, '#1e293b');
+      if (typeof w.textColor === 'string') win.textColor = normalizeColor(w.textColor, '#f8fafc');
+      if (Array.isArray(w.lines)) {
+        win.lines = w.lines
+          .filter((l): l is string => typeof l === 'string')
+          .slice(0, 64)
+          .map((l) => l.slice(0, 240));
+      }
+      if (typeof w.typingCharsPerSec === 'number' && Number.isFinite(w.typingCharsPerSec)) {
+        win.typingCharsPerSec = finiteNumber(w.typingCharsPerSec, 24, 0, 400);
+      }
+      if (typeof w.typingStartTime === 'number' && Number.isFinite(w.typingStartTime)) {
+        win.typingStartTime = finiteNumber(w.typingStartTime, 0, 0, 600);
+      }
+      if (typeof w.selectedLine === 'number' && Number.isFinite(w.selectedLine)) {
+        win.selectedLine = Math.round(finiteNumber(w.selectedLine, -1, -1, 64));
+      }
+      if (Array.isArray(w.deletedLines)) {
+        win.deletedLines = w.deletedLines
+          .filter((n): n is number => typeof n === 'number' && Number.isFinite(n))
+          .slice(0, 64)
+          .map((n) => Math.round(finiteNumber(n, 0, 0, 64)));
+      }
+      if (typeof w.progress === 'number' && Number.isFinite(w.progress)) {
+        win.progress = finiteNumber(w.progress, 0, 0, 1);
+      }
+      if (Array.isArray(w.toggles)) {
+        const toggles: DisplaySurfaceWindowToggle[] = [];
+        for (let ti = 0; ti < Math.min(w.toggles.length, 16); ti++) {
+          const tg = w.toggles[ti];
+          if (!isRecord(tg)) continue;
+          toggles.push({
+            id: normalizeId(tg.id, `toggle-${ti + 1}`),
+            label: typeof tg.label === 'string' ? tg.label.slice(0, 60) : `Option ${ti + 1}`,
+            checked: Boolean(tg.checked),
+            ...(typeof tg.x === 'number' && Number.isFinite(tg.x) ? { x: finiteNumber(tg.x, 0, 0, 4096) } : {}),
+            ...(typeof tg.y === 'number' && Number.isFinite(tg.y) ? { y: finiteNumber(tg.y, 0, 0, 2160) } : {}),
+          });
+        }
+        if (toggles.length > 0) win.toggles = toggles;
+      }
+      if (Array.isArray(w.buttons)) {
+        const buttons: DisplaySurfaceWindowButton[] = [];
+        for (let bi = 0; bi < Math.min(w.buttons.length, 16); bi++) {
+          const bt = w.buttons[bi];
+          if (!isRecord(bt)) continue;
+          buttons.push({
+            id: normalizeId(bt.id, `btn-${bi + 1}`),
+            label: typeof bt.label === 'string' ? bt.label.slice(0, 40) : `Button ${bi + 1}`,
+            ...(typeof bt.x === 'number' && Number.isFinite(bt.x) ? { x: finiteNumber(bt.x, 0, 0, 4096) } : {}),
+            ...(typeof bt.y === 'number' && Number.isFinite(bt.y) ? { y: finiteNumber(bt.y, 0, 0, 2160) } : {}),
+            ...(typeof bt.width === 'number' && Number.isFinite(bt.width) ? { width: finiteNumber(bt.width, 100, 24, 600) } : {}),
+            ...(typeof bt.height === 'number' && Number.isFinite(bt.height) ? { height: finiteNumber(bt.height, 34, 18, 200) } : {}),
+            ...(typeof bt.active === 'boolean' ? { active: bt.active } : {}),
+            ...(typeof bt.primary === 'boolean' ? { primary: bt.primary } : {}),
+          });
+        }
+        if (buttons.length > 0) win.buttons = buttons;
+      }
+      if (Array.isArray(w.moveWaypoints)) {
+        const wps: Array<{ time: number; x: number; y: number }> = [];
+        for (const wp of w.moveWaypoints.slice(0, 64)) {
+          if (!isRecord(wp) || typeof wp.time !== 'number' || typeof wp.x !== 'number' || typeof wp.y !== 'number') continue;
+          wps.push({
+            time: finiteNumber(wp.time, 0, 0, 600),
+            x: finiteNumber(wp.x, win.x, -2000, 4096),
+            y: finiteNumber(wp.y, win.y, -2000, 2160),
+          });
+        }
+        if (wps.length > 0) {
+          wps.sort((a, b) => a.time - b.time);
+          win.moveWaypoints = wps;
+        }
+      }
+      wins.push(win);
+    }
+    out.windows = wins;
+  }
+  if (isRecord(raw.cursor)) {
+    const c: DisplaySurfaceCursorSpec = {
+      x: finiteNumber(raw.cursor.x, 640, 0, 4096),
+      y: finiteNumber(raw.cursor.y, 360, 0, 2160),
+      ...(typeof raw.cursor.visible === 'boolean' ? { visible: raw.cursor.visible } : {}),
+      ...(typeof raw.cursor.clicking === 'boolean' ? { clicking: raw.cursor.clicking } : {}),
+    };
+    if (Array.isArray(raw.cursor.waypoints)) {
+      const wps: DisplaySurfaceCursorWaypoint[] = [];
+      for (const wp of raw.cursor.waypoints.slice(0, 128)) {
+        if (!isRecord(wp) || typeof wp.time !== 'number' || typeof wp.x !== 'number' || typeof wp.y !== 'number') continue;
+        wps.push({
+          time: finiteNumber(wp.time, 0, 0, 600),
+          x: finiteNumber(wp.x, 0, 0, 4096),
+          y: finiteNumber(wp.y, 0, 0, 2160),
+          ...(typeof wp.click === 'boolean' ? { click: wp.click } : {}),
+        });
+      }
+      if (wps.length > 0) {
+        wps.sort((a, b) => a.time - b.time);
+        c.waypoints = wps;
+      }
+    }
+    out.cursor = c;
+  }
+  if (Array.isArray(raw.notifications)) {
+    const notes: DisplaySurfaceNotificationSpec[] = [];
+    for (let i = 0; i < Math.min(raw.notifications.length, 24); i++) {
+      const n = raw.notifications[i];
+      if (!isRecord(n)) continue;
+      notes.push({
+        id: normalizeId(n.id, `note-${i + 1}`),
+        title: typeof n.title === 'string' && n.title.trim() ? n.title.trim().slice(0, 80) : `Notice ${i + 1}`,
+        ...(typeof n.body === 'string' ? { body: n.body.slice(0, 180) } : {}),
+        ...(typeof n.time === 'number' && Number.isFinite(n.time) ? { time: finiteNumber(n.time, 0, 0, 600) } : {}),
+        ...(typeof n.duration === 'number' && Number.isFinite(n.duration)
+          ? { duration: finiteNumber(n.duration, 3.5, 0.2, 60) }
+          : {}),
+        ...(typeof n.accentColor === 'string' ? { accentColor: normalizeColor(n.accentColor, '#38bdf8') } : {}),
+      });
+    }
+    if (notes.length > 0) out.notifications = notes;
+  }
+  if (raw.cameraMode === 'orthographic' || raw.cameraMode === 'perspective') out.cameraMode = raw.cameraMode;
+  if (typeof raw.fov === 'number' && Number.isFinite(raw.fov)) out.fov = finiteNumber(raw.fov, 35, 10, 90);
+  if (typeof raw.stageDepth === 'number' && Number.isFinite(raw.stageDepth)) {
+    out.stageDepth = finiteNumber(raw.stageDepth, 1.2, 0.2, 10);
+  }
+  if (typeof raw.borderRadius === 'number' && Number.isFinite(raw.borderRadius)) {
+    out.borderRadius = finiteNumber(raw.borderRadius, 0.04, 0, 0.5);
+  }
+  if (typeof raw.bezelColor === 'string') out.bezelColor = normalizeColor(raw.bezelColor, '#18181b');
+  if (typeof raw.bezelThickness === 'number' && Number.isFinite(raw.bezelThickness)) {
+    out.bezelThickness = finiteNumber(raw.bezelThickness, 0.06, 0, 0.5);
+  }
+  return out;
+}
+
+export function normalizeDisplaySpace(raw: unknown): DisplaySpaceAttachment | undefined {
+  if (!isRecord(raw)) return undefined;
+  const screenId = normalizeId(raw.screenId, '');
+  if (!screenId) return undefined;
+  const mode: DisplaySpaceAttachment['mode'] =
+    raw.mode === 'inside' || raw.mode === 'crossing' || raw.mode === 'outside' ? raw.mode : 'inside';
+  const out: DisplaySpaceAttachment = {
+    screenId,
+    mode,
+    ...(typeof raw.crossProgress === 'number' && Number.isFinite(raw.crossProgress)
+      ? { crossProgress: finiteNumber(raw.crossProgress, mode === 'outside' ? 1 : 0, 0, 1) }
+      : {}),
+    ...(Array.isArray(raw.pixelPos) && raw.pixelPos.length >= 2
+      ? { pixelPos: normalizeVec2(raw.pixelPos, [640, 360], -2000, 4096) }
+      : {}),
+    ...(typeof raw.zDepth === 'number' && Number.isFinite(raw.zDepth)
+      ? { zDepth: finiteNumber(raw.zDepth, -0.15, -5, 5) }
+      : {}),
+    ...(typeof raw.layerZ === 'number' && Number.isFinite(raw.layerZ)
+      ? { layerZ: Math.round(finiteNumber(raw.layerZ, 10, -100, 1000)) }
+      : {}),
+    ...(typeof raw.inScreenScale === 'number' && Number.isFinite(raw.inScreenScale)
+      ? { inScreenScale: finiteNumber(raw.inScreenScale, 1, 0.05, 10) }
+      : {}),
+  };
+  return out;
+}
+
+export function normalizeCameraRules(raw: unknown): Scene3DCameraRules | undefined {
+  if (!isRecord(raw)) return undefined;
+  const out: Scene3DCameraRules = {};
+  if (Array.isArray(raw.keepScreenVisible)) {
+    const list = raw.keepScreenVisible
+      .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+      .map((s) => s.trim().slice(0, 160))
+      .slice(0, 16);
+    if (list.length > 0) out.keepScreenVisible = list;
+  }
+  if (Array.isArray(raw.stayInsideScreen)) {
+    const pairs: Array<{ actorId: string; screenId: string }> = [];
+    for (const item of raw.stayInsideScreen.slice(0, 32)) {
+      if (!isRecord(item) || typeof item.actorId !== 'string' || typeof item.screenId !== 'string') continue;
+      const actorId = item.actorId.trim().slice(0, 160);
+      const screenId = item.screenId.trim().slice(0, 160);
+      if (actorId && screenId) pairs.push({ actorId, screenId });
+    }
+    if (pairs.length > 0) out.stayInsideScreen = pairs;
+  }
+  if (typeof raw.minScreenMargin === 'number' && Number.isFinite(raw.minScreenMargin)) {
+    out.minScreenMargin = finiteNumber(raw.minScreenMargin, 0.03, 0, 0.45);
+  }
+  if (typeof raw.minSubtitleMargin === 'number' && Number.isFinite(raw.minSubtitleMargin)) {
+    out.minSubtitleMargin = finiteNumber(raw.minSubtitleMargin, 0.14, 0, 0.45);
+  }
+  if (typeof raw.maxScreenWidthFraction === 'number' && Number.isFinite(raw.maxScreenWidthFraction)) {
+    out.maxScreenWidthFraction = finiteNumber(raw.maxScreenWidthFraction, 0.94, 0.1, 1.5);
+  }
+  if (typeof raw.minScreenWidthFraction === 'number' && Number.isFinite(raw.minScreenWidthFraction)) {
+    out.minScreenWidthFraction = finiteNumber(raw.minScreenWidthFraction, 0.15, 0.02, 1.0);
   }
   return Object.keys(out).length > 0 ? out : undefined;
 }
@@ -1254,11 +1809,14 @@ export function normalizeLight(raw: unknown, index: number): Scene3DLight {
 export function normalizeObject(raw: unknown, index: number, warnings?: string[], basePath?: string | null): Scene3DObject {
   const obj = isRecord(raw) ? raw : {};
   const objIdForWarn = normalizeId(obj.id, `obj-${index + 1}`);
-  const hasKnownType = typeof obj.type === 'string' && VALID_OBJECT_TYPES.has(obj.type as Scene3DObjectType);
-  if (typeof obj.type === 'string' && obj.type.trim() && !hasKnownType) {
-    warnings?.push(`Object "${objIdForWarn}" has unsupported type "${obj.type.trim()}"; fell back to "box".`);
+  const rawType = typeof obj.type === 'string' ? obj.type.trim() : '';
+  const aliasedType = rawType ? OBJECT_TYPE_ALIASES[rawType] ?? OBJECT_TYPE_ALIASES[rawType.toLowerCase()] : undefined;
+  const resolvedRawType = aliasedType ?? rawType;
+  const hasKnownType = Boolean(resolvedRawType && VALID_OBJECT_TYPES.has(resolvedRawType as Scene3DObjectType));
+  if (rawType && !hasKnownType) {
+    warnings?.push(`Object "${objIdForWarn}" has unsupported type "${rawType}"; fell back to "box".`);
   }
-  const type: Scene3DObjectType = hasKnownType ? (obj.type as Scene3DObjectType) : 'box';
+  const type: Scene3DObjectType = hasKnownType ? (resolvedRawType as Scene3DObjectType) : 'box';
 
   let geometry: Scene3DGeometryParams | undefined;
   if (isRecord(obj.geometry)) {
@@ -1349,6 +1907,54 @@ export function normalizeObject(raw: unknown, index: number, warnings?: string[]
     }
     if (typeof obj.geometry.unlit === 'boolean') geometry.unlit = obj.geometry.unlit;
     if (typeof obj.geometry.assetPath === 'string') geometry.assetPath = obj.geometry.assetPath.trim().slice(0, 512);
+    if (typeof obj.geometry.title === 'string') geometry.title = obj.geometry.title.slice(0, 120);
+    if (typeof obj.geometry.subtitle === 'string') geometry.subtitle = obj.geometry.subtitle.slice(0, 200);
+    if (Array.isArray(obj.geometry.lines)) {
+      geometry.lines = obj.geometry.lines
+        .filter((l): l is string => typeof l === 'string')
+        .slice(0, 64)
+        .map((l) => l.slice(0, 240));
+    }
+    if (typeof obj.geometry.windowKind === 'string' && VALID_WINDOW_KINDS.has(obj.geometry.windowKind as DisplaySurfaceWindowKind)) {
+      geometry.windowKind = obj.geometry.windowKind as DisplaySurfaceWindowKind;
+    }
+    if (typeof obj.geometry.headerColor === 'string') geometry.headerColor = normalizeColor(obj.geometry.headerColor, '#1e293b');
+    if (typeof obj.geometry.progress === 'number' && Number.isFinite(obj.geometry.progress)) {
+      geometry.progress = finiteNumber(obj.geometry.progress, 0, 0, 1);
+    }
+    if (typeof obj.geometry.showControls === 'boolean') geometry.showControls = obj.geometry.showControls;
+    if (typeof obj.geometry.label === 'string') geometry.label = obj.geometry.label.slice(0, 80);
+    if (typeof obj.geometry.tabColor === 'string') geometry.tabColor = normalizeColor(obj.geometry.tabColor, '#38bdf8');
+    if (typeof obj.geometry.openAmount === 'number' && Number.isFinite(obj.geometry.openAmount)) {
+      geometry.openAmount = finiteNumber(obj.geometry.openAmount, 0, 0, 1);
+    }
+    if (typeof obj.geometry.badgeCount === 'number' && Number.isFinite(obj.geometry.badgeCount)) {
+      geometry.badgeCount = Math.round(finiteNumber(obj.geometry.badgeCount, 0, 0, 9999));
+    }
+    if (typeof obj.geometry.mascotStyle === 'string' && VALID_MASCOT_STYLES.has(obj.geometry.mascotStyle as MascotStyle)) {
+      geometry.mascotStyle = obj.geometry.mascotStyle as MascotStyle;
+    }
+    if (typeof obj.geometry.bodyColor === 'string') geometry.bodyColor = normalizeColor(obj.geometry.bodyColor, '#38bdf8');
+    if (typeof obj.geometry.faceColor === 'string') geometry.faceColor = normalizeColor(obj.geometry.faceColor, '#0f172a');
+    if (typeof obj.geometry.limbColor === 'string') geometry.limbColor = normalizeColor(obj.geometry.limbColor, '#1e293b');
+    if (typeof obj.geometry.expression === 'string' && VALID_MASCOT_EXPRESSIONS.has(obj.geometry.expression as MascotExpression)) {
+      geometry.expression = obj.geometry.expression as MascotExpression;
+    }
+    if (typeof obj.geometry.eyeOpen === 'number' && Number.isFinite(obj.geometry.eyeOpen)) {
+      geometry.eyeOpen = finiteNumber(obj.geometry.eyeOpen, 1, 0.04, 1.5);
+    }
+    if (typeof obj.geometry.mouthOpen === 'number' && Number.isFinite(obj.geometry.mouthOpen)) {
+      geometry.mouthOpen = finiteNumber(obj.geometry.mouthOpen, 0.08, 0, 1);
+    }
+    if (typeof obj.geometry.earTilt === 'number' && Number.isFinite(obj.geometry.earTilt)) {
+      geometry.earTilt = finiteNumber(obj.geometry.earTilt, 0, -2, 2);
+    }
+    if (typeof obj.geometry.antennaGlow === 'number' && Number.isFinite(obj.geometry.antennaGlow)) {
+      geometry.antennaGlow = finiteNumber(obj.geometry.antennaGlow, 0.6, 0, 5);
+    }
+    if (typeof obj.geometry.headScale === 'number' && Number.isFinite(obj.geometry.headScale)) {
+      geometry.headScale = finiteNumber(obj.geometry.headScale, 1, 0.4, 2);
+    }
   }
 
   let material: Scene3DMaterial | undefined;
@@ -1411,6 +2017,8 @@ export function normalizeObject(raw: unknown, index: number, warnings?: string[]
   const subNodeOverrides = normalizeSubNodeOverrides(obj.subNodeOverrides);
   const morphOverrides = normalizeMorphOverrides(obj.morphOverrides);
   const glbMeta = normalizeGlbMeta(obj.glbMeta);
+  const displaySurface = normalizeDisplaySurface(obj.displaySurface);
+  const displaySpace = normalizeDisplaySpace(obj.displaySpace);
 
   return {
     id: objIdForWarn,
@@ -1426,6 +2034,8 @@ export function normalizeObject(raw: unknown, index: number, warnings?: string[]
     ...(subNodeOverrides ? { subNodeOverrides } : {}),
     ...(morphOverrides ? { morphOverrides } : {}),
     ...(glbMeta ? { glbMeta } : {}),
+    ...(displaySurface ? { displaySurface } : {}),
+    ...(displaySpace ? { displaySpace } : {}),
     castShadow: typeof obj.castShadow === 'boolean' ? obj.castShadow : true,
     receiveShadow: typeof obj.receiveShadow === 'boolean' ? obj.receiveShadow : true,
     visible: typeof obj.visible === 'boolean' ? obj.visible : true,
@@ -1445,6 +2055,9 @@ export function normalizeTrack(raw: unknown, index: number): Scene3DTrack | null
   const isScalar =
     property === 'opacity' ||
     property === 'morphWeight' ||
+    property === 'crossProgress' ||
+    property === 'displayTimeOfDay' ||
+    property === 'typingProgress' ||
     property === 'cameraFov' ||
     property === 'cameraRoll' ||
     property === 'cameraFocusDistance' ||
@@ -1477,7 +2090,8 @@ export function normalizeTrack(raw: unknown, index: number): Scene3DTrack | null
       else if (property === 'cameraRoll') value = finiteNumber(frame.value, 0, -Math.PI * 4, Math.PI * 4);
       else if (property === 'cameraFocusDistance') value = finiteNumber(frame.value, 6, 0.1, 500);
       else if (property === 'cameraAperture') value = finiteNumber(frame.value, 0.02, 0, 0.2);
-      else value = finiteNumber(frame.value, property === 'morphWeight' ? 0 : 1, 0, 1);
+      else if (property === 'displayTimeOfDay') value = finiteNumber(frame.value, 12, 0, 24);
+      else value = finiteNumber(frame.value, property === 'morphWeight' || property === 'crossProgress' || property === 'typingProgress' ? 0 : 1, 0, 1);
     } else {
       value = normalizeVec3(frame.value, [0, 0, 0]);
     }
@@ -1599,6 +2213,21 @@ export function normalizeSceneWithDiagnostics(raw: unknown, options: NormalizeSc
       constraints.push({ ...c, id: cid });
     }
   }
+  const characters: CharacterProfile[] = [];
+  if (Array.isArray(input.characters)) {
+    const seenCh = new Set<string>();
+    for (let i = 0; i < Math.min(input.characters.length, 32); i++) {
+      const ch = normalizeCharacterProfile(input.characters[i], i);
+      if (!ch) continue;
+      let chId = ch.id;
+      let sfx = 2;
+      while (seenCh.has(chId)) chId = `${ch.id}-${sfx++}`;
+      seenCh.add(chId);
+      characters.push({ ...ch, id: chId });
+    }
+  }
+  const acting = normalizeActingConfig(input.acting);
+  const cameraRules = normalizeCameraRules(input.cameraRules);
 
   let lights: Scene3DLight[];
   if (Array.isArray(input.lights) && input.lights.length > 0) {
@@ -1752,6 +2381,9 @@ export function normalizeSceneWithDiagnostics(raw: unknown, options: NormalizeSc
     cameras,
     ...(presets ? { presets } : {}),
     ...(constraints.length > 0 ? { constraints } : {}),
+    ...(characters.length > 0 ? { characters } : {}),
+    ...(acting ? { acting } : {}),
+    ...(cameraRules ? { cameraRules } : {}),
     lights,
     objects,
     timeline: {

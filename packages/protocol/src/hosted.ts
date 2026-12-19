@@ -402,3 +402,5 @@ export function isHostedToolResult(value: unknown): value is HostedToolResult {
   return !!v && typeof v === "object" && v.$hosted === "tool-result" && Array.isArray(v.content)
     && v.content.every(c => !!c && (c.type === "text" && typeof c.text === "string" || c.type === "image" && typeof c.data === "string" && ["image/png", "image/jpeg", "image/webp"].includes(c.mimeType)));
 }
+
+export * from "./production-links.js";

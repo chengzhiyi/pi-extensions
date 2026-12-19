@@ -267,3 +267,34 @@ test('stripDocAliasPrefix strips leading doc: alias and runtime accepts aliased 
   const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
   assert.equal(isHostedPluginManifest(pkg.piWebapp), true);
 });
+
+test('production_links action reads workspace production.json and computes incremental impact', async () => {
+  const { invoke, workspaceFiles } = makeHarness();
+  const manifestJson = JSON.stringify({
+    schema: 'pi-production/v1',
+    scenes: [{ sceneId: 'scene-1', title: 'Intro', scene3dPath: 'scenes/intro.pi3d', cameraIds: ['cam-a'] }],
+    shots: [{ shotId: 'shot-01', sceneId: 'scene-1', canvasNodeId: 'card-1', startSec: 0, endSec: 3, lineIds: ['L01'], lockedByHuman: false, revision: 1 }],
+    lines: [{ lineId: 'L01', characterId: 'narrator', shotId: 'shot-01', text: 'Original line', audioId: 'aud-1', lockedByHuman: false }],
+    audio: [{ audioId: 'aud-1', lineId: 'L01', path: 'audio/L01.mp3', sha256: 'abc', durationSec: 2.5 }],
+  });
+  workspaceFiles.set('production.json', {
+    path: 'production.json',
+    text: manifestJson,
+    hash: createHash('sha256').update(manifestJson).digest('hex'),
+  });
+
+  const created = await invoke('tool', 'create_tool', {
+    title: 'Script',
+    markdown: '---\npiProduction: production.json\n---\n\n[line:L01] Revised line #shot-01',
+  });
+  const docId = String(created.docId);
+
+  const readRes = await invoke('tool', 'read', { docId });
+  assert.equal((readRes.productionLinks as { hasLinks: boolean }).hasLinks, true);
+
+  const impactRes = await invoke('action', 'production_links', { docId });
+  assert.equal(impactRes.manifestLoaded, true);
+  assert.deepEqual(impactRes.changedLineIds, ['L01']);
+  assert.deepEqual((impactRes.impact as { affectedShotIds: string[] }).affectedShotIds, ['shot-01']);
+  assert.deepEqual((impactRes.impact as { affectedAudioIds: string[] }).affectedAudioIds, ['aud-1']);
+});

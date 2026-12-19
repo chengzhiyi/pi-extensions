@@ -172,6 +172,7 @@ const COPY = {
     confirm: '打开',
     addPrimitives: '基础图元',
     addSculpted: '造型图元',
+    addNarrative: '屏幕与叙事',
     primBox: '立方体',
     primSphere: '球体',
     primCylinder: '圆柱体',
@@ -182,8 +183,33 @@ const COPY = {
     primIco: '多面体',
     primBadge: '3D 信息卡',
     primPhotoPlate: '图片板',
+    primDisplaySurface: '动态屏幕',
+    primMacWindow: '桌面窗口',
+    primMacFolder: '立体文件夹',
+    primMascot: '角色偶',
     plateImageSrc: '图片路径 / Data URI',
     plateUnlit: '无光照原色 (Unlit)',
+    displayTitle: '动态屏幕设置',
+    displayWallpaper: '壁纸风格',
+    displayTimeOfDay: '时间/天色 (h)',
+    displayMenuTitle: '顶部栏标题',
+    displayCameraMode: '屏内 3D 相机',
+    displayShowDock: '显示程序坞',
+    displayShowMenuBar: '显示状态栏',
+    winTitle: '窗口标题',
+    winKind: '窗口类型',
+    winProgress: '进度条',
+    folderLabel: '文件夹标签',
+    folderOpen: '翻盖张开度',
+    folderBadge: '角标计数',
+    mascotStyle: '外观造型',
+    mascotExpression: '表情预设',
+    mascotEyeOpen: '睁眼度',
+    mascotMouthOpen: '张嘴度',
+    displaySpaceTitle: '屏内空间绑定 (DisplaySpace)',
+    displaySpaceNone: '无（物理房间）',
+    displaySpaceMode: '空间模式',
+    displaySpaceCross: '穿屏进度 (0=屏内, 1=屏外)',
     primRoundedBox: '圆角方体',
     primExtrude: '挤出造型',
     primLathe: '旋转体',
@@ -345,6 +371,7 @@ const COPY = {
     confirm: 'Open',
     addPrimitives: 'Basic Primitives',
     addSculpted: 'Sculpted Shapes',
+    addNarrative: 'Screen & Narrative',
     primBox: 'Box',
     primSphere: 'Sphere',
     primCylinder: 'Cylinder',
@@ -355,8 +382,33 @@ const COPY = {
     primIco: 'Polyhedron',
     primBadge: '3D Card',
     primPhotoPlate: 'Image Plate',
+    primDisplaySurface: 'Display Surface',
+    primMacWindow: 'Desktop Window',
+    primMacFolder: '3D Folder',
+    primMascot: 'Mascot Rig',
     plateImageSrc: 'Image Path / Data URI',
     plateUnlit: 'Unlit (True Color)',
+    displayTitle: 'Display Surface',
+    displayWallpaper: 'Wallpaper',
+    displayTimeOfDay: 'Time of Day (h)',
+    displayMenuTitle: 'Status Bar Title',
+    displayCameraMode: 'In-Screen 3D Cam',
+    displayShowDock: 'Show Dock',
+    displayShowMenuBar: 'Show Status Bar',
+    winTitle: 'Window Title',
+    winKind: 'Window Kind',
+    winProgress: 'Progress',
+    folderLabel: 'Folder Label',
+    folderOpen: 'Flap Open',
+    folderBadge: 'Badge Count',
+    mascotStyle: 'Body Style',
+    mascotExpression: 'Expression',
+    mascotEyeOpen: 'Eye Open',
+    mascotMouthOpen: 'Mouth Open',
+    displaySpaceTitle: 'In-Screen Binding (DisplaySpace)',
+    displaySpaceNone: 'None (Room Space)',
+    displaySpaceMode: 'Space Mode',
+    displaySpaceCross: 'Cross Progress (0=In, 1=Out)',
     primRoundedBox: 'Rounded Box',
     primExtrude: 'Extrude',
     primLathe: 'Lathe',
@@ -410,7 +462,7 @@ const BG_SWATCHES = ['#f9fafb', '#ffffff', '#e9ecf2', '#151517', '#232324'];
 
 const PRIMITIVE_DEFAULTS: Record<
   Exclude<Scene3DObjectType, 'glb' | 'group' | 'ring' | 'torusKnot'>,
-  { y: number; color: string; geometry?: Scene3DObject['geometry'] }
+  { y: number; color: string; geometry?: Scene3DObject['geometry']; displaySurface?: Scene3DObject['displaySurface'] }
 > = {
   box: { y: 0.6, color: '#6366f1', geometry: { width: 1.2, height: 1.2, depth: 1.2 } },
   roundedBox: { y: 0.6, color: '#6366f1', geometry: { width: 1.2, height: 1.2, depth: 1.2, radius: 0.14, segments: 4 } },
@@ -484,6 +536,82 @@ const PRIMITIVE_DEFAULTS: Record<
       width: 2.4,
       height: 1.35,
       unlit: true,
+    },
+  },
+  displaySurface: {
+    y: 1.35,
+    color: '#18181b',
+    geometry: {
+      width: 3.2,
+      height: 1.8,
+      depth: 0.08,
+    },
+    displaySurface: {
+      resolution: [1280, 720],
+      timeOfDay: 19.5,
+      wallpaperStyle: 'gradient',
+      showMenuBar: true,
+      menuTitle: 'Workspace',
+      showDock: true,
+      cameraMode: 'orthographic',
+      windows: [
+        {
+          id: 'win-notes',
+          kind: 'notes',
+          title: 'Workspace Notes',
+          x: 80,
+          y: 80,
+          width: 460,
+          height: 260,
+          zIndex: 2,
+          lines: ['Ready for collaborative creation.', 'Timeline drives typing & actors.'],
+          typingCharsPerSec: 28,
+        },
+      ],
+      cursor: { x: 420, y: 220, visible: true },
+    },
+  },
+  macWindow: {
+    y: 1.2,
+    color: '#1e293b',
+    geometry: {
+      width: 2.4,
+      height: 1.5,
+      depth: 0.06,
+      windowKind: 'notes',
+      title: 'Workspace Window',
+      lines: ['Interactive 3D window card', 'Edit title, kind, and progress live.'],
+      accentColor: '#38bdf8',
+      bgColor: '#0f172a',
+      headerColor: '#1e293b',
+      showControls: true,
+    },
+  },
+  macFolder: {
+    y: 0.65,
+    color: '#38bdf8',
+    geometry: {
+      width: 1.1,
+      height: 0.82,
+      depth: 0.14,
+      label: 'Project',
+      tabColor: '#0284c7',
+      openAmount: 0.2,
+      badgeCount: 0,
+    },
+  },
+  mascot: {
+    y: 0,
+    color: '#38bdf8',
+    geometry: {
+      mascotStyle: 'rounded',
+      bodyColor: '#38bdf8',
+      faceColor: '#0f172a',
+      accentColor: '#a855f7',
+      limbColor: '#1e293b',
+      expression: 'happy',
+      eyeOpen: 1,
+      mouthOpen: 0.2,
     },
   },
 };
@@ -1329,6 +1457,7 @@ export function App() {
       type,
       parentId: null,
       geometry: def.geometry ? { ...def.geometry } : undefined,
+      ...(def.displaySurface ? { displaySurface: JSON.parse(JSON.stringify(def.displaySurface)) } : {}),
       position: [cur.scene.objects.length === 0 ? 0 : offset, def.y, 0],
       rotation: [0, 0, 0],
       scale: [1, 1, 1],
@@ -2567,6 +2696,28 @@ export function App() {
                     </button>
                   ))}
                 </div>
+                <div className="pi3d-menu-divider" />
+                <div className="pi3d-menu-section">{t.addNarrative}</div>
+                <div className="pi3d-menu-grid">
+                  {(
+                    [
+                      ['displaySurface', t.primDisplaySurface],
+                      ['macWindow', t.primMacWindow],
+                      ['macFolder', t.primMacFolder],
+                      ['mascot', t.primMascot],
+                    ] as const
+                  ).map(([type, label]) => (
+                    <button
+                      key={type}
+                      className="pi3d-menu-grid-item"
+                      data-add-type={type}
+                      onClick={() => handleAddPrimitive(type)}
+                    >
+                      <Icon name="cube" size={13} />
+                      <span>{label}</span>
+                    </button>
+                  ))}
+                </div>
               </div>
             )}
           </div>
@@ -3676,6 +3827,375 @@ export function App() {
                     />
                   </div>
                 )}
+
+                {/* DisplaySurface live inspector */}
+                {selectedObject.type === 'displaySurface' && (
+                  <div className="pi3d-section" data-inspector-kind="displaySurface">
+                    <div className="pi3d-section-title">
+                      <span>{t.displayTitle}</span>
+                    </div>
+                    <span className="pi3d-field-label">{t.displayMenuTitle}</span>
+                    <input
+                      className="pi3d-input"
+                      value={selectedObject.displaySurface?.menuTitle ?? 'Workspace'}
+                      onChange={(e) =>
+                        handleUpdateSelectedObject((o) => ({
+                          ...o,
+                          displaySurface: { ...(o.displaySurface ?? {}), menuTitle: e.target.value },
+                        }))
+                      }
+                    />
+                    <span className="pi3d-field-label" style={{ marginTop: 6 }}>{t.displayWallpaper}</span>
+                    <select
+                      className="pi3d-input"
+                      value={selectedObject.displaySurface?.wallpaperStyle ?? 'gradient'}
+                      onChange={(e) =>
+                        handleUpdateSelectedObject((o) => ({
+                          ...o,
+                          displaySurface: {
+                            ...(o.displaySurface ?? {}),
+                            wallpaperStyle: e.target.value as NonNullable<Scene3DObject['displaySurface']>['wallpaperStyle'],
+                          },
+                        }))
+                      }
+                    >
+                      <option value="gradient">gradient</option>
+                      <option value="day">day</option>
+                      <option value="dusk">dusk</option>
+                      <option value="night">night</option>
+                      <option value="grid">grid</option>
+                      <option value="minimal">minimal</option>
+                    </select>
+                    <div className="pi3d-slider-row" style={{ marginTop: 6 }}>
+                      <span className="pi3d-field-label">
+                        <span>{t.displayTimeOfDay}</span>
+                        <span>{formatNum(selectedObject.displaySurface?.timeOfDay ?? 12)}</span>
+                      </span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={23.9}
+                        step={0.1}
+                        value={selectedObject.displaySurface?.timeOfDay ?? 12}
+                        onChange={(e) =>
+                          handleUpdateSelectedObject((o) => ({
+                            ...o,
+                            displaySurface: { ...(o.displaySurface ?? {}), timeOfDay: Number(e.target.value) },
+                          }))
+                        }
+                      />
+                    </div>
+                    <span className="pi3d-field-label" style={{ marginTop: 6 }}>{t.displayCameraMode}</span>
+                    <select
+                      className="pi3d-input"
+                      value={selectedObject.displaySurface?.cameraMode ?? 'orthographic'}
+                      onChange={(e) =>
+                        handleUpdateSelectedObject((o) => ({
+                          ...o,
+                          displaySurface: {
+                            ...(o.displaySurface ?? {}),
+                            cameraMode: e.target.value as 'orthographic' | 'perspective',
+                          },
+                        }))
+                      }
+                    >
+                      <option value="orthographic">orthographic</option>
+                      <option value="perspective">perspective</option>
+                    </select>
+                    <label className="pi3d-check-row" style={{ marginTop: 6 }}>
+                      <input
+                        type="checkbox"
+                        checked={selectedObject.displaySurface?.showMenuBar !== false}
+                        onChange={(e) =>
+                          handleUpdateSelectedObject((o) => ({
+                            ...o,
+                            displaySurface: { ...(o.displaySurface ?? {}), showMenuBar: e.target.checked },
+                          }))
+                        }
+                      />
+                      <span>{t.displayShowMenuBar}</span>
+                    </label>
+                    <label className="pi3d-check-row">
+                      <input
+                        type="checkbox"
+                        checked={selectedObject.displaySurface?.showDock !== false}
+                        onChange={(e) =>
+                          handleUpdateSelectedObject((o) => ({
+                            ...o,
+                            displaySurface: { ...(o.displaySurface ?? {}), showDock: e.target.checked },
+                          }))
+                        }
+                      />
+                      <span>{t.displayShowDock}</span>
+                    </label>
+                  </div>
+                )}
+
+                {/* macWindow live inspector */}
+                {selectedObject.type === 'macWindow' && (
+                  <div className="pi3d-section" data-inspector-kind="macWindow">
+                    <span className="pi3d-field-label">{t.winTitle}</span>
+                    <input
+                      className="pi3d-input"
+                      value={selectedObject.geometry?.title ?? ''}
+                      onChange={(e) =>
+                        handleUpdateSelectedObject((o) => ({
+                          ...o,
+                          geometry: { ...(o.geometry ?? {}), title: e.target.value },
+                        }))
+                      }
+                    />
+                    <span className="pi3d-field-label" style={{ marginTop: 6 }}>{t.winKind}</span>
+                    <select
+                      className="pi3d-input"
+                      value={selectedObject.geometry?.windowKind ?? 'notes'}
+                      onChange={(e) =>
+                        handleUpdateSelectedObject((o) => ({
+                          ...o,
+                          geometry: {
+                            ...(o.geometry ?? {}),
+                            windowKind: e.target.value as NonNullable<Scene3DObject['geometry']>['windowKind'],
+                          },
+                        }))
+                      }
+                    >
+                      {(['mail', 'chat', 'folder', 'terminal', 'browser', 'clock', 'notes', 'custom'] as const).map((k) => (
+                        <option key={k} value={k}>{k}</option>
+                      ))}
+                    </select>
+                    <div className="pi3d-slider-row" style={{ marginTop: 6 }}>
+                      <span className="pi3d-field-label">
+                        <span>{t.winProgress}</span>
+                        <span>{formatNum(selectedObject.geometry?.progress ?? 0)}</span>
+                      </span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.01}
+                        value={selectedObject.geometry?.progress ?? 0}
+                        onChange={(e) =>
+                          handleUpdateSelectedObject((o) => ({
+                            ...o,
+                            geometry: { ...(o.geometry ?? {}), progress: Number(e.target.value) },
+                          }))
+                        }
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {/* macFolder live inspector */}
+                {selectedObject.type === 'macFolder' && (
+                  <div className="pi3d-section" data-inspector-kind="macFolder">
+                    <span className="pi3d-field-label">{t.folderLabel}</span>
+                    <input
+                      className="pi3d-input"
+                      value={selectedObject.geometry?.label ?? ''}
+                      onChange={(e) =>
+                        handleUpdateSelectedObject((o) => ({
+                          ...o,
+                          geometry: { ...(o.geometry ?? {}), label: e.target.value },
+                        }))
+                      }
+                    />
+                    <div className="pi3d-slider-row" style={{ marginTop: 6 }}>
+                      <span className="pi3d-field-label">
+                        <span>{t.folderOpen}</span>
+                        <span>{formatNum(selectedObject.geometry?.openAmount ?? 0.2)}</span>
+                      </span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.02}
+                        value={selectedObject.geometry?.openAmount ?? 0.2}
+                        onChange={(e) =>
+                          handleUpdateSelectedObject((o) => ({
+                            ...o,
+                            geometry: { ...(o.geometry ?? {}), openAmount: Number(e.target.value) },
+                          }))
+                        }
+                      />
+                    </div>
+                    <span className="pi3d-field-label" style={{ marginTop: 6 }}>{t.folderBadge}</span>
+                    <input
+                      className="pi3d-input"
+                      type="number"
+                      min={0}
+                      max={999}
+                      value={selectedObject.geometry?.badgeCount ?? 0}
+                      onChange={(e) =>
+                        handleUpdateSelectedObject((o) => ({
+                          ...o,
+                          geometry: { ...(o.geometry ?? {}), badgeCount: Math.max(0, Number(e.target.value) || 0) },
+                        }))
+                      }
+                    />
+                  </div>
+                )}
+
+                {/* Mascot rig live inspector */}
+                {selectedObject.type === 'mascot' && (
+                  <div className="pi3d-section" data-inspector-kind="mascot">
+                    <span className="pi3d-field-label">{t.mascotStyle}</span>
+                    <select
+                      className="pi3d-input"
+                      value={selectedObject.geometry?.mascotStyle ?? 'rounded'}
+                      onChange={(e) =>
+                        handleUpdateSelectedObject((o) => ({
+                          ...o,
+                          geometry: {
+                            ...(o.geometry ?? {}),
+                            mascotStyle: e.target.value as NonNullable<Scene3DObject['geometry']>['mascotStyle'],
+                          },
+                        }))
+                      }
+                    >
+                      {(['rounded', 'cube', 'capsule', 'companion'] as const).map((s) => (
+                        <option key={s} value={s}>{s}</option>
+                      ))}
+                    </select>
+                    <span className="pi3d-field-label" style={{ marginTop: 6 }}>{t.mascotExpression}</span>
+                    <select
+                      className="pi3d-input"
+                      value={selectedObject.geometry?.expression ?? 'neutral'}
+                      onChange={(e) =>
+                        handleUpdateSelectedObject((o) => ({
+                          ...o,
+                          geometry: {
+                            ...(o.geometry ?? {}),
+                            expression: e.target.value as NonNullable<Scene3DObject['geometry']>['expression'],
+                          },
+                        }))
+                      }
+                    >
+                      {(['neutral', 'happy', 'curious', 'focused', 'surprised', 'sleepy', 'proud', 'concerned'] as const).map((ex) => (
+                        <option key={ex} value={ex}>{ex}</option>
+                      ))}
+                    </select>
+                    <div className="pi3d-slider-row" style={{ marginTop: 6 }}>
+                      <span className="pi3d-field-label">
+                        <span>{t.mascotEyeOpen}</span>
+                        <span>{formatNum(selectedObject.geometry?.eyeOpen ?? 1)}</span>
+                      </span>
+                      <input
+                        type="range"
+                        min={0.05}
+                        max={1.4}
+                        step={0.05}
+                        value={selectedObject.geometry?.eyeOpen ?? 1}
+                        onChange={(e) =>
+                          handleUpdateSelectedObject((o) => ({
+                            ...o,
+                            geometry: { ...(o.geometry ?? {}), eyeOpen: Number(e.target.value) },
+                          }))
+                        }
+                      />
+                    </div>
+                    <div className="pi3d-slider-row">
+                      <span className="pi3d-field-label">
+                        <span>{t.mascotMouthOpen}</span>
+                        <span>{formatNum(selectedObject.geometry?.mouthOpen ?? 0.1)}</span>
+                      </span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        value={selectedObject.geometry?.mouthOpen ?? 0.1}
+                        onChange={(e) =>
+                          handleUpdateSelectedObject((o) => ({
+                            ...o,
+                            geometry: { ...(o.geometry ?? {}), mouthOpen: Number(e.target.value) },
+                          }))
+                        }
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {/* DisplaySpace attachment (when any displaySurface exists in scene) */}
+                {selectedObject.type !== 'displaySurface' &&
+                  scene &&
+                  scene.objects.some((o) => o.type === 'displaySurface') && (
+                    <div className="pi3d-section" data-inspector-kind="displaySpace">
+                      <div className="pi3d-section-title">
+                        <span>{t.displaySpaceTitle}</span>
+                      </div>
+                      <select
+                        className="pi3d-input"
+                        value={selectedObject.displaySpace?.screenId ?? ''}
+                        onChange={(e) => {
+                          const screenId = e.target.value;
+                          handleUpdateSelectedObject((o) => ({
+                            ...o,
+                            displaySpace: screenId
+                              ? {
+                                  screenId,
+                                  mode: o.displaySpace?.mode ?? 'inside',
+                                  crossProgress: o.displaySpace?.crossProgress ?? 0,
+                                  pixelPos: o.displaySpace?.pixelPos ?? [640, 420],
+                                }
+                              : undefined,
+                          }));
+                        }}
+                      >
+                        <option value="">{t.displaySpaceNone}</option>
+                        {scene.objects
+                          .filter((o) => o.type === 'displaySurface')
+                          .map((scr) => (
+                            <option key={scr.id} value={scr.id}>
+                              {scr.name || scr.id}
+                            </option>
+                          ))}
+                      </select>
+                      {selectedObject.displaySpace && (
+                        <>
+                          <span className="pi3d-field-label" style={{ marginTop: 6 }}>{t.displaySpaceMode}</span>
+                          <select
+                            className="pi3d-input"
+                            value={selectedObject.displaySpace.mode}
+                            onChange={(e) =>
+                              handleUpdateSelectedObject((o) => ({
+                                ...o,
+                                displaySpace: o.displaySpace
+                                  ? { ...o.displaySpace, mode: e.target.value as 'inside' | 'crossing' | 'outside' }
+                                  : undefined,
+                              }))
+                            }
+                          >
+                            <option value="inside">inside</option>
+                            <option value="crossing">crossing</option>
+                            <option value="outside">outside</option>
+                          </select>
+                          {selectedObject.displaySpace.mode === 'crossing' && (
+                            <div className="pi3d-slider-row" style={{ marginTop: 6 }}>
+                              <span className="pi3d-field-label">
+                                <span>{t.displaySpaceCross}</span>
+                                <span>{formatNum(selectedObject.displaySpace.crossProgress ?? 0)}</span>
+                              </span>
+                              <input
+                                type="range"
+                                min={0}
+                                max={1}
+                                step={0.02}
+                                value={selectedObject.displaySpace.crossProgress ?? 0}
+                                onChange={(e) =>
+                                  handleUpdateSelectedObject((o) => ({
+                                    ...o,
+                                    displaySpace: o.displaySpace
+                                      ? { ...o.displaySpace, crossProgress: Number(e.target.value) }
+                                      : undefined,
+                                  }))
+                                }
+                              />
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  )}
 
                 {/* Material for standard meshes */}
                 {selectedObject.type !== 'glb' && selectedObject.type !== 'group' && selectedObject.type !== 'badge' && (

@@ -3,7 +3,8 @@
 // plus FFmpeg/FFprobe execution & verification (`runAudioMix`).
 
 import { execFile } from 'node:child_process';
-import { mkdir } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { mkdir, rename, rm } from 'node:fs/promises';
 import { dirname, extname } from 'node:path';
 import { promisify } from 'node:util';
 import { mergeAudioProfile } from './audio-profile.js';
@@ -186,6 +187,95 @@ function outputCodecArgs(outputPath) {
     default:
       return ['-c:a', 'pcm_s16le'];
   }
+}
+
+export function parseLoudnormJson(stderr) {
+  const text = String(stderr ?? '');
+  const idx = text.lastIndexOf('{');
+  if (idx === -1) return null;
+  const end = text.indexOf('}', idx);
+  if (end === -1) return null;
+  try {
+    const raw = JSON.parse(text.slice(idx, end + 1));
+    const toNum = (v) => {
+      const n = Number(v);
+      return Number.isFinite(n) ? n : null;
+    };
+    const input_i = toNum(raw.input_i);
+    const input_tp = toNum(raw.input_tp);
+    const input_lra = toNum(raw.input_lra);
+    const input_thresh = toNum(raw.input_thresh);
+    const target_offset = toNum(raw.target_offset);
+    if (input_i === null || input_i <= -70 || input_tp === null || input_lra === null || input_thresh === null || target_offset === null) {
+      return null;
+    }
+    return {
+      input_i,
+      input_tp,
+      input_lra,
+      input_thresh,
+      target_offset,
+      output_i: toNum(raw.output_i),
+      output_tp: toNum(raw.output_tp),
+      output_lra: toNum(raw.output_lra),
+      output_thresh: toNum(raw.output_thresh),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function buildTwoPassLoudnormFilter({
+  targetLUFS = -14.0,
+  truePeakDBTP = -1.0,
+  targetLRA = 7.0,
+  measured = null,
+  measureOnly = false,
+} = {}) {
+  const I = round2(clamp(Number(targetLUFS ?? -14.0), -70, -5));
+  const TP = round2(clamp(Number(truePeakDBTP ?? -1.0), -9, 0));
+  const LRA = round2(clamp(Number(targetLRA ?? 7.0), 1, 50));
+  if (measureOnly) {
+    return `loudnorm=I=${I}:TP=${TP}:LRA=${LRA}:print_format=json`;
+  }
+  if (
+    measured &&
+    Number.isFinite(measured.input_i) &&
+    measured.input_i > -70 &&
+    Number.isFinite(measured.input_tp) &&
+    Number.isFinite(measured.input_lra) &&
+    Number.isFinite(measured.input_thresh) &&
+    Number.isFinite(measured.target_offset)
+  ) {
+    return (
+      `loudnorm=I=${I}:TP=${TP}:LRA=${LRA}` +
+      `:measured_I=${round2(measured.input_i)}` +
+      `:measured_TP=${round2(measured.input_tp)}` +
+      `:measured_LRA=${round2(measured.input_lra)}` +
+      `:measured_thresh=${round2(measured.input_thresh)}` +
+      `:offset=${round2(measured.target_offset)}` +
+      `:linear=true:print_format=summary`
+    );
+  }
+  return `loudnorm=I=${I}:TP=${TP}:LRA=${LRA}`;
+}
+
+function parseEbur128Summary(stderr) {
+  const text = String(stderr ?? '');
+  let integratedLUFS = null;
+  let truePeakDBTP = null;
+  let lraLU = null;
+  const summaryIdx = text.lastIndexOf('Summary:');
+  if (summaryIdx !== -1) {
+    const summary = text.slice(summaryIdx);
+    const iMatch = summary.match(/Integrated loudness:\s*I:\s*([+-]?\d+(?:\.\d+)?)\s*LUFS/i);
+    if (iMatch) integratedLUFS = round2(Number(iMatch[1]));
+    const lraMatch = summary.match(/Loudness range:\s*LRA:\s*([+-]?\d+(?:\.\d+)?)\s*LU/i);
+    if (lraMatch) lraLU = round2(Number(lraMatch[1]));
+    const tpMatch = summary.match(/True peak:\s*Peak:\s*([+-]?\d+(?:\.\d+)?)\s*dBFS/i);
+    if (tpMatch) truePeakDBTP = round2(Number(tpMatch[1]));
+  }
+  return { integratedLUFS, truePeakDBTP, lraLU };
 }
 
 /**
@@ -492,11 +582,23 @@ export function buildAudioMixArgs(spec) {
   const targetLUFS = round2(clamp(Number(profile.loudness.targetLUFS ?? -14.0), -70, -5));
   const truePeakDBTP = round2(clamp(Number(profile.loudness.truePeakDBTP ?? -1.0), -9, 0));
   const targetLRA = round2(clamp(Number(profile.loudness.targetLRA ?? 7.0), 1, 50));
+  const measureOnly = spec.loudnormPass === 'measure';
+  const loudnormMeasured = spec.loudnormMeasured ?? null;
   const finalFilters = [];
   if (durationSec !== null) {
     finalFilters.push(`atrim=0:${round4(durationSec)}`, 'asetpts=PTS-STARTPTS');
   }
-  finalFilters.push(`loudnorm=I=${targetLUFS}:TP=${truePeakDBTP}:LRA=${targetLRA}`);
+  finalFilters.push(buildTwoPassLoudnormFilter({
+    targetLUFS,
+    truePeakDBTP,
+    targetLRA,
+    measured: loudnormMeasured,
+    measureOnly,
+  }));
+  if (!measureOnly && loudnormMeasured) {
+    const tpLinear = round4(clamp(dbToLinear(truePeakDBTP - 0.1), 0.1, 0.999));
+    finalFilters.push(`alimiter=limit=${tpLinear}:attack=5:release=50:level=disabled`);
+  }
   graph.push(`[${masterPre}]${finalFilters.join(',')}[out]`);
 
   const filterComplex = graph.join(';');
@@ -512,8 +614,7 @@ export function buildAudioMixArgs(spec) {
     String(sampleRate),
     '-ac',
     String(channels),
-    ...outputCodecArgs(outputPath),
-    outputPath,
+    ...(measureOnly ? ['-f', 'null', '-'] : [...outputCodecArgs(outputPath), outputPath]),
   ];
 
   return {
@@ -593,8 +694,23 @@ async function inferDurationSec(spec, profile, ffprobeBin) {
   return maxDur > 0 ? round4(maxDur) : null;
 }
 
+async function measureAudioLoudness(filePath, ffmpegBin = 'ffmpeg') {
+  try {
+    const { stderr } = await execFileAsync(ffmpegBin, [
+      '-hide_banner',
+      '-i', filePath,
+      '-af', 'ebur128=peak=true',
+      '-f', 'null', '-',
+    ], { maxBuffer: 8 * 1024 * 1024 });
+    return parseEbur128Summary(stderr);
+  } catch {
+    return { integratedLUFS: null, truePeakDBTP: null, lraLU: null };
+  }
+}
+
 /**
- * Executes FFmpeg audio mixing and verifies the output audio stream via FFprobe.
+ * Executes FFmpeg audio mixing (with accurate two-pass EBU R128 loudnorm + iterative gain/true-peak calibration)
+ * and verifies the output audio stream via FFprobe.
  */
 export async function runAudioMix(spec) {
   const ffmpegBin = spec?.ffmpegBin ?? 'ffmpeg';
@@ -603,13 +719,30 @@ export async function runAudioMix(spec) {
   const hasRubberband = typeof spec?.hasRubberband === 'boolean'
     ? spec.hasRubberband
     : await probeRubberband(ffmpegBin);
+  const useTwoPass = spec?.twoPassLoudnorm !== false && spec?.loudnormMode !== 'single-pass';
 
   let durationSec = spec?.durationSec;
   if (!(Number.isFinite(Number(durationSec)) && Number(durationSec) > 0)) {
     durationSec = await inferDurationSec(spec, profile, ffprobeBin);
   }
 
-  const built = buildAudioMixArgs({ ...spec, hasRubberband, durationSec });
+  let measured = null;
+  if (useTwoPass) {
+    const pass1 = buildAudioMixArgs({ ...spec, hasRubberband, durationSec, loudnormPass: 'measure' });
+    try {
+      const { stderr } = await execFileAsync(ffmpegBin, pass1.args, { maxBuffer: 16 * 1024 * 1024 });
+      measured = parseLoudnormJson(stderr);
+    } catch {
+      measured = null;
+    }
+  }
+
+  const built = buildAudioMixArgs({
+    ...spec,
+    hasRubberband,
+    durationSec,
+    ...(measured ? { loudnormMeasured: measured } : {}),
+  });
   await mkdir(dirname(spec.outputPath), { recursive: true });
 
   try {
@@ -624,6 +757,44 @@ export async function runAudioMix(spec) {
     });
   }
 
+  const targetLUFS = round2(clamp(Number(built.profile.loudness.targetLUFS ?? -14.0), -70, -5));
+  const truePeakDBTP = round2(clamp(Number(built.profile.loudness.truePeakDBTP ?? -1.0), -9, 0));
+  const sampleRate = Math.max(8000, Math.round(Number(spec?.sampleRate ?? built.profile.loudness.sampleRate ?? 48000)));
+  const channels = Number(spec?.channels ?? built.profile.loudness.channels ?? 2) === 1 ? 1 : 2;
+
+  let loudness = await measureAudioLoudness(spec.outputPath, ffmpegBin);
+  let calibrated = false;
+
+  // Iterative gain + true-peak calibration if short clips drift beyond ±0.5 LUFS or exceed truePeakDBTP
+  if (useTwoPass && loudness.integratedLUFS !== null && loudness.integratedLUFS > -65) {
+    const tpLimit = round4(clamp(dbToLinear(truePeakDBTP - 0.15), 0.1, 0.995));
+    for (let iter = 0; iter < 2; iter++) {
+      const lufsDiff = targetLUFS - loudness.integratedLUFS;
+      const tpExceeds = loudness.truePeakDBTP !== null && loudness.truePeakDBTP > truePeakDBTP;
+      if (Math.abs(lufsDiff) <= 0.45 && !tpExceeds) break;
+      const gainDb = round2(clamp(lufsDiff, -18, 18));
+      const tmpOut = `${spec.outputPath}.${process.pid}.${randomBytes(4).toString('hex')}.cal${extname(spec.outputPath) || '.wav'}`;
+      try {
+        await execFileAsync(ffmpegBin, [
+          '-hide_banner',
+          '-y',
+          '-i', spec.outputPath,
+          '-af', `volume=${gainDb}dB,alimiter=limit=${tpLimit}:attack=5:release=50:level=disabled`,
+          '-ar', String(sampleRate),
+          '-ac', String(channels),
+          ...outputCodecArgs(spec.outputPath),
+          tmpOut,
+        ], { maxBuffer: 16 * 1024 * 1024 });
+        await rename(tmpOut, spec.outputPath);
+        calibrated = true;
+        loudness = await measureAudioLoudness(spec.outputPath, ffmpegBin);
+      } catch {
+        await rm(tmpOut, { force: true }).catch(() => {});
+        break;
+      }
+    }
+  }
+
   const probe = await probeAudioFile(spec.outputPath, ffprobeBin);
   if (!probe.codec || !(probe.durationSec > 0)) {
     throw Object.assign(new Error(`Audio mix produced invalid output: ${spec.outputPath}`), {
@@ -635,6 +806,11 @@ export async function runAudioMix(spec) {
   return {
     outputPath: spec.outputPath,
     probe,
+    loudness: {
+      ...loudness,
+      twoPass: Boolean(measured),
+      calibrated,
+    },
     args: built.args,
     filterComplex: built.filterComplex,
     usedRubberband: built.usedRubberband,

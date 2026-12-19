@@ -63,3 +63,39 @@ export {
   solveLookAtEuler,
   solveTwoBoneIk,
 } from '../contract/rig.ts';
+
+export {
+  compileActingCueSheet,
+  dampedImpactOscillation,
+  DEFAULT_ACTING_REPERTOIRE,
+  evaluateBipedalLocomotion,
+  evaluateCompiledActingAt,
+  evaluateLipSyncEnvelope,
+  evaluateSceneActingAt,
+  reduceKeyframes,
+  solveTwoBoneLimb,
+  trapezoidSmoothstepEnvelope,
+  type ActingCue,
+  type ActingEmotionPreset,
+  type ActingGesturePreset,
+  type ActingHabitSpec,
+  type ActingRepertoire,
+  type BipedalLocomotionRoute,
+  type CharacterProfile,
+  type CompiledActingPlan,
+  type EvaluatedActingActorState,
+  type EvaluatedLocomotionState,
+  type Scene3DActingConfig,
+} from '../contract/acting.ts';
+
+export {
+  displayLocalToScreenPixel,
+  displayLocalToWorld,
+  DisplaySurfaceRuntime,
+  evaluateDisplaySurfaceStateAt,
+  formatVirtualClock,
+  paintDesktopWindow,
+  screenPixelToDisplayLocal,
+  worldToScreenPixel,
+  type EvaluatedDisplaySurfaceState,
+} from './display-surface.ts';

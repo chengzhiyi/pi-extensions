@@ -86,6 +86,12 @@ const ZH = {
   hideResolved: '隐藏已解决',
   pendingCount: (n: number) => `${n} 条待审修订`,
   openCommentsCount: (n: number) => `${n} 条待处理批注`,
+  productionLinks: '制作联动',
+  shotsLabel: (n: number) => `${n} 镜`,
+  linesLabel: (n: number) => `${n} 台词`,
+  impactLabel: (lines: number, shots: number, scenes: number) => `改动 ${lines} 句 → 影响 ${shots} 镜 / ${scenes} 场景`,
+  lockedSkippedLabel: (n: number) => `已保护 ${n} 锁定项`,
+  sendImpactToAi: '增量更新下游 ↗',
 };
 
 const EN: typeof ZH = {
@@ -171,6 +177,13 @@ const EN: typeof ZH = {
   hideResolved: 'Hide resolved',
   pendingCount: (n: number) => `${n} pending suggestion${n === 1 ? '' : 's'}`,
   openCommentsCount: (n: number) => `${n} open comment${n === 1 ? '' : 's'}`,
+  productionLinks: 'Production Links',
+  shotsLabel: (n: number) => `${n} shot${n === 1 ? '' : 's'}`,
+  linesLabel: (n: number) => `${n} line${n === 1 ? '' : 's'}`,
+  impactLabel: (lines: number, shots: number, scenes: number) =>
+    `${lines} line${lines === 1 ? '' : 's'} changed → ${shots} shot${shots === 1 ? '' : 's'} · ${scenes} scene${scenes === 1 ? '' : 's'}`,
+  lockedSkippedLabel: (n: number) => `${n} locked protected`,
+  sendImpactToAi: 'Incremental Update ↗',
 };
 
 export function getCopy(locale: Locale): typeof ZH {

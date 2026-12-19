@@ -27,7 +27,7 @@ import {
   type Quat,
   type SpringSampleInput,
 } from '../contract/rig.ts';
-import { applyEasing, evaluateClipTracksAt, evaluateGlbClipTime, evaluateSceneAt } from '../contract/timeline.ts';
+import { applyEasing, evaluateClipTracksAt, evaluateGlbClipTime, evaluateSceneAt, type EvaluatedSceneFrame } from '../contract/timeline.ts';
 import type {
   EnvironmentPreset,
   RenderQualityPreset,
@@ -42,6 +42,17 @@ import type {
   ToneMappingMode,
   Vec3,
 } from '../contract/types.ts';
+import {
+  DisplaySurfaceRuntime,
+  screenPixelToDisplayLocal,
+  type AttachedDisplayActor,
+} from './display-surface.ts';
+import {
+  applyMascotActingState,
+  createMacFolderNode,
+  createMacWindowNode,
+  createMascotNode,
+} from './narrative-primitives.ts';
 
 export type GizmoMode = 'translate' | 'rotate' | 'scale';
 export type CameraViewPreset = 'front' | 'top' | 'right' | 'iso' | 'reset';
@@ -237,11 +248,17 @@ function disposeSceneMeshes(scene: THREE.Scene) {
 }
 
 const DEPTH_PACK_VERT = /* glsl */ `
+#include <common>
+#include <morphtarget_pars_vertex>
+#include <skinning_pars_vertex>
 varying float vViewZ;
 void main() {
-  vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+  #include <begin_vertex>
+  #include <morphtarget_vertex>
+  #include <skinbase_vertex>
+  #include <skinning_vertex>
+  #include <project_vertex>
   vViewZ = -mvPosition.z;
-  gl_Position = projectionMatrix * mvPosition;
 }
 `;
 
@@ -285,6 +302,8 @@ uniform float uBloomStrength;
 uniform float uBloomRadius;
 uniform float uVignette;
 uniform float uExposure;
+uniform float uSubtitleScrim;
+uniform float uDither;
 uniform int uToneMapping;
 varying vec2 vUv;
 
@@ -448,7 +467,22 @@ void main() {
     color = clamp(color, 0.0, 1.0);
   }
 
-  gl_FragColor = vec4(linearToSRGB(color), alpha);
+  vec3 srgb = linearToSRGB(color);
+
+  // Optional bottom subtitle legibility scrim
+  if (uSubtitleScrim > 0.001 && alpha > 0.001) {
+    float scrimMask = smoothstep(0.28, 0.0, vUv.y);
+    srgb *= (1.0 - uSubtitleScrim * 0.72 * scrimMask);
+  }
+
+  // Subtle deterministic triangular-PDF de-banding dither (disabled when toneMapping == none)
+  if (uDither > 0.5 && uToneMapping != 0 && alpha > 0.001) {
+    float n1 = ign(gl_FragCoord.xy);
+    float n2 = ign(gl_FragCoord.xy + vec2(17.0, 31.0));
+    srgb = clamp(srgb + (n1 + n2 - 1.0) / 255.0, 0.0, 1.0);
+  }
+
+  gl_FragColor = vec4(srgb, alpha);
 }
 `;
 
@@ -783,6 +817,9 @@ export class Stage3DEngine {
   private readonly helpersGroup = new THREE.Group();
   private readonly objectMap = new Map<string, THREE.Object3D>();
   private readonly glbRuntimes = new Map<string, GlbRuntime>();
+  private readonly displaySurfaces = new Map<string, DisplaySurfaceRuntime>();
+  private readonly crossingClipPlanes = new Map<string, THREE.Plane>();
+  private lastEvaluatedFrame: EvaluatedSceneFrame | null = null;
   private readonly interactionProgress = new Map<string, number>();
   private readonly interactionTargets = new Map<string, number>();
   private readonly gltfLoader = new GLTFLoader();
@@ -921,6 +958,8 @@ export class Stage3DEngine {
         uBloomRadius: { value: 0.5 },
         uVignette: { value: 0 },
         uExposure: { value: 1 },
+        uSubtitleScrim: { value: 0 },
+        uDither: { value: 1 },
         uToneMapping: { value: 1 },
       },
       vertexShader: POST_COMPOSITE_VERT,
@@ -1082,6 +1121,10 @@ export class Stage3DEngine {
 
   getAssetStatuses(): AssetLoadStatus[] {
     return [...this.assetStatuses.values()];
+  }
+
+  getFailedAssets(): AssetLoadStatus[] {
+    return [...this.assetStatuses.values()].filter((s) => s.status === 'error');
   }
 
   /** Wait until all in-flight GLB, texture, and HDR asset loads have settled. */
@@ -1751,6 +1794,16 @@ export class Stage3DEngine {
         parentId: o.parentId ?? null,
         geometry: o.geometry ?? null,
         material: o.material ?? null,
+        displaySurfaceStructural: o.displaySurface
+          ? {
+              resolution: o.displaySurface.resolution ?? null,
+              cameraMode: o.displaySurface.cameraMode ?? null,
+              fov: o.displaySurface.fov ?? null,
+              stageDepth: o.displaySurface.stageDepth ?? null,
+              bezelColor: o.displaySurface.bezelColor ?? null,
+              bezelThickness: o.displaySurface.bezelThickness ?? null,
+            }
+          : null,
         castShadow: o.castShadow ?? null,
         receiveShadow: o.receiveShadow ?? null,
       })),
@@ -1760,6 +1813,11 @@ export class Stage3DEngine {
     if (rebuiltObjects) {
       this.lastStructureKey = structureKey;
       this.transform.detach();
+      for (const ds of this.displaySurfaces.values()) {
+        ds.dispose();
+      }
+      this.displaySurfaces.clear();
+      this.crossingClipPlanes.clear();
       this.clearGroup(this.contentGroup);
       this.objectMap.clear();
       for (const rt of this.glbRuntimes.values()) {
@@ -2062,6 +2120,66 @@ export class Stage3DEngine {
       return group;
     }
 
+    if (spec.type === 'displaySurface') {
+      const width = spec.geometry?.width ?? 3.2;
+      const height = spec.geometry?.height ?? 1.8;
+      const depth = spec.geometry?.depth ?? 0.08;
+      const dsSpec = spec.displaySurface;
+      const bezelThickness = dsSpec?.bezelThickness ?? 0.06;
+      const bezelColor = dsSpec?.bezelColor ?? '#18181b';
+
+      const holder = new THREE.Group();
+      holder.position.set(...spec.position);
+      holder.rotation.set(...spec.rotation);
+      holder.scale.set(...spec.scale);
+
+      const rt = new DisplaySurfaceRuntime(spec.id, width, height, dsSpec);
+      this.displaySurfaces.set(spec.id, rt);
+
+      if (bezelThickness > 0.001) {
+        const bezelGeo = new RoundedBoxGeometry(
+          width + bezelThickness * 2,
+          height + bezelThickness * 2,
+          depth,
+          4,
+          Math.min(0.05, depth * 0.45),
+        );
+        const bezelMat = new THREE.MeshPhysicalMaterial({
+          color: bezelColor,
+          metalness: 0.55,
+          roughness: 0.25,
+          clearcoat: 0.35,
+        });
+        const bezel = new THREE.Mesh(bezelGeo, bezelMat);
+        bezel.castShadow = spec.castShadow ?? true;
+        bezel.receiveShadow = spec.receiveShadow ?? true;
+        holder.add(bezel);
+      }
+
+      const screenGeo = new THREE.PlaneGeometry(width, height);
+      const screenMat = new THREE.MeshBasicMaterial({
+        map: rt.outputTexture,
+        toneMapped: false,
+      });
+      const screenMesh = new THREE.Mesh(screenGeo, screenMat);
+      screenMesh.name = 'display_face';
+      screenMesh.position.z = depth * 0.5 + 0.003;
+      holder.add(screenMesh);
+      return holder;
+    }
+
+    if (spec.type === 'macWindow') {
+      return createMacWindowNode(spec);
+    }
+
+    if (spec.type === 'macFolder') {
+      return createMacFolderNode(spec);
+    }
+
+    if (spec.type === 'mascot') {
+      return createMascotNode(spec);
+    }
+
     if (spec.type === 'glb') {
       const holder = new THREE.Group();
       holder.position.set(...spec.position);
@@ -2321,6 +2439,7 @@ export class Stage3DEngine {
     if (!this.currentDoc) return;
     const doc = this.currentDoc;
     const frame = evaluateSceneAt(doc, timeSeconds);
+    this.lastEvaluatedFrame = frame;
     const objSpecMap = new Map<string, Scene3DObject>();
     for (const o of doc.objects) objSpecMap.set(o.id, o);
 
@@ -2334,6 +2453,10 @@ export class Stage3DEngine {
       obj3d.rotation.set(...tr.rotation);
       obj3d.scale.set(...tr.scale);
       if (spec) obj3d.visible = spec.visible !== false;
+
+      if (spec?.type === 'mascot') {
+        applyMascotActingState(obj3d, spec, frame.acting[id], frame.subNodes);
+      }
 
       if ((obj3d as THREE.Mesh).isMesh && spec && spec.type !== 'badge' && spec.type !== 'glb') {
         const mats = Array.isArray((obj3d as THREE.Mesh).material)
@@ -2637,6 +2760,9 @@ export class Stage3DEngine {
     // 5. Apply GLB sub-node / bone constraints (`spring`, `lookAt`, `twoBoneIk`) after mixer & interactions
     this.applyGlbConstraints(doc, frame.time);
 
+    // 5b. Apply displaySpace boundary crossing & screen-plane clipping for actors attached to a displaySurface
+    this.applyDisplaySpaceStates(doc, frame);
+
     this.evaluatedFocusDistance = frame.camera.focusDistance;
     this.evaluatedAperture = frame.camera.aperture;
 
@@ -2838,6 +2964,147 @@ export class Stage3DEngine {
     return Math.max(0.5, this.camera.position.distanceTo(this.orbit.target));
   }
 
+  private setObjectClippingPlanes(node: THREE.Object3D, planes: THREE.Plane[] | null) {
+    node.traverse((child) => {
+      if (!(child as THREE.Mesh).isMesh) return;
+      const mesh = child as THREE.Mesh;
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const mat of mats) {
+        if (mat) {
+          mat.clippingPlanes = planes;
+        }
+      }
+    });
+  }
+
+  private applyDisplaySpaceStates(doc: Scene3DDocument, frame: EvaluatedSceneFrame) {
+    let anyActiveClipping = false;
+    this.contentGroup.updateMatrixWorld(true);
+
+    for (const spec of doc.objects) {
+      const ds = spec.displaySpace;
+      if (!ds) continue;
+      const node = this.objectMap.get(spec.id);
+      if (!node) continue;
+
+      const screenNode = this.objectMap.get(ds.screenId);
+      const screenSpec = doc.objects.find((o) => o.id === ds.screenId);
+      if (!screenNode || !screenSpec) {
+        this.setObjectClippingPlanes(node, null);
+        continue;
+      }
+
+      const cross = frame.crossProgress[spec.id] ?? ds.crossProgress ?? (ds.mode === 'outside' ? 1 : 0);
+
+      if (ds.mode === 'inside' || (ds.mode === 'crossing' && cross <= 0.01)) {
+        // Rendered strictly inside the screen's WebGLRenderTarget (clipped to screen aperture)
+        node.visible = false;
+        this.setObjectClippingPlanes(node, null);
+        continue;
+      }
+
+      if (ds.mode === 'crossing' && cross < 0.99) {
+        // Emerging smoothly across the front glass plane of the screen into room space
+        const screenW = screenSpec.geometry?.width ?? 3.2;
+        const screenH = screenSpec.geometry?.height ?? 1.8;
+        const screenDepth = screenSpec.geometry?.depth ?? 0.08;
+        const res = screenSpec.displaySurface?.resolution ?? [1280, 720];
+        const baseZ = ds.zDepth ?? -0.22;
+        const emergeZ = baseZ + cross * (Math.abs(baseZ) + 0.55) + screenDepth * 0.5;
+
+        const localAnchor = ds.pixelPos
+          ? screenPixelToDisplayLocal(ds.pixelPos[0], ds.pixelPos[1], res, [screenW, screenH], emergeZ)
+          : ([0, 0, emergeZ] as Vec3);
+
+        const worldPos = new THREE.Vector3(...localAnchor).applyMatrix4(screenNode.matrixWorld);
+        if (node.parent && node.parent !== this.contentGroup) {
+          node.parent.worldToLocal(worldPos);
+        }
+        node.position.copy(worldPos);
+        node.visible = spec.visible !== false;
+
+        // World-space clipping plane coplanar with screen front glass, keeping only the emerged +Z half
+        const frontOrigin = new THREE.Vector3(0, 0, screenDepth * 0.5 + 0.002).applyMatrix4(screenNode.matrixWorld);
+        const frontTip = new THREE.Vector3(0, 0, screenDepth * 0.5 + 1.002).applyMatrix4(screenNode.matrixWorld);
+        const normal = frontTip.sub(frontOrigin).normalize();
+        let clipPlane = this.crossingClipPlanes.get(spec.id);
+        if (!clipPlane) {
+          clipPlane = new THREE.Plane();
+          this.crossingClipPlanes.set(spec.id, clipPlane);
+        }
+        clipPlane.setFromNormalAndCoplanarPoint(normal, frontOrigin);
+        this.setObjectClippingPlanes(node, [clipPlane]);
+        anyActiveClipping = true;
+      } else {
+        // Fully outside in room space
+        this.setObjectClippingPlanes(node, null);
+      }
+    }
+
+    this.renderer.localClippingEnabled = anyActiveClipping;
+  }
+
+  private renderDisplaySurfaces(doc: Scene3DDocument) {
+    if (this.displaySurfaces.size === 0) return;
+    this.contentGroup.updateMatrixWorld(true);
+    const frame = this.lastEvaluatedFrame;
+
+    for (const [screenId, rt] of this.displaySurfaces) {
+      const screenSpec = doc.objects.find((o) => o.id === screenId);
+      const screenNode = this.objectMap.get(screenId);
+      if (!screenSpec || !screenNode || !screenNode.visible) continue;
+
+      const attachedActors: AttachedDisplayActor[] = [];
+      for (const objSpec of doc.objects) {
+        if (!objSpec.displaySpace || objSpec.displaySpace.screenId !== screenId) continue;
+        if (objSpec.visible === false) continue;
+        const actorNode = this.objectMap.get(objSpec.id);
+        if (!actorNode) continue;
+
+        const cross = frame?.crossProgress[objSpec.id] ?? objSpec.displaySpace.crossProgress ?? (objSpec.displaySpace.mode === 'outside' ? 1 : 0);
+        const wPos = new THREE.Vector3();
+        const wQuat = new THREE.Quaternion();
+        const wScale = new THREE.Vector3();
+        actorNode.matrixWorld.decompose(wPos, wQuat, wScale);
+        attachedActors.push({
+          objectId: objSpec.id,
+          node: actorNode,
+          attachment: objSpec.displaySpace,
+          crossProgress: cross,
+          baseWorldPos: [wPos.x, wPos.y, wPos.z],
+          baseWorldQuat: wQuat,
+          baseWorldScale: [wScale.x, wScale.y, wScale.z],
+        });
+      }
+
+      // Collect per-window typing overrides keyed as `<screenId>::<windowId>` or `<screenId>`
+      const typingOverrides: Record<string, number> = {};
+      if (frame?.typingProgress) {
+        const prefix = `${screenId}::`;
+        for (const [k, v] of Object.entries(frame.typingProgress)) {
+          if (k.startsWith(prefix)) typingOverrides[k.slice(prefix.length)] = v;
+        }
+        if (frame.typingProgress[screenId] !== undefined) {
+          for (const win of screenSpec.displaySurface?.windows ?? []) {
+            if (typingOverrides[win.id] === undefined) typingOverrides[win.id] = frame.typingProgress[screenId]!;
+          }
+        }
+      }
+
+      rt.updateAndRender(
+        this.renderer,
+        screenSpec.displaySurface,
+        this.currentTime,
+        {
+          ...(frame?.displayTimeOfDay[screenId] !== undefined ? { timeOfDay: frame.displayTimeOfDay[screenId] } : {}),
+          ...(Object.keys(typingOverrides).length > 0 ? { typingProgress: typingOverrides } : {}),
+        },
+        attachedActors,
+        screenNode.matrixWorld,
+      );
+    }
+  }
+
   /**
    * Unified rendering path shared across live canvas preview, HD PNG export,
    * video export, and offline `renderDeterministicFrame()`.
@@ -2848,6 +3115,9 @@ export class Stage3DEngine {
     supersampleOverride?: RenderSupersample;
   } = {}) {
     const doc = this.currentDoc;
+    if (doc) {
+      this.renderDisplaySurfaces(doc);
+    }
     const configuredPreset: RenderQualityPreset = options.qualityPresetOverride ?? doc?.render?.qualityPreset ?? 'draft';
 
     // During live interaction in cinema mode, drop to fast studio quality; 200ms after settle, render crisp cinema!
@@ -2868,9 +3138,11 @@ export class Stage3DEngine {
       effectivePreset === 'cinema' || effectivePreset === 'studio'
         ? doc?.render?.grade?.vignette ?? 0
         : 0;
+    const subtitleScrim = doc?.render?.grade?.subtitleScrim ?? 0;
 
     const usePost =
       effectivePreset === 'cinema' ||
+      subtitleScrim > 0.001 ||
       (effectivePreset === 'studio' && (aoEnabled || vignette > 0.001));
 
     if (!usePost || !doc) {
@@ -2965,6 +3237,8 @@ export class Stage3DEngine {
     u.uBloomRadius!.value = doc.render?.bloom?.radius ?? 0.5;
     u.uVignette!.value = vignette;
     u.uExposure!.value = this.resolveEffectiveExposure(doc);
+    u.uSubtitleScrim!.value = subtitleScrim;
+    u.uDither!.value = doc.render?.grade?.dither === false || doc.environment.toneMapping === 'none' ? 0 : 1;
     u.uToneMapping!.value = toneMappingIndex(doc.environment.toneMapping);
 
     this.renderer.setRenderTarget(null);
@@ -3451,6 +3725,7 @@ export class Stage3DEngine {
   };
 
   private clearGroup(group: THREE.Group) {
+    const texSlots = ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'emissiveMap'] as const;
     while (group.children.length > 0) {
       const child = group.children[0]!;
       group.remove(child);
@@ -3460,11 +3735,15 @@ export class Stage3DEngine {
           mesh.geometry?.dispose();
           const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
           for (const mat of mats) {
-            if (mat && 'map' in mat && (mat as THREE.MeshStandardMaterial).map) {
-              const m = (mat as THREE.MeshStandardMaterial).map;
-              if (m && !m.userData?.pi3dCachedTexture) m.dispose();
+            if (!mat) continue;
+            const std = mat as unknown as Record<string, THREE.Texture | null | undefined>;
+            for (const slot of texSlots) {
+              const tex = std[slot];
+              if (tex && tex.isTexture && !tex.userData?.pi3dCachedTexture && !tex.isRenderTargetTexture) {
+                tex.dispose();
+              }
             }
-            mat?.dispose();
+            mat.dispose();
           }
         }
       });
@@ -3486,19 +3765,31 @@ export class Stage3DEngine {
       rt.mixer?.stopAllAction();
     }
     this.glbRuntimes.clear();
+    for (const ds of this.displaySurfaces.values()) {
+      ds.dispose();
+    }
+    this.displaySurfaces.clear();
+    this.crossingClipPlanes.clear();
     this.transform.detach();
     this.transform.dispose();
     this.orbit.dispose();
     this.clearGroup(this.contentGroup);
     this.clearGroup(this.lightsGroup);
     this.clearGroup(this.helpersGroup);
+    this.objectMap.clear();
+    this.lightMap.clear();
+    this.glbCache.clear();
+    this.assetBufferCache.clear();
+    this.assetStatuses.clear();
     for (const entry of this.textureCache.values()) {
       entry.texture.dispose();
       if (entry.blobUrl) URL.revokeObjectURL(entry.blobUrl);
     }
     this.textureCache.clear();
     this.postColorRT?.dispose();
+    this.postColorRT = null;
     this.postDepthRT?.dispose();
+    this.postDepthRT = null;
     this.depthPackMaterial.dispose();
     this.postMaterial.dispose();
     this.postQuadGeo.dispose();

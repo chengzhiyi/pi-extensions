@@ -132,6 +132,11 @@ export function reportHostContext(context: { detail?: string; reference?: string
   return hostCall<void>('reportContext', context).catch(() => undefined);
 }
 
+export function openHostPanel(kind: 'workspace' | 'editor', contentId: string, title?: string): Promise<void> {
+  if (!isHosted || !port) return Promise.resolve();
+  return hostCall<void>('openPanel', { kind, contentId, ...(title ? { title } : {}) });
+}
+
 export function toggleHostComposer(): Promise<void> {
   if (!isHosted || !port) return Promise.resolve();
   return hostCall<void>('toggleComposer', {}).catch(() => undefined);

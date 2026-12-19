@@ -3,11 +3,13 @@
  * Guarantees: Agent patches NEVER silently overwrite human-locked or human-modified
  * camera poses or object transforms; conflicts are surfaced as a reviewable candidate.
  */
+import { normalizeActingConfig, normalizeCharacterProfile } from './acting.ts';
 import {
   normalizeAmbientMotion,
   normalizeAudioRef,
   normalizeBeat,
   normalizeCamera,
+  normalizeCameraRules,
   normalizeClipTrack,
   normalizeConstraint,
   normalizeInteraction,
@@ -94,6 +96,14 @@ function mergeObject(
       subNodeOverrides: mergedSubNodes,
       morphOverrides: mergedMorphs,
       glbMeta: patch.glbMeta ?? existing.glbMeta,
+      displaySurface: patch.displaySurface
+        ? { ...(existing.displaySurface ?? {}), ...patch.displaySurface }
+        : existing.displaySurface,
+      displaySpace: patch.displaySpace === null
+        ? undefined
+        : patch.displaySpace
+          ? { ...(existing.displaySpace ?? {}), ...patch.displaySpace }
+          : existing.displaySpace,
       // Agent patches cannot silently unlock a human-locked object
       locked: existing.locked,
     },
@@ -224,6 +234,62 @@ export function applyScenePatch(
     if (applied.constraints) applied.constraints = applied.constraints.filter((c) => !set.has(c.id));
     if (proposed.constraints) proposed.constraints = proposed.constraints.filter((c) => !set.has(c.id));
     appliedSummary.push(`removed constraints (${patch.removeConstraintIds.join(', ')})`);
+  }
+
+  if (Array.isArray(patch.upsertCharacters)) {
+    for (let i = 0; i < patch.upsertCharacters.length; i++) {
+      const norm = normalizeCharacterProfile(patch.upsertCharacters[i], (applied.characters?.length ?? 0) + i);
+      if (!norm) continue;
+      const upsertInto = (target: Scene3DDocument) => {
+        const list = [...(target.characters ?? [])];
+        const idx = list.findIndex((c) => c.id === norm.id);
+        if (idx >= 0) list[idx] = JSON.parse(JSON.stringify(norm));
+        else list.push(JSON.parse(JSON.stringify(norm)));
+        target.characters = list;
+      };
+      upsertInto(applied);
+      upsertInto(proposed);
+      appliedSummary.push(`upserted character ${norm.id}`);
+    }
+  }
+
+  if (Array.isArray(patch.removeCharacterIds)) {
+    const set = new Set(patch.removeCharacterIds);
+    if (applied.characters) applied.characters = applied.characters.filter((c) => !set.has(c.id));
+    if (proposed.characters) proposed.characters = proposed.characters.filter((c) => !set.has(c.id));
+    appliedSummary.push(`removed characters (${patch.removeCharacterIds.join(', ')})`);
+  }
+
+  if (patch.updateActing !== undefined) {
+    const mergeActing = (target: Scene3DDocument) => {
+      if (patch.updateActing === null) {
+        target.acting = undefined;
+      } else {
+        target.acting = normalizeActingConfig({
+          ...(target.acting ?? {}),
+          ...patch.updateActing,
+        });
+      }
+    };
+    mergeActing(applied);
+    mergeActing(proposed);
+    appliedSummary.push('updated acting config');
+  }
+
+  if (patch.updateCameraRules !== undefined) {
+    const mergeRules = (target: Scene3DDocument) => {
+      if (patch.updateCameraRules === null) {
+        target.cameraRules = undefined;
+      } else {
+        target.cameraRules = normalizeCameraRules({
+          ...(target.cameraRules ?? {}),
+          ...patch.updateCameraRules,
+        });
+      }
+    };
+    mergeRules(applied);
+    mergeRules(proposed);
+    appliedSummary.push('updated camera rules');
   }
 
   if (patch.updateCamera) {

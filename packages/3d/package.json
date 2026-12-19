@@ -41,7 +41,8 @@
       "workspace.binary",
       "panels",
       "messages",
-      "tool.images"
+      "tool.images",
+      "browser.media"
     ],
     "display": {
       "name": "3D Stage",
@@ -79,6 +80,7 @@
       }
     },
     "browser": {
+      "media": true,
       "allow": [
         "clipboard-write",
         "fullscreen"

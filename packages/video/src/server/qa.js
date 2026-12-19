@@ -86,10 +86,11 @@ export function parseFfprobeOutput(rawJson) {
   };
 }
 
-export function parseFfmpegQaStderr(stderr, videoDurationSec = null) {
+export function parseFfmpegQaStderr(stderr, videoDurationSec = null, audioDurationSec = null) {
   const text = String(stderr ?? '');
   const blackIntervals = [];
   const freezeIntervals = [];
+  const silenceIntervals = [];
 
   // Parse blackdetect intervals
   const blackRe = /black_start:([+-]?\d+(?:\.\d+)?)\s+black_end:([+-]?\d+(?:\.\d+)?)\s+black_duration:([+-]?\d+(?:\.\d+)?)/g;
@@ -169,6 +170,50 @@ export function parseFfmpegQaStderr(stderr, videoDurationSec = null) {
     if (progressTp.length) truePeakDBTP = round3(Number(progressTp.at(-1)[1]));
   }
 
+  // Parse silencedetect intervals (including unclosed silence reaching EOF)
+  let pendingSilenceStart = null;
+  const silenceRe = /silence_(start|end):\s*([+-]?\d+(?:\.\d+)?)(?:\s*\|\s*silence_duration:\s*([+-]?\d+(?:\.\d+)?))?/g;
+  for (const m of text.matchAll(silenceRe)) {
+    const kind = m[1];
+    const value = Number(m[2]);
+    if (!Number.isFinite(value)) continue;
+    if (kind === 'start') {
+      pendingSilenceStart = value;
+    } else if (kind === 'end') {
+      const dur = m[3] !== undefined && Number.isFinite(Number(m[3]))
+        ? Number(m[3])
+        : (pendingSilenceStart !== null ? Math.max(0, value - pendingSilenceStart) : 0);
+      const startSec = pendingSilenceStart ?? Math.max(0, value - dur);
+      silenceIntervals.push({
+        startSec: round3(startSec),
+        endSec: round3(value),
+        durationSec: round3(dur),
+      });
+      pendingSilenceStart = null;
+    }
+  }
+  const effectiveAudioDur = audioDurationSec ?? videoDurationSec;
+  if (pendingSilenceStart !== null && effectiveAudioDur != null && effectiveAudioDur >= pendingSilenceStart) {
+    silenceIntervals.push({
+      startSec: round3(pendingSilenceStart),
+      endSec: round3(effectiveAudioDur),
+      durationSec: round3(Math.max(0, effectiveAudioDur - pendingSilenceStart)),
+    });
+  }
+
+  // Parse volumedetect max_volume / mean_volume
+  let maxVolumeDb = null;
+  let meanVolumeDb = null;
+  const maxVolMatch = text.match(/max_volume:\s*([+-]?\d+(?:\.\d+)?)\s*dB/i);
+  if (maxVolMatch) maxVolumeDb = round3(Number(maxVolMatch[1]));
+  const meanVolMatch = text.match(/mean_volume:\s*([+-]?\d+(?:\.\d+)?)\s*dB/i);
+  if (meanVolMatch) meanVolumeDb = round3(Number(meanVolMatch[1]));
+
+  const silenceDurationSec = round3(silenceIntervals.reduce((acc, s) => acc + (Number(s.durationSec) || 0), 0));
+  const silenceRatio = effectiveAudioDur != null && effectiveAudioDur > 0
+    ? round3(Math.min(1, silenceDurationSec / effectiveAudioDur))
+    : null;
+
   // Decoded frame count from FFmpeg final status line
   let decodedFrames = null;
   const frameMatches = [...text.matchAll(/\bframe=\s*(\d+)\b/g)];
@@ -176,15 +221,99 @@ export function parseFfmpegQaStderr(stderr, videoDurationSec = null) {
     decodedFrames = Number(frameMatches.at(-1)[1]);
   }
 
+  const peakDb = maxVolumeDb !== null ? maxVolumeDb : truePeakDBTP;
+  const clippingDetected = peakDb !== null && peakDb >= -0.3;
+
   return {
     blackIntervals,
     freezeIntervals,
+    silenceIntervals,
     loudness: {
       integratedLUFS,
       lraLU,
       truePeakDBTP,
     },
+    audioStats: {
+      maxVolumeDb,
+      meanVolumeDb,
+      silenceDurationSec,
+      silenceRatio,
+      clippingDetected,
+    },
     decodedFrames,
+  };
+}
+
+/**
+ * Pure RGB24 subtitle-band pixel visibility analyzer.
+ * Measures luminance contrast spread and bright/high-contrast glyph pixels inside the subtitle band.
+ */
+export function analyzeSubtitleRegionRgb24(rgbBuffer, width, height, options = {}) {
+  const buf = Buffer.isBuffer(rgbBuffer) ? rgbBuffer : Buffer.from(rgbBuffer);
+  const w = Math.max(1, Math.round(Number(width) || 1));
+  const h = Math.max(1, Math.round(Number(height) || 1));
+  const expectedPixels = Math.min(w * h, Math.floor(buf.length / 3));
+  if (expectedPixels <= 0) {
+    return {
+      visible: false,
+      pixelCount: 0,
+      minLuma: 0,
+      maxLuma: 0,
+      meanLuma: 0,
+      lumaStdDev: 0,
+      contrastDelta: 0,
+      brightPixelRatio: 0,
+      highContrastPixelRatio: 0,
+    };
+  }
+
+  const brightThreshold = Number.isFinite(Number(options.brightThreshold)) ? Number(options.brightThreshold) : 185;
+  const minContrastDelta = Number.isFinite(Number(options.minContrastDelta)) ? Number(options.minContrastDelta) : 60;
+  const minBrightPixelRatio = Number.isFinite(Number(options.minBrightPixelRatio)) ? Number(options.minBrightPixelRatio) : 0.002;
+
+  let minLuma = 255;
+  let maxLuma = 0;
+  let sum = 0;
+  let brightCount = 0;
+  const lumas = new Float32Array(expectedPixels);
+
+  for (let i = 0; i < expectedPixels; i++) {
+    const o = i * 3;
+    const y = 0.2126 * buf[o] + 0.7152 * buf[o + 1] + 0.0722 * buf[o + 2];
+    lumas[i] = y;
+    if (y < minLuma) minLuma = y;
+    if (y > maxLuma) maxLuma = y;
+    sum += y;
+    if (y >= brightThreshold) brightCount++;
+  }
+
+  const meanLuma = sum / expectedPixels;
+  let varSum = 0;
+  let highContrastCount = 0;
+  for (let i = 0; i < expectedPixels; i++) {
+    const diff = lumas[i] - meanLuma;
+    varSum += diff * diff;
+    if (Math.abs(diff) >= 45) highContrastCount++;
+  }
+  const lumaStdDev = Math.sqrt(varSum / expectedPixels);
+  const contrastDelta = maxLuma - minLuma;
+  const brightPixelRatio = brightCount / expectedPixels;
+  const highContrastPixelRatio = highContrastCount / expectedPixels;
+
+  const visible =
+    contrastDelta >= minContrastDelta &&
+    (brightPixelRatio >= minBrightPixelRatio || highContrastPixelRatio >= minBrightPixelRatio);
+
+  return {
+    visible,
+    pixelCount: expectedPixels,
+    minLuma: round3(minLuma),
+    maxLuma: round3(maxLuma),
+    meanLuma: round3(meanLuma),
+    lumaStdDev: round3(lumaStdDev),
+    contrastDelta: round3(contrastDelta),
+    brightPixelRatio: Math.round(brightPixelRatio * 100000) / 100000,
+    highContrastPixelRatio: Math.round(highContrastPixelRatio * 100000) / 100000,
   };
 }
 
@@ -332,6 +461,86 @@ export function evaluateQaChecks(metrics, scan, expected = {}, decodeOk = true, 
     });
   }
 
+  if (exp.allowAudioClipping === false || Number.isFinite(Number(exp.maxClipPeakDBFS))) {
+    const clipLimit = Number.isFinite(Number(exp.maxClipPeakDBFS)) ? Number(exp.maxClipPeakDBFS) : -0.3;
+    const actualPeak = scan.audioStats?.maxVolumeDb ?? scan.loudness?.truePeakDBTP ?? null;
+    const pass = actualPeak === null ? exp.requireAudio !== true : actualPeak < clipLimit;
+    checks.push({
+      name: 'audio_clipping',
+      pass,
+      actual: actualPeak,
+      expected: `< ${clipLimit} dBFS`,
+      message: actualPeak === null
+        ? (pass ? 'No audio stream (clipping check not applicable)' : 'Missing audio stream')
+        : pass
+          ? `Audio peak ${actualPeak} dBFS is below clipping threshold (${clipLimit} dBFS)`
+          : `Audio clipping detected: peak ${actualPeak} dBFS >= ${clipLimit} dBFS`,
+    });
+  }
+
+  if (Number.isFinite(Number(exp.maxSilenceRatio))) {
+    const maxRatio = Math.max(0, Math.min(1, Number(exp.maxSilenceRatio)));
+    const actualRatio = scan.audioStats?.silenceRatio ?? null;
+    const pass = actualRatio === null ? exp.requireAudio !== true : actualRatio <= maxRatio;
+    checks.push({
+      name: 'audio_silence_ratio',
+      pass,
+      actual: actualRatio,
+      expected: `<= ${maxRatio}`,
+      message: actualRatio === null
+        ? (pass ? 'No audio stream (silence ratio not applicable)' : 'Missing audio stream')
+        : pass
+          ? `Audio silence ratio ${actualRatio} <= ${maxRatio}`
+          : `Audio silence ratio ${actualRatio} exceeds limit ${maxRatio}`,
+    });
+  }
+
+  if (Number.isFinite(Number(exp.frameCount))) {
+    const targetFrames = Math.round(Number(exp.frameCount));
+    const tol = Number.isFinite(Number(exp.frameCountTolerance)) ? Math.max(0, Math.round(Number(exp.frameCountTolerance))) : 0;
+    const actualFrames = metrics.decodedFrames ?? metrics.video?.nbFrames ?? null;
+    const pass = actualFrames !== null && Math.abs(actualFrames - targetFrames) <= tol;
+    checks.push({
+      name: 'frame_count',
+      pass,
+      actual: actualFrames,
+      expected: tol > 0 ? `${targetFrames} +/- ${tol}` : targetFrames,
+      message: pass
+        ? `Frame count ${actualFrames} matches expected ${targetFrames}`
+        : `Frame count ${actualFrames} outside expected ${targetFrames}${tol > 0 ? ` +/- ${tol}` : ''}`,
+    });
+  }
+
+  if (exp.requireBt709 === true) {
+    const cs = metrics.video?.colorSpace ?? null;
+    const cp = metrics.video?.colorPrimaries ?? null;
+    const ct = metrics.video?.colorTransfer ?? null;
+    const pass = cs === 'bt709' && cp === 'bt709' && ct === 'bt709';
+    checks.push({
+      name: 'bt709',
+      pass,
+      actual: { colorSpace: cs, colorPrimaries: cp, colorTransfer: ct },
+      expected: { colorSpace: 'bt709', colorPrimaries: 'bt709', colorTransfer: 'bt709' },
+      message: pass
+        ? 'Color tags match broadcast bt709 (space/primaries/transfer)'
+        : `Color tags do not match bt709 (space=${cs}, primaries=${cp}, transfer=${ct})`,
+    });
+  }
+
+  if (Array.isArray(scan.subtitleChecks) && scan.subtitleChecks.length > 0) {
+    const failedTs = scan.subtitleChecks.filter((s) => !s.visible).map((s) => s.timestampSec);
+    const pass = failedTs.length === 0;
+    checks.push({
+      name: 'subtitle_visibility',
+      pass,
+      actual: { checked: scan.subtitleChecks.length, visible: scan.subtitleChecks.length - failedTs.length, failedTimestamps: failedTs },
+      expected: `all ${scan.subtitleChecks.length} timestamp(s) visibly rendered`,
+      message: pass
+        ? `Subtitles visibly rendered at all ${scan.subtitleChecks.length} checked timestamp(s)`
+        : `Subtitles not visibly detected at timestamp(s): ${failedTs.join(', ')}s`,
+    });
+  }
+
   return {
     pass: checks.every((c) => c.pass),
     checks,
@@ -460,6 +669,47 @@ async function renderComparisonSheet({
   };
 }
 
+async function runSubtitleVisibilityChecks({ videoPath, videoWidth, videoHeight, subtitleCheck, ffmpegBin }) {
+  const timestamps = Array.isArray(subtitleCheck?.timestamps)
+    ? subtitleCheck.timestamps.map((t) => Number(t)).filter((t) => Number.isFinite(t) && t >= 0)
+    : [];
+  if (timestamps.length === 0 || !videoWidth || !videoHeight) return [];
+
+  const region = subtitleCheck?.region ?? {};
+  const xStart = Math.max(0, Math.min(0.95, Number(region.xStartRatio ?? 0.1)));
+  const xEnd = Math.max(xStart + 0.05, Math.min(1, Number(region.xEndRatio ?? 0.9)));
+  const yStart = Math.max(0, Math.min(0.95, Number(region.yStartRatio ?? 0.76)));
+  const yEnd = Math.max(yStart + 0.05, Math.min(1, Number(region.yEndRatio ?? 0.98)));
+
+  const cropX = Math.floor(videoWidth * xStart);
+  const cropY = Math.floor(videoHeight * yStart);
+  const cropW = Math.max(2, Math.floor(videoWidth * (xEnd - xStart)));
+  const cropH = Math.max(2, Math.floor(videoHeight * (yEnd - yStart)));
+
+  const results = [];
+  for (const ts of timestamps) {
+    const { stdout } = await execFileAsync(ffmpegBin, [
+      '-hide_banner',
+      '-v', 'error',
+      '-ss', String(ts),
+      '-i', videoPath,
+      '-frames:v', '1',
+      '-vf', `crop=${cropW}:${cropH}:${cropX}:${cropY}`,
+      '-f', 'rawvideo',
+      '-pix_fmt', 'rgb24',
+      'pipe:1',
+    ], { encoding: 'buffer', maxBuffer: cropW * cropH * 4 + 65536 });
+
+    const stats = analyzeSubtitleRegionRgb24(stdout, cropW, cropH, subtitleCheck);
+    results.push({
+      timestampSec: round3(ts),
+      crop: { x: cropX, y: cropY, width: cropW, height: cropH },
+      ...stats,
+    });
+  }
+  return results;
+}
+
 /**
  * Runs broadcast-grade automated video QA against a media file.
  */
@@ -477,10 +727,12 @@ export async function runVideoQa(options) {
   const blackPixTh = Number.isFinite(Number(options?.blackDetectPixTh)) ? Number(options.blackDetectPixTh) : 0.1;
   const freezeNoiseDb = Number.isFinite(Number(options?.freezeDetectNoiseDb)) ? Number(options.freezeDetectNoiseDb) : -55;
   const freezeDuration = Number.isFinite(Number(options?.freezeDetectDurationSec)) ? Number(options.freezeDetectDurationSec) : 0.5;
+  const silenceNoiseDb = Number.isFinite(Number(options?.silenceDetectNoiseDb)) ? Number(options.silenceDetectNoiseDb) : -45;
+  const silenceDuration = Number.isFinite(Number(options?.silenceDetectDurationSec)) ? Number(options.silenceDetectDurationSec) : 0.35;
 
   const scanArgs = ['-hide_banner', '-xerror', '-i', videoPath];
   if (metrics.audio) {
-    scanArgs.push('-af', 'ebur128=peak=true');
+    scanArgs.push('-af', `ebur128=peak=true,silencedetect=n=${silenceNoiseDb}dB:d=${silenceDuration},volumedetect`);
   }
   if (metrics.video) {
     scanArgs.push('-vf', `blackdetect=d=${blackDuration}:pix_th=${blackPixTh},freezedetect=n=${freezeNoiseDb}dB:d=${freezeDuration}`);
@@ -499,14 +751,32 @@ export async function runVideoQa(options) {
     decodeError = (scanStderr.split('\n').filter(Boolean).slice(-3).join(' | ') || String(error?.message ?? error)).slice(0, 400);
   }
 
-  const scan = parseFfmpegQaStderr(scanStderr, metrics.video?.durationSec ?? metrics.durationSec);
+  const scan = parseFfmpegQaStderr(
+    scanStderr,
+    metrics.video?.durationSec ?? metrics.durationSec,
+    metrics.audio?.durationSec ?? metrics.durationSec,
+  );
   if (metrics.video && metrics.video.nbFrames === null && scan.decodedFrames !== null) {
     metrics.video.nbFrames = scan.decodedFrames;
   }
+
+  const subtitleChecks = options?.subtitleCheck && metrics.video
+    ? await runSubtitleVisibilityChecks({
+        videoPath,
+        videoWidth: metrics.video.width,
+        videoHeight: metrics.video.height,
+        subtitleCheck: options.subtitleCheck,
+        ffmpegBin,
+      })
+    : [];
+  scan.subtitleChecks = subtitleChecks;
+
   const enrichedMetrics = {
     ...metrics,
     decodedFrames: scan.decodedFrames,
     loudness: scan.loudness,
+    audioStats: scan.audioStats,
+    ...(subtitleChecks.length ? { subtitleChecks } : {}),
   };
 
   const { pass, checks } = evaluateQaChecks(enrichedMetrics, scan, options?.expected, decodeOk, decodeError);
@@ -576,6 +846,8 @@ export async function runVideoQa(options) {
     metrics: enrichedMetrics,
     blackIntervals: scan.blackIntervals,
     freezeIntervals: scan.freezeIntervals,
+    silenceIntervals: scan.silenceIntervals,
+    subtitleChecks,
     images,
   };
 }

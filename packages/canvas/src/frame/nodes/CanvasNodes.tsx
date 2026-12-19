@@ -6,7 +6,7 @@
  */
 import React, { useEffect, useState } from 'react';
 import { Handle, NodeResizer, Position, type Node, type NodeProps } from '@xyflow/react';
-import { inferNodeGate } from '../../contract/graph.ts';
+import { getNodePanelJumpTargets, inferNodeGate } from '../../contract/graph.ts';
 import {
   classifyFileMediaKind,
   nodeDisplayName,
@@ -26,6 +26,7 @@ export interface CanvasNodeCallbacks {
   onResolveProposal: (nodeId: string, decision: 'accept' | 'reject' | 'fork') => void;
   onEditingChange: (editing: boolean) => void;
   onToggleSafeZone: (nodeId: string) => void;
+  onOpenPanel?: (kind: 'workspace' | 'editor', contentId: string, title: string) => void;
 }
 
 export interface CanvasFlowNodeData extends Record<string, unknown> {
@@ -340,6 +341,55 @@ function isReviewableCard(node: CanvasNode): boolean {
   return !!meta?.gate || !!meta?.gateReview || meta?.role === 'script' || meta?.role === 'output';
 }
 
+function ProductionLinksRow({
+  node,
+  callbacks,
+  locale,
+}: {
+  node: CanvasNode;
+  callbacks: CanvasNodeCallbacks;
+  locale: 'zh' | 'en';
+}) {
+  const meta = node['x-pi'];
+  const jumps = getNodePanelJumpTargets(node);
+  const hasMeta = Boolean(meta?.shotId || meta?.cameraId || meta?.lineIds?.length);
+  if (!hasMeta && jumps.length === 0) return null;
+  const zh = locale === 'zh';
+
+  return (
+    <div className="pc-prod-row nodrag" onMouseDown={(e) => e.stopPropagation()}>
+      <div className="pc-prod-meta">
+        {meta?.shotId && <span className="pc-pill pc-pill-shot">{meta.shotId}</span>}
+        {meta?.cameraId && <span className="pc-pill">{meta.cameraId}</span>}
+        {meta?.lineIds && meta.lineIds.length > 0 && (
+          <span className="pc-pill" title={meta.lineIds.join(', ')}>
+            {zh ? `${meta.lineIds.length} 台词` : `${meta.lineIds.length}L`}
+          </span>
+        )}
+      </div>
+      {jumps.length > 0 && callbacks.onOpenPanel && (
+        <div className="pc-prod-jumps">
+          {jumps.map((target) => (
+            <button
+              key={target.contentId}
+              type="button"
+              className="pc-pill pc-pill-btn pc-pill-jump"
+              data-testid={`node-jump-${target.plugin}-${node.id}`}
+              title={target.contentId}
+              onClick={(e) => {
+                e.stopPropagation();
+                callbacks.onOpenPanel?.(target.kind, target.contentId, target.title);
+              }}
+            >
+              {target.plugin === '3d' ? '3D ↗' : target.plugin === 'docs' ? (zh ? '文档 ↗' : 'Docs ↗') : 'Video ↗'}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function GateReviewFooter({
   node,
   callbacks,
@@ -617,6 +667,7 @@ export const TextCardNode: React.FC<NodeProps<CanvasFlowNode>> = ({ data, select
         )}
         {data.safeZoneActive && !editing && <SafeZoneOverlay nodeId={node.id} />}
       </div>
+      <ProductionLinksRow node={node} callbacks={data.callbacks} locale={data.locale} />
       <GateReviewFooter node={node} callbacks={data.callbacks} locale={data.locale} />
       <ProposalFooter node={node} callbacks={data.callbacks} locale={data.locale} />
     </div>
@@ -686,6 +737,7 @@ export const FileCardNode: React.FC<NodeProps<CanvasFlowNode>> = ({ data, select
           {node.file || (data.locale === 'zh' ? '(未关联文件)' : '(no file linked)')}
         </div>
       </div>
+      <ProductionLinksRow node={node} callbacks={data.callbacks} locale={data.locale} />
       <GateReviewFooter node={node} callbacks={data.callbacks} locale={data.locale} />
       <ProposalFooter node={node} callbacks={data.callbacks} locale={data.locale} />
     </div>

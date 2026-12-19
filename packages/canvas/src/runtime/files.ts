@@ -22,6 +22,8 @@ interface AssetRule {
 const ASSET_RULES: Record<string, AssetRule> = {
   '.md': { binary: false, maxBytes: 4 * 1024 * 1024, mime: 'text/markdown' },
   '.svg': { binary: false, maxBytes: 4 * 1024 * 1024, mime: 'image/svg+xml' },
+  '.pi3d': { binary: false, maxBytes: 4 * 1024 * 1024, mime: 'application/json' },
+  '.json': { binary: false, maxBytes: 4 * 1024 * 1024, mime: 'application/json' },
   '.png': { binary: true, maxBytes: 32 * 1024 * 1024, mime: 'image/png' },
   '.jpg': { binary: true, maxBytes: 32 * 1024 * 1024, mime: 'image/jpeg' },
   '.webp': { binary: true, maxBytes: 32 * 1024 * 1024, mime: 'image/webp' },
@@ -193,15 +195,21 @@ export function createWorkspaceIO(broker: HostedBroker): CanvasWorkspaceIO {
           if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
           const rec = item as Record<string, unknown>;
           const path = typeof rec.path === 'string' ? rec.path.trim().replaceAll('\\', '/').replace(/^\.?\/+/, '') : '';
-          const kind = rec.kind === 'dir' ? 'dir' : rec.kind === 'file' ? 'file' : null;
+          const kind = rec.kind === 'dir' ? 'dir' : rec.kind === 'file' || rec.kind === undefined ? 'file' : null;
           if (!path || !kind || path.includes('..')) continue;
           if (kind === 'file' && !path.toLowerCase().endsWith('.canvas')) continue;
           const name = typeof rec.name === 'string' && rec.name.trim() ? rec.name.trim() : path.split('/').pop() || path;
+          const bytes =
+            typeof rec.bytes === 'number' && Number.isFinite(rec.bytes)
+              ? rec.bytes
+              : typeof rec.size === 'number' && Number.isFinite(rec.size)
+                ? rec.size
+                : undefined;
           entries.push({
             path,
             name,
             kind,
-            ...(typeof rec.bytes === 'number' && Number.isFinite(rec.bytes) ? { bytes: rec.bytes } : {}),
+            ...(bytes !== undefined ? { bytes } : {}),
             ...(typeof rec.mtimeMs === 'number' && Number.isFinite(rec.mtimeMs) ? { mtimeMs: rec.mtimeMs } : {}),
           });
         }

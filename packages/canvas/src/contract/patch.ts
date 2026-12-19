@@ -1,7 +1,8 @@
 /**
  * Patch application, human-lock conflict protection, and proposal resolution for `@chengzhiyi/pi-canvas`.
  */
-import { markDownstreamStale } from './graph.ts';
+import type { ProductionChangeImpact } from '@chengzhiyi/pi-web-protocol';
+import { computeCanvasNodeChangeImpact, markDownstreamStale } from './graph.ts';
 import {
   CanvasError,
   cloneDocument,
@@ -35,6 +36,7 @@ export interface CanvasPatchResult {
   staleDownstreamNodes: string[];
   addedEdges: string[];
   removedEdges: string[];
+  productionImpact?: ProductionChangeImpact;
 }
 
 export function applyCanvasPatch(doc: CanvasDocument, patch: CanvasPatchInput, origin: 'agent' | 'human' = 'agent'): CanvasPatchResult {
@@ -221,6 +223,16 @@ export function applyCanvasPatch(doc: CanvasDocument, patch: CanvasPatchInput, o
   // 5. Mark downstream dependents of updated nodes as stale
   const staleDownstreamNodes = markDownstreamStale(next, changedForStale);
 
+  // 6. Compute cross-plugin production change impact when production-linked nodes changed
+  const rawImpact = changedForStale.size > 0 ? computeCanvasNodeChangeImpact(next, [...changedForStale]) : null;
+  const hasImpact =
+    rawImpact &&
+    (rawImpact.affectedLineIds.length > 0 ||
+      rawImpact.affectedAudioIds.length > 0 ||
+      rawImpact.affectedShotIds.length > 0 ||
+      rawImpact.affectedSceneIds.length > 0 ||
+      rawImpact.humanLockedSkipped.length > 0);
+
   return {
     document: next,
     addedNodes,
@@ -230,6 +242,7 @@ export function applyCanvasPatch(doc: CanvasDocument, patch: CanvasPatchInput, o
     staleDownstreamNodes,
     addedEdges,
     removedEdges,
+    ...(hasImpact ? { productionImpact: rawImpact } : {}),
   };
 }
 
