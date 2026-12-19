@@ -80,7 +80,14 @@ export function scene3dTools(): HostedToolDescriptor[] {
           background: { type: 'string', description: 'Hex color (e.g. `#0e1116`), `auto` (sync with host light/dark theme), or `transparent`.' },
           updateCamera: { type: 'object', description: 'Partial camera `{ position, target, fov }`.' },
           upsertCameras: { type: 'object', description: 'Named camera presets map.' },
-          updateEnvironment: { type: 'object', description: 'Partial environment `{ preset, envIntensity, grid, floor, fog }`.' },
+          updateEnvironment: {
+            type: 'object',
+            description: 'Partial environment `{ preset, envIntensity, toneMapping: "aces"|"agx"|"neutral"|"none", hdrPath?, grid, floor, fog }`.',
+          },
+          updateRender: {
+            type: 'object',
+            description: 'Partial render quality & post-FX settings `{ qualityPreset: "draft"|"studio"|"cinema", supersample: 1|1.5|2, dof, ao, bloom, grade }`.',
+          },
           upsertLights: { type: 'array', items: { type: 'object' } },
           removeLightIds: { type: 'array', items: { type: 'string' } },
           upsertObjects: {
@@ -132,7 +139,7 @@ export function scene3dTools(): HostedToolDescriptor[] {
       name: 'scene3d_video_handoff',
       label: '3D to pi-video Handoff',
       description:
-        'Return exported 3D video/image workspace asset paths (`.mp4`/`.webm`/`.png` under `scenes/`) and a ready-to-use OpenFilm `film.html` clip snippet so the agent can assemble a full narrated video via `@chengzhiyi/pi-video`.',
+        'Return an offline OpenFilm-compatible `window.film` scene HTML template (`filmSceneHtml`) powered by `stage-engine.js` (respecting `humanEdits`, no manual browser export click required), plus any already-exported `.mp4`/`.webm`/`.png` workspace clip snippets.',
       action: 'video_handoff',
       readonly: true,
       parameters: {
@@ -141,6 +148,77 @@ export function scene3dTools(): HostedToolDescriptor[] {
         properties: {
           sceneId: { type: 'string', description: 'Target scene ID; defaults to active scene.' },
           filmFolder: { type: 'string', description: 'Target `pi-video` folder (default `videos/stage-3d`).' },
+        },
+      },
+    },
+    {
+      name: 'scene3d_inspect_world',
+      label: 'Inspect 3D World',
+      description:
+        'Pure deterministic world-space QA inspector: reports truncation warnings, missing workspace assets (`.glb`/textures/`.hdr`), transparent `depthWrite: true` hazards, world transforms & AABBs, pairwise contact gaps (`contactPairs`), and 16:9 / 9:16 safe-zone framing (`safeZoneNodes`) at specified timestamps.',
+      action: 'inspect_world',
+      readonly: true,
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          sceneId: { type: 'string', description: 'Optional scene draft ID; defaults to active scene.' },
+          path: { type: 'string', description: 'Optional workspace-relative `.pi3d` path to inspect directly.' },
+          times: {
+            type: 'array',
+            items: { type: 'number' },
+            description: 'Timeline timestamps in seconds to evaluate (default `[0]`, max 16).',
+          },
+          contactPairs: {
+            type: 'array',
+            items: {
+              type: 'object',
+              required: ['source', 'target'],
+              properties: {
+                source: { type: 'string', description: 'Source object ID.' },
+                target: { type: 'string', description: 'Target object ID or `"__floor__"`.' },
+              },
+            },
+            description: 'Object pairs to check for ground contact / floating gaps / penetration.',
+          },
+          safeZoneNodes: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Object IDs to project into 16:9 and 9:16 (`x in [656, 1264]/1920`) framing bounds.',
+          },
+        },
+      },
+    },
+    {
+      name: 'scene3d_look',
+      label: 'Look at 3D Stage',
+      description:
+        'Deterministic visual/structural look & diff tool for a `.pi3d` scene at requested timestamps. Returns evaluated scene framing/material summary, deterministic render bundle spec (and PNG image frames when a headless render bridge is available), plus optional diff against `compareWithPath`.',
+      action: 'look',
+      readonly: true,
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          sceneId: { type: 'string', description: 'Optional scene draft ID; defaults to active scene.' },
+          path: { type: 'string', description: 'Optional workspace-relative `.pi3d` path.' },
+          times: {
+            type: 'array',
+            items: { type: 'number' },
+            description: 'Timestamps in seconds to inspect/render (default `[0]`, max 8).',
+          },
+          width: { type: 'integer', minimum: 160, maximum: 3840, description: 'Render width in pixels (default 960).' },
+          height: { type: 'integer', minimum: 120, maximum: 2160, description: 'Render height in pixels (default 540).' },
+          qualityPreset: {
+            type: 'string',
+            enum: ['draft', 'studio', 'cinema'],
+            description: 'Optional quality preset override.',
+          },
+          compareWithPath: {
+            type: 'string',
+            description: 'Optional workspace `.pi3d` or `.png`/`.jpg`/`.webp` path to diff/compare against.',
+          },
+          showSafeZone: { type: 'boolean', description: 'Include 16:9 & 9:16 safe-zone evaluation/overlay metadata.' },
         },
       },
     },
@@ -156,11 +234,12 @@ export const SCENE3D_GUIDE_TEXT = `# @chengzhiyi/pi-3d Declarative Stage Guide
 
 ## 2. Scene Schema (\`.pi3d\` JSON)
 - \`background\`: \`"auto"\` (syncs with host light/dark theme), hex color (e.g. \`"#0e1116"\`), or \`"transparent"\` (for alpha PNG export)
-- \`environment\`: \`{ preset: "studio"|"sunset"|"night"|"minimal"|"dawn", envIntensity: 0.9, grid: true, floor: { enabled, color, roughness, y }, fog: { color, near, far } | null }\`
+- \`environment\`: \`{ preset: "studio"|"sunset"|"night"|"minimal"|"dawn", envIntensity: 0.9, toneMapping?: "aces"|"agx"|"neutral"|"none", hdrPath?: "scenes/env.hdr", grid: true, floor: { enabled, color, roughness, y }, fog: { color, near, far } | null }\`
+- \`render\` (optional): \`{ qualityPreset?: "draft"|"studio"|"cinema", supersample?: 1|1.5|2, dof?: { enabled, focusDistance?, focusTargetId?, aperture? }, ao?: { enabled, intensity?, radius? }, bloom?: { enabled, threshold?, strength?, radius? }, grade?: { vignette?, exposure? } }\`
 - \`camera\`: \`{ position: [x,y,z], target: [x,y,z], fov: 40, locked?: boolean }\`
-- \`lights\`: array of \`{ id, type: "ambient"|"directional"|"point"|"spot"|"hemisphere", color, intensity, position?, castShadow? }\`
+- \`lights\`: array of \`{ id, type: "ambient"|"directional"|"point"|"spot"|"hemisphere", color, intensity, position?, target?, castShadow?, shadowExtent?, shadowBias? }\`
 - \`objects\`: array of nodes, each with stable \`id\`:
-  - \`type\`: \`"box" | "roundedBox" | "sphere" | "cylinder" | "cone" | "torus" | "torusKnot" | "plane" | "capsule" | "ring" | "icosahedron" | "extrude" | "lathe" | "tube" | "badge" | "glb" | "group"\`
+  - \`type\`: \`"box" | "roundedBox" | "sphere" | "cylinder" | "cone" | "torus" | "torusKnot" | "plane" | "capsule" | "ring" | "icosahedron" | "extrude" | "lathe" | "tube" | "badge" | "photoPlate" | "glb" | "group"\`
   - **Sculpted smooth shapes** (prefer these over raw cubes for cars/hardware/furniture!):
     - \`roundedBox\`: chamfered box (\`{ width, height, depth, radius, segments }\`)
     - \`extrude\`: 2D silhouette extruded with bevels (\`{ points: [[x,y],...], holes?: [[[x,y],...]], depth, bevelSize, bevelThickness, bevelSegments, smoothCurve?: true }\`) — ideal for smooth car side silhouettes, aerodynamic wings, architectural cantilevers
@@ -169,13 +248,14 @@ export const SCENE3D_GUIDE_TEXT = `# @chengzhiyi/pi-3d Declarative Stage Guide
   - **Unit primitive defaults**: when \`geometry\` is omitted, primitives use standard 1-unit dimensions (\`box\`: \`1×1×1\`, \`plane\`: \`1×1\`, \`sphere\`/\`cylinder\`/\`cone\`: diameter \`1\`, height \`1\`), so \`scale: [w, h, d]\` equals exact world size. Prefer either \`geometry: { width, height, depth }\` with \`scale: [1,1,1]\` OR unit \`scale: [w,h,d]\` without mixing both.
   - **Avoid coplanar Z-fighting**: never place two flat surfaces (crosswalks/road markings on roads, windows on walls, rugs on floors) at the exact same plane coordinate; offset layered decals/markings outward by at least \`0.015–0.02\` units above the parent face.
   - \`badge\`: procedural 3D UI/title card (\`geometry: { width, height, text, subtext, accentColor, bgColor, textColor }\`)
+  - \`photoPlate\`: offline textured image plane (\`geometry: { width, height, imageSrc, unlit?: true }\`) accepting a workspace-relative image path or \`data:image/\` URI (defaults to unlit full-brightness rendering; set \`unlit: false\` for lit paper/decals; transparent plates automatically default to \`depthWrite: false\`)
   - \`glb\`: workspace GLB model (\`geometry: { assetPath: "scenes/model.glb" }\`). Users can drag & drop \`.glb/.gltf/.obj/.stl\` directly into the canvas — they are stored as \`.glb\` under \`scenes/\` and immediately appear in \`scene3d_read\` with discovered \`glbMeta: { animations: [{ name, duration }], subNodes: [{ name, parentName, isMesh }] }\`.
     - **Embedded GLB Animation**: set \`glbAnimation: { clip: "<clipName>" | "*" | null, speed?: 1, loop?: true, startOffset?: 0, enabled?: true }\` on a \`glb\` object. Synced deterministically to the timeline and exported to video with zero dropped frames.
     - **GLB Sub-node Control**: use \`subNodeOverrides: { "<subNodeName>": { position?: [dx,dy,dz], rotation?: [rx,ry,rz], scale?: [sx,sy,sz], visible?: boolean, color?: "#hex" } }\` to pose individual parts (e.g. \`Door_FL\`, \`Hood\`, \`Wheel_FL\`) relative to their rest pose.
   - \`position\`, \`rotation\` (radians), \`scale\`: \`[x, y, z]\`
-  - \`material\`: \`{ color, metalness, roughness, clearcoat?, clearcoatRoughness?, emissive?, emissiveIntensity?, opacity?, wireframe? }\`
+  - \`material\`: \`{ color, metalness, roughness, clearcoat?, clearcoatRoughness?, emissive?, emissiveIntensity?, opacity?, wireframe?, map?, normalMap?, roughnessMap?, metalnessMap?, aoMap?, emissiveMap?, uvRepeat?, uvOffset?, sheen?, sheenRoughness?, sheenColor?, transmission?, ior?, thickness?, envMapIntensity?, depthWrite?, alphaTest?, renderOrder?, blending?: "normal"|"additive" }\` (transparent materials default \`depthWrite: false\` automatically unless explicitly overridden)
 - \`timeline\`: \`{ duration, fps, loop, tracks, ambientMotions }\`
-  - \`tracks\`: \`{ id, targetId: "<objId>"|"<objId>::<subNodeName>"|"__camera__", property: "position"|"rotation"|"scale"|"opacity"|"cameraPosition"|"cameraTarget"|"cameraFov", easing: "linear"|"easeIn"|"easeOut"|"easeInOut", keyframes: [{ time, value }] }\`
+  - \`tracks\`: \`{ id, targetId: "<objId>"|"<objId>::<subNodeName>"|"__camera__", property: "position"|"rotation"|"scale"|"opacity"|"cameraPosition"|"cameraTarget"|"cameraFov"|"cameraFocusDistance"|"cameraAperture", easing: "linear"|"easeIn"|"easeOut"|"easeInOut", keyframes: [{ time, value }] }\`
   - \`ambientMotions\`: \`{ id, targetId: "<objId>"|"<objId>::<subNodeName>", kind: "float"|"spin"|"orbit"|"pulse", speed?, amplitude?, axis?: "x"|"y"|"z" }\`
 - \`interactions\`: array of click-to-toggle interactive states (works for BOTH built-from-primitives groups AND imported GLB sub-nodes):
   - \`{ id, label, triggerId: "<objId>"|"<objId>::<subNodeName>", duration?: 0.55, easing?: "easeInOut", active?: false, focusCamera?: { position, target, fov? }, actions: [{ targetId, rotationDelta?: [rx,ry,rz], positionDelta?: [dx,dy,dz], scaleMultiplier?: [sx,sy,sz], color?, emissive?, emissiveIntensity?, opacity?, visible?, glbClip? }] }\`
@@ -185,7 +265,10 @@ export const SCENE3D_GUIDE_TEXT = `# @chengzhiyi/pi-3d Declarative Stage Guide
 - Always call \`scene3d_read\` before patching an existing stage so you know which \`camera\` or \`objects\` are locked or manually adjusted by the user.
 - \`scene3d_patch\` NEVER silently overwrites locked or human-modified objects/camera; conflicting changes are queued as a reviewable candidate in the 3D Stage panel.
 
-## 4. Exporting to @chengzhiyi/pi-video (OpenFilm)
-1. Ask the user to click **Export → Video** (or **HD PNG**) in the 3D Stage panel — this renders deterministic, zero-drop frames directly to \`scenes/<slug>.mp4\` (or \`.webm\` / \`.png\`).
-2. Call \`scene3d_video_handoff\` to get the exact workspace path and OpenFilm \`film.html\` snippet.
-3. Call \`video_open\`, copy/reference the exported 3D clip inside your film folder, add titles/captions/narration, and call \`video_render\`.`;
+## 4. Spatial QA & Exporting to @chengzhiyi/pi-video (OpenFilm)
+1. Call \`scene3d_inspect_world\` to deterministically verify zero missing assets, zero truncation warnings, clean ground contact (\`contactPairs\`), transparent \`depthWrite\` safety, and 16:9 / 9:16 safe-zone framing (\`safeZoneNodes\`).
+2. Call \`scene3d_look\` for deterministic visual/structural inspection and scene diffs.
+3. Call \`scene3d_video_handoff\` to get BOTH:
+   - An offline OpenFilm \`window.film\` HTML scene (\`filmSceneHtml\`) powered directly by \`stage-engine.js\` (\`waitReady()\` + \`renderDeterministicFrame()\`), requiring zero manual browser Export clicks and honoring \`humanEdits\`.
+   - Or, if the user already clicked **Export → Video / HD PNG**, the exact \`scenes/<slug>.mp4\` / \`.png\` OpenFilm clip snippet.
+4. Call \`video_open\`, wire the scene HTML or exported clip in \`film.html\`, add narration/captions, and run \`video_render\`.`;

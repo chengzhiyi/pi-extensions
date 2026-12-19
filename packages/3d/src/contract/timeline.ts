@@ -20,6 +20,8 @@ export interface EvaluatedCameraState {
   position: Vec3;
   target: Vec3;
   fov: number;
+  focusDistance?: number;
+  aperture?: number;
 }
 
 export interface EvaluatedSceneFrame {
@@ -76,6 +78,33 @@ function sampleKeyframes(keyframes: Scene3DKeyframe[], time: number, easing: Tra
   return Array.isArray(last.value) ? ([...last.value] as Vec3) : last.value;
 }
 
+/**
+ * Deterministically map timeline seconds to an embedded GLB AnimationClip timestamp.
+ * Handles negative playback `speed` cleanly by wrapping modulo `clipDuration` (when looping)
+ * or counting backward from `clipDuration` down to `0` (when non-looping).
+ */
+export function evaluateGlbClipTime(
+  timeSeconds: number,
+  clipDuration: number,
+  speed = 1,
+  startOffset = 0,
+  loop = true,
+): number {
+  if (!(clipDuration > 0)) return 0;
+  const raw = (timeSeconds + startOffset) * speed;
+  if (loop) {
+    const wrapped = ((raw % clipDuration) + clipDuration) % clipDuration;
+    return wrapped === 0 ? 0 : wrapped;
+  }
+  if (speed < 0) {
+    const rev = clipDuration + raw;
+    const clamped = Math.max(0, Math.min(clipDuration, rev));
+    return clamped === 0 ? 0 : clamped;
+  }
+  const clamped = Math.max(0, Math.min(clipDuration, raw));
+  return clamped === 0 ? 0 : clamped;
+}
+
 export function evaluateSceneAt(scene: Scene3DDocument, rawTime: number): EvaluatedSceneFrame {
   const duration = Math.max(0.5, scene.timeline.duration || 6);
   const time = scene.timeline.loop
@@ -86,6 +115,8 @@ export function evaluateSceneAt(scene: Scene3DDocument, rawTime: number): Evalua
     position: [...scene.camera.position],
     target: [...scene.camera.target],
     fov: scene.camera.fov,
+    ...(scene.render?.dof?.focusDistance !== undefined ? { focusDistance: scene.render.dof.focusDistance } : {}),
+    ...(scene.render?.dof?.aperture !== undefined ? { aperture: scene.render.dof.aperture } : {}),
   };
 
   const objects: Record<string, EvaluatedObjectTransform> = {};
@@ -134,6 +165,8 @@ export function evaluateSceneAt(scene: Scene3DDocument, rawTime: number): Evalua
       if (track.property === 'cameraPosition' && Array.isArray(sampled)) camera.position = sampled;
       else if (track.property === 'cameraTarget' && Array.isArray(sampled)) camera.target = sampled;
       else if (track.property === 'cameraFov' && typeof sampled === 'number') camera.fov = sampled;
+      else if (track.property === 'cameraFocusDistance' && typeof sampled === 'number') camera.focusDistance = sampled;
+      else if (track.property === 'cameraAperture' && typeof sampled === 'number') camera.aperture = sampled;
       continue;
     }
     const target = objects[track.targetId] ?? ensureSubNodeTarget(track.targetId);

@@ -7,21 +7,25 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
-import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
+import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
 import { Muxer as Mp4Muxer, ArrayBufferTarget as Mp4ArrayBufferTarget } from 'mp4-muxer';
 import { Muxer as WebmMuxer, ArrayBufferTarget as WebmArrayBufferTarget } from 'webm-muxer';
-import { applyEasing, evaluateSceneAt } from '../contract/timeline.ts';
+import { applyEasing, evaluateGlbClipTime, evaluateSceneAt } from '../contract/timeline.ts';
 import type {
+  EnvironmentPreset,
+  RenderQualityPreset,
+  RenderSupersample,
   Scene3DDocument,
   Scene3DGlbMeta,
   Scene3DGlbSubNodeInfo,
   Scene3DInteraction,
   Scene3DObject,
+  ToneMappingMode,
   Vec3,
 } from '../contract/types.ts';
 
@@ -32,6 +36,14 @@ export interface CameraAxesProjection {
   x: Vec3;
   y: Vec3;
   z: Vec3;
+}
+
+export interface AssetLoadStatus {
+  path: string;
+  kind: 'glb' | 'texture' | 'hdr';
+  status: 'loading' | 'ready' | 'error';
+  error?: string;
+  objectId?: string;
 }
 
 export interface PreparedLocalModel {
@@ -54,7 +66,18 @@ export interface StageEngineCallbacks {
   onInteractionToggle?: (interactionId: string, active: boolean) => void;
   onHoverInteraction?: (interaction: { id: string; label: string; active: boolean } | null, clientX: number, clientY: number) => void;
   onDragStateChange?: (dragging: boolean) => void;
+  onAssetStatusChange?: (statuses: AssetLoadStatus[]) => void;
   loadWorkspaceGlb?: (assetPath: string) => Promise<ArrayBuffer>;
+  loadWorkspaceAsset?: (assetPath: string) => Promise<ArrayBuffer>;
+  /** Set `false` for headless deterministic frame-by-frame callers to skip the live RAF loop. */
+  autoStartLoop?: boolean;
+}
+
+export interface DeterministicRenderOptions {
+  hideGrid?: boolean;
+  transparent?: boolean;
+  qualityPreset?: RenderQualityPreset;
+  supersample?: RenderSupersample;
 }
 
 export interface VideoExportOptions {
@@ -77,10 +100,339 @@ export interface VideoExportResult {
 const ENV_EXPOSURE: Record<string, number> = {
   studio: 1.08,
   sunset: 1.15,
-  night: 0.82,
-  minimal: 1.0,
+  night: 0.86,
+  minimal: 1.02,
   dawn: 1.12,
 };
+
+function resolveToneMapping(mode?: ToneMappingMode): THREE.ToneMapping {
+  switch (mode) {
+    case 'agx':
+      return THREE.AgXToneMapping;
+    case 'neutral':
+      return THREE.NeutralToneMapping;
+    case 'none':
+      return THREE.NoToneMapping;
+    case 'aces':
+    default:
+      return THREE.ACESFilmicToneMapping;
+  }
+}
+
+function toneMappingIndex(mode?: ToneMappingMode): number {
+  switch (mode) {
+    case 'none':
+      return 0;
+    case 'agx':
+      return 2;
+    case 'neutral':
+      return 3;
+    case 'aces':
+    default:
+      return 1;
+  }
+}
+
+function inferImageMime(path: string): string {
+  const lower = path.toLowerCase();
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  return 'image/png';
+}
+
+/**
+ * Lightweight 100% offline procedural IBL light-box generator tailored per mood preset.
+ * Produces distinct PMREM reflections & ambient light color temperature for each preset.
+ */
+function createMoodEnvironment(preset: EnvironmentPreset): THREE.Scene {
+  const envScene = new THREE.Scene();
+
+  const makeBox = (
+    w: number,
+    h: number,
+    d: number,
+    pos: Vec3,
+    color: string,
+    intensity = 1,
+    backSide = false,
+  ) => {
+    const geo = new THREE.BoxGeometry(w, h, d);
+    const col = new THREE.Color(color).multiplyScalar(intensity);
+    const mat = new THREE.MeshBasicMaterial({
+      color: col,
+      side: backSide ? THREE.BackSide : THREE.FrontSide,
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.set(...pos);
+    envScene.add(mesh);
+  };
+
+  if (preset === 'night') {
+    makeBox(30, 20, 30, [0, 5, 0], '#0b1228', 0.8, true);
+    makeBox(14, 0.4, 14, [0, 11, 0], '#94a3b8', 1.2);
+    makeBox(0.4, 7, 10, [-10, 4.5, 3], '#22d3ee', 2.8);
+    makeBox(0.4, 6, 9, [10, 3.8, -3], '#8b5cf6', 2.4);
+    makeBox(8, 3.5, 0.4, [0, 2.5, -11], '#38bdf8', 1.6);
+    makeBox(26, 0.4, 26, [0, -4.5, 0], '#090e1c', 0.6);
+  } else if (preset === 'sunset') {
+    makeBox(30, 20, 30, [0, 5, 0], '#312042', 1.0, true);
+    makeBox(12, 0.4, 12, [0, 12, 0], '#4338ca', 1.1);
+    makeBox(0.4, 6.5, 12, [-10.5, 3.2, 4], '#fde68a', 4.2);
+    makeBox(12, 4.5, 0.4, [2, 2.2, -10.5], '#fb923c', 3.4);
+    makeBox(0.4, 5.5, 10, [10.5, 3.0, 2], '#f43f5e', 2.3);
+    makeBox(26, 0.4, 26, [0, -4.5, 0], '#3d222a', 0.85);
+  } else if (preset === 'dawn') {
+    makeBox(30, 20, 30, [0, 5, 0], '#7c93b8', 1.05, true);
+    makeBox(16, 0.4, 16, [0, 12, 0], '#bae6fd', 2.1);
+    makeBox(0.4, 6, 12, [-10.5, 3.0, 3], '#fed7aa', 3.1);
+    makeBox(11, 4.5, 0.4, [-2, 2.6, -10.5], '#fda4af', 2.5);
+    makeBox(0.4, 5.5, 10, [10.5, 4.5, -2], '#e0f2fe', 1.9);
+    makeBox(26, 0.4, 26, [0, -4.5, 0], '#cbd5e1', 0.9);
+  } else if (preset === 'minimal') {
+    makeBox(30, 20, 30, [0, 5, 0], '#f1f5f9', 1.15, true);
+    makeBox(18, 0.4, 18, [0, 12, 0], '#ffffff', 1.9);
+    makeBox(0.4, 8, 12, [-11, 4, 2], '#ffffff', 1.6);
+    makeBox(0.4, 8, 12, [11, 4, -2], '#f8fafc', 1.4);
+    makeBox(26, 0.4, 26, [0, -4.5, 0], '#e2e8f0', 1.0);
+  } else {
+    // studio: crisp neutral softboxes with subtle warm/cool rim contrast
+    makeBox(30, 20, 30, [0, 5, 0], '#2c3340', 1.0, true);
+    makeBox(14, 0.4, 14, [0, 11.5, 0], '#ffffff', 2.6);
+    makeBox(0.4, 7.5, 11, [-10.5, 4.8, 3.5], '#e6f0ff', 2.4);
+    makeBox(0.4, 6.5, 10, [10.5, 4.0, -2.5], '#fff4e6', 1.9);
+    makeBox(9, 4.5, 0.4, [0, 5.5, 10.5], '#f8fafc', 1.5);
+    makeBox(26, 0.4, 26, [0, -4.5, 0], '#1e2430', 0.75);
+  }
+
+  return envScene;
+}
+
+function disposeSceneMeshes(scene: THREE.Scene) {
+  scene.traverse((child) => {
+    if ((child as THREE.Mesh).isMesh) {
+      const m = child as THREE.Mesh;
+      m.geometry?.dispose();
+      const mats = Array.isArray(m.material) ? m.material : [m.material];
+      for (const mat of mats) mat?.dispose();
+    }
+  });
+}
+
+const DEPTH_PACK_VERT = /* glsl */ `
+varying float vViewZ;
+void main() {
+  vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+  vViewZ = -mvPosition.z;
+  gl_Position = projectionMatrix * mvPosition;
+}
+`;
+
+const DEPTH_PACK_FRAG = /* glsl */ `
+uniform float uNear;
+uniform float uFar;
+varying float vViewZ;
+void main() {
+  float d = clamp((vViewZ - uNear) / max(0.001, uFar - uNear), 0.0, 1.0);
+  float scaled = floor(d * 65535.0 + 0.5);
+  float hi = floor(scaled / 256.0);
+  float lo = scaled - hi * 256.0;
+  gl_FragColor = vec4(hi / 255.0, lo / 255.0, 1.0, 1.0);
+}
+`;
+
+const POST_COMPOSITE_VERT = /* glsl */ `
+varying vec2 vUv;
+void main() {
+  vUv = uv;
+  gl_Position = vec4(position.xy, 0.0, 1.0);
+}
+`;
+
+const POST_COMPOSITE_FRAG = /* glsl */ `
+precision highp float;
+uniform sampler2D tColor;
+uniform sampler2D tDepth;
+uniform vec2 uResolution;
+uniform float uNear;
+uniform float uFar;
+uniform float uAoEnabled;
+uniform float uAoIntensity;
+uniform float uAoRadius;
+uniform float uDofEnabled;
+uniform float uFocusDistance;
+uniform float uAperture;
+uniform float uBloomEnabled;
+uniform float uBloomThreshold;
+uniform float uBloomStrength;
+uniform float uBloomRadius;
+uniform float uVignette;
+uniform float uExposure;
+uniform int uToneMapping;
+varying vec2 vUv;
+
+vec2 readDepth(vec2 uv) {
+  vec4 raw = texture2D(tDepth, clamp(uv, vec2(0.001), vec2(0.999)));
+  float dNorm = (raw.r * 255.0 * 256.0 + raw.g * 255.0) / 65535.0;
+  float viewDepth = uNear + dNorm * (uFar - uNear);
+  return vec2(viewDepth, raw.b > 0.5 ? 1.0 : 0.0);
+}
+
+float ign(vec2 px) {
+  return fract(52.9829189 * fract(dot(px, vec2(0.06711056, 0.00583715))));
+}
+
+vec3 toneMapACES(vec3 x) {
+  x *= 0.6;
+  const float a = 2.51;
+  const float b = 0.03;
+  const float c = 2.43;
+  const float d = 0.59;
+  const float e = 0.14;
+  return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+}
+
+vec3 toneMapNeutral(vec3 color) {
+  const float startCompression = 0.8 - 0.04;
+  const float desaturation = 0.15;
+  float x = min(color.r, min(color.g, color.b));
+  float offset = x < 0.08 ? x - 6.25 * x * x : 0.04;
+  color -= offset;
+  float peak = max(color.r, max(color.g, color.b));
+  if (peak < startCompression) return clamp(color, 0.0, 1.0);
+  const float d = 1.0 - startCompression;
+  float newPeak = 1.0 - d * d / (peak + d - startCompression);
+  color *= newPeak / peak;
+  float g = 1.0 - 1.0 / (desaturation * (peak - newPeak) + 1.0);
+  return clamp(mix(color, vec3(newPeak), g), 0.0, 1.0);
+}
+
+vec3 toneMapAgX(vec3 col) {
+  mat3 agxMat = mat3(
+    0.84247906, 0.04232824, 0.04237565,
+    0.07843360, 0.87846864, 0.07843360,
+    0.07922375, 0.07916613, 0.87914297
+  );
+  mat3 agxInv = mat3(
+    1.19687900, -0.05289685, -0.05297163,
+    -0.09802088, 1.15190313, -0.09804345,
+    -0.09902975, -0.09896118, 1.15107367
+  );
+  vec3 v = max(agxMat * max(col, vec3(0.0)), vec3(1e-6));
+  v = clamp((log2(v) + 12.47393) / 16.5, 0.0, 1.0);
+  vec3 v2 = v * v;
+  vec3 v4 = v2 * v2;
+  v = 15.5 * v4 * v2 - 40.14 * v4 * v + 31.96 * v4 - 6.868 * v2 * v + 0.4298 * v2 + 0.1191 * v - 0.00232;
+  v = clamp(agxInv * v, 0.0, 1.0);
+  return pow(max(v, vec3(0.0)), vec3(2.2));
+}
+
+vec3 linearToSRGB(vec3 lin) {
+  vec3 clamped = clamp(lin, 0.0, 1.0);
+  vec3 lo = clamped * 12.92;
+  vec3 hi = 1.055 * pow(clamped, vec3(1.0 / 2.4)) - 0.055;
+  return mix(lo, hi, step(vec3(0.0031308), clamped));
+}
+
+void main() {
+  vec4 centerSample = texture2D(tColor, vUv);
+  vec3 color = centerSample.rgb;
+  float alpha = centerSample.a;
+  vec2 depthInfo = readDepth(vUv);
+  float centerDepth = depthInfo.x;
+  float isGeo = depthInfo.y;
+  vec2 invRes = 1.0 / max(uResolution, vec2(1.0));
+  float baseAngle = ign(gl_FragCoord.xy) * 6.2831853;
+
+  // 1. Bilateral golden-angle Depth of Field
+  if (uDofEnabled > 0.5 && uAperture > 0.0001) {
+    float centerCoc = clamp(abs(centerDepth - uFocusDistance) * uAperture * 8.0 / max(centerDepth, 0.25), 0.0, 1.0);
+    if (centerCoc > 0.01) {
+      float maxRadiusPx = centerCoc * 14.0;
+      vec3 accum = color;
+      float weightSum = 1.0;
+      for (int i = 0; i < 16; i++) {
+        float fi = float(i);
+        float r = sqrt((fi + 0.5) / 16.0) * maxRadiusPx;
+        float ang = fi * 2.39996323 + baseAngle;
+        vec2 suv = clamp(vUv + vec2(cos(ang), sin(ang)) * r * invRes, vec2(0.001), vec2(0.999));
+        vec2 sd = readDepth(suv);
+        float tapCoc = clamp(abs(sd.x - uFocusDistance) * uAperture * 8.0 / max(sd.x, 0.25), 0.0, 1.0);
+        float depthWeight = 1.0 / (1.0 + abs(sd.x - centerDepth) * 1.4);
+        float fgGuard = (sd.x < centerDepth - 0.15) ? tapCoc : 1.0;
+        float w = mix(0.25, 1.0, depthWeight) * clamp(fgGuard, 0.15, 1.0);
+        accum += texture2D(tColor, suv).rgb * w;
+        weightSum += w;
+      }
+      color = accum / max(weightSum, 0.001);
+    }
+  }
+
+  // 2. 16-pair slope-canceling Contact AO (geometry pixels only; sky/background untouched)
+  if (uAoEnabled > 0.5 && uAoIntensity > 0.001 && isGeo > 0.5) {
+    float radPx = clamp((uAoRadius * 160.0) / max(centerDepth, 0.35), 2.0, 34.0);
+    float occ = 0.0;
+    for (int i = 0; i < 16; i++) {
+      float fi = float(i);
+      float r = sqrt((fi + 0.5) / 16.0) * radPx;
+      float ang = fi * 2.39996323 + baseAngle;
+      vec2 off = vec2(cos(ang), sin(ang)) * r * invRes;
+      vec2 d1 = readDepth(vUv + off);
+      vec2 d2 = readDepth(vUv - off);
+      float diff1 = centerDepth - d1.x;
+      float diff2 = centerDepth - d2.x;
+      float w1 = d1.y * smoothstep(uAoRadius * 2.0, 0.0, abs(diff1));
+      float w2 = d2.y * smoothstep(uAoRadius * 2.0, 0.0, abs(diff2));
+      // Opposite-side sum cancels linear surface slope while preserving concave corners & contacts
+      float concavity = max(0.0, (diff1 * w1 + diff2 * w2) - 0.015 * uAoRadius);
+      occ += clamp(concavity / max(0.05, uAoRadius * 0.6), 0.0, 1.0);
+    }
+    float ao = 1.0 - clamp((occ / 16.0) * uAoIntensity, 0.0, 0.82);
+    color *= ao;
+  }
+
+  // 3. Threshold Bloom
+  if (uBloomEnabled > 0.5 && uBloomStrength > 0.001) {
+    float bRadPx = clamp(uBloomRadius * 24.0, 2.0, 48.0);
+    vec3 bloomAccum = vec3(0.0);
+    float bWeightSum = 0.0;
+    for (int i = 0; i < 12; i++) {
+      float fi = float(i);
+      float ring = (i < 6) ? 0.45 : 1.0;
+      float ang = (fi * 1.04719755) + baseAngle * 0.5 + (i >= 6 ? 0.5235987 : 0.0);
+      vec2 suv = clamp(vUv + vec2(cos(ang), sin(ang)) * (bRadPx * ring) * invRes, vec2(0.001), vec2(0.999));
+      vec3 tap = texture2D(tColor, suv).rgb;
+      float luma = dot(tap, vec3(0.2126, 0.7152, 0.0722));
+      float contrib = max(0.0, luma - uBloomThreshold) / max(luma, 0.001);
+      float w = (i < 6) ? 1.0 : 0.55;
+      bloomAccum += tap * contrib * w;
+      bWeightSum += w;
+    }
+    color += (bloomAccum / max(bWeightSum, 0.001)) * uBloomStrength;
+  }
+
+  // 4. Exposure, Vignette, Tone Mapping & sRGB encoding
+  if (uToneMapping != 0 || isGeo > 0.5) {
+    color *= uExposure;
+  }
+  if (uVignette > 0.001 && alpha > 0.001) {
+    float dist = length((vUv - 0.5) * 2.0);
+    float vig = 1.0 - uVignette * smoothstep(0.4, 1.25, dist);
+    color *= vig;
+  }
+
+  if (uToneMapping == 1) {
+    color = toneMapACES(color);
+  } else if (uToneMapping == 2) {
+    color = toneMapAgX(color);
+  } else if (uToneMapping == 3) {
+    color = toneMapNeutral(color);
+  } else {
+    color = clamp(color, 0.0, 1.0);
+  }
+
+  gl_FragColor = vec4(linearToSRGB(color), alpha);
+}
+`;
 
 function round3(n: number): number {
   return Math.round(n * 1000) / 1000;
@@ -273,6 +625,7 @@ function buildGeometry(obj: Scene3DObject): THREE.BufferGeometry {
     case 'torusKnot':
       return new THREE.TorusKnotGeometry(g.radius ?? 0.5, g.tube ?? 0.16, 120, 24);
     case 'plane':
+    case 'photoPlate':
       return new THREE.PlaneGeometry(g.width ?? 1, g.height ?? 1);
     case 'capsule':
       return new THREE.CapsuleGeometry(g.radius ?? 0.3, g.length ?? 0.4, 12, 24);
@@ -344,7 +697,7 @@ function buildGeometry(obj: Scene3DObject): THREE.BufferGeometry {
       return new THREE.TubeGeometry(
         curve,
         Math.min(128, Math.max(8, Math.round(g.segments ?? 48))),
-        g.radius ?? 0.03,
+        Math.min(500, Math.max(0.001, g.radius ?? 0.03)),
         16,
         Boolean(g.closed),
       );
@@ -367,7 +720,10 @@ export class Stage3DEngine {
   private readonly transform: TransformControls;
   private readonly transformHelper: THREE.Object3D;
   private readonly pmrem: THREE.PMREMGenerator;
-  private readonly envRT: THREE.WebGLRenderTarget;
+  private envRT: THREE.WebGLRenderTarget;
+  private currentIblKey = '';
+  private hdrLoadSeq = 0;
+  private readonly rgbeLoader = new RGBELoader();
   private readonly contentGroup = new THREE.Group();
   private readonly lightsGroup = new THREE.Group();
   private readonly helpersGroup = new THREE.Group();
@@ -377,10 +733,32 @@ export class Stage3DEngine {
   private readonly interactionTargets = new Map<string, number>();
   private readonly gltfLoader = new GLTFLoader();
   private readonly glbCache = new Map<string, ArrayBuffer>();
+  private readonly assetBufferCache = new Map<string, ArrayBuffer>();
+  private readonly textureCache = new Map<string, { texture: THREE.Texture; blobUrl: string | null }>();
+  private readonly pendingAssetLoads = new Set<Promise<void>>();
+  private readonly assetStatuses = new Map<string, AssetLoadStatus>();
   private readonly raycaster = new THREE.Raycaster();
   private readonly pointerDownPos = new THREE.Vector2();
   private readonly tempColorA = new THREE.Color();
   private readonly tempColorB = new THREE.Color();
+  private readonly tempVecA = new THREE.Vector3();
+  private readonly tempVecB = new THREE.Vector3();
+
+  // Unified WebGL2 post-processing composer (zero external deps, strict CSP)
+  private readonly depthPackMaterial: THREE.ShaderMaterial;
+  private readonly postScene: THREE.Scene;
+  private readonly postCamera: THREE.OrthographicCamera;
+  private readonly postQuadGeo: THREE.PlaneGeometry;
+  private readonly postMaterial: THREE.ShaderMaterial;
+  private postColorRT: THREE.WebGLRenderTarget | null = null;
+  private postDepthRT: THREE.WebGLRenderTarget | null = null;
+  private postRtWidth = 0;
+  private postRtHeight = 0;
+  private readonly supportsHalfFloatRT: boolean;
+  private cinemaSettled = true;
+  private cinemaSettleTimer: ReturnType<typeof setTimeout> | null = null;
+  private evaluatedFocusDistance: number | undefined = undefined;
+  private evaluatedAperture: number | undefined = undefined;
 
   private gridHelper: THREE.Object3D | null = null;
   private floorMesh: THREE.Mesh | null = null;
@@ -431,15 +809,67 @@ export class Stage3DEngine {
     this.renderer.domElement.style.height = '100%';
     container.appendChild(this.renderer.domElement);
 
+    const gl = this.renderer.getContext();
+    this.supportsHalfFloatRT = Boolean(
+      this.renderer.capabilities.isWebGL2 &&
+        (gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float')),
+    );
+
     this.scene = new THREE.Scene();
     this.scene.add(this.helpersGroup);
     this.scene.add(this.lightsGroup);
     this.scene.add(this.contentGroup);
 
-    // Offline studio reflections via Three.js procedural RoomEnvironment (zero CDN requests)
+    // Offline multi-mood procedural IBL reflections (zero CDN requests)
     this.pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.envRT = this.pmrem.fromScene(new RoomEnvironment(), 0.04);
+    this.pmrem.compileEquirectangularShader();
+    this.envRT = this.bakeMoodEnvironment('studio');
+    this.currentIblKey = 'preset:studio';
     this.scene.environment = this.envRT.texture;
+
+    // Self-contained post-processing composer resources
+    this.depthPackMaterial = new THREE.ShaderMaterial({
+      uniforms: {
+        uNear: { value: 0.12 },
+        uFar: { value: 300 },
+      },
+      vertexShader: DEPTH_PACK_VERT,
+      fragmentShader: DEPTH_PACK_FRAG,
+      side: THREE.DoubleSide,
+    });
+    this.postScene = new THREE.Scene();
+    this.postCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    this.postQuadGeo = new THREE.PlaneGeometry(2, 2);
+    this.postMaterial = new THREE.ShaderMaterial({
+      uniforms: {
+        tColor: { value: null },
+        tDepth: { value: null },
+        uResolution: { value: new THREE.Vector2(1, 1) },
+        uNear: { value: 0.12 },
+        uFar: { value: 300 },
+        uAoEnabled: { value: 0 },
+        uAoIntensity: { value: 0.45 },
+        uAoRadius: { value: 0.5 },
+        uDofEnabled: { value: 0 },
+        uFocusDistance: { value: 6 },
+        uAperture: { value: 0.02 },
+        uBloomEnabled: { value: 0 },
+        uBloomThreshold: { value: 0.85 },
+        uBloomStrength: { value: 0.35 },
+        uBloomRadius: { value: 0.5 },
+        uVignette: { value: 0 },
+        uExposure: { value: 1 },
+        uToneMapping: { value: 1 },
+      },
+      vertexShader: POST_COMPOSITE_VERT,
+      fragmentShader: POST_COMPOSITE_FRAG,
+      depthTest: false,
+      depthWrite: false,
+      transparent: true,
+    });
+    const postQuad = new THREE.Mesh(this.postQuadGeo, this.postMaterial);
+    postQuad.frustumCulled = false;
+    this.postScene.add(postQuad);
 
     // Under strict HOSTED_FRAME_CSP (`connect-src 'self'; img-src 'self' data: blob:`),
     // Three.js ImageBitmapLoader's `fetch(blob:...)` is blocked by `connect-src`.
@@ -469,10 +899,12 @@ export class Stage3DEngine {
     this.orbit.addEventListener('start', () => {
       this.isOrbiting = true;
       this.cameraTransition = null;
+      this.markCinemaInteractive();
       this.callbacks.onDragStateChange?.(true);
     });
     this.orbit.addEventListener('end', () => {
       this.isOrbiting = false;
+      this.scheduleCinemaSettle();
       this.callbacks.onDragStateChange?.(this.isDraggingGizmo);
       if (!this.exporting) {
         this.callbacks.onCameraCommit?.(
@@ -492,6 +924,8 @@ export class Stage3DEngine {
       const dragging = Boolean((event as { value?: unknown }).value);
       this.isDraggingGizmo = dragging;
       this.orbit.enabled = !dragging;
+      if (dragging) this.markCinemaInteractive();
+      else this.scheduleCinemaSettle();
       this.callbacks.onDragStateChange?.(dragging || this.isOrbiting);
       if (!dragging && this.selectedId) {
         const { objectId, subNodeName } = splitTargetId(this.selectedId);
@@ -539,7 +973,60 @@ export class Stage3DEngine {
     this.resizeObserver.observe(container);
 
     this.lastTickMs = performance.now();
-    this.loop(this.lastTickMs);
+    if (callbacks.autoStartLoop !== false) {
+      this.loop(this.lastTickMs);
+    }
+  }
+
+  private bakeMoodEnvironment(preset: EnvironmentPreset): THREE.WebGLRenderTarget {
+    const moodScene = createMoodEnvironment(preset);
+    const rt = this.pmrem.fromScene(moodScene, 0.04);
+    disposeSceneMeshes(moodScene);
+    return rt;
+  }
+
+  private markCinemaInteractive() {
+    this.cinemaSettled = false;
+    if (this.cinemaSettleTimer !== null) {
+      clearTimeout(this.cinemaSettleTimer);
+      this.cinemaSettleTimer = null;
+    }
+  }
+
+  private scheduleCinemaSettle() {
+    if (this.cinemaSettleTimer !== null) {
+      clearTimeout(this.cinemaSettleTimer);
+    }
+    this.cinemaSettleTimer = setTimeout(() => {
+      this.cinemaSettleTimer = null;
+      this.cinemaSettled = true;
+      if (!this.disposed && !this.exporting) {
+        this.renderCurrentFrame();
+      }
+    }, 200);
+  }
+
+  private trackAssetPromise(promise: Promise<void>) {
+    this.pendingAssetLoads.add(promise);
+    void promise.finally(() => {
+      this.pendingAssetLoads.delete(promise);
+    });
+  }
+
+  private setAssetStatus(key: string, status: AssetLoadStatus) {
+    this.assetStatuses.set(key, status);
+    this.callbacks.onAssetStatusChange?.(this.getAssetStatuses());
+  }
+
+  getAssetStatuses(): AssetLoadStatus[] {
+    return [...this.assetStatuses.values()];
+  }
+
+  /** Wait until all in-flight GLB, texture, and HDR asset loads have settled. */
+  async waitReady(): Promise<void> {
+    while (this.pendingAssetLoads.size > 0) {
+      await Promise.allSettled([...this.pendingAssetLoads]);
+    }
   }
 
   setOnTimeUpdate(fn: (t: number) => void) {
@@ -551,9 +1038,12 @@ export class Stage3DEngine {
     this.lastTickMs = performance.now();
   }
 
-  setTime(seconds: number) {
+  setTime(seconds: number, allowCameraTrack = false) {
     this.currentTime = Math.max(0, seconds);
-    this.applyFrame(this.currentTime, false);
+    this.applyFrame(this.currentTime, allowCameraTrack);
+    if (!this.exporting) {
+      this.renderCurrentFrame();
+    }
     this.onTimeUpdate?.(this.currentTime);
   }
 
@@ -832,6 +1322,119 @@ export class Stage3DEngine {
     return doc.background;
   }
 
+  private async readWorkspaceBuffer(assetPath: string, preferGlbCallback = false): Promise<ArrayBuffer> {
+    if (preferGlbCallback) {
+      const cachedGlb = this.glbCache.get(assetPath);
+      if (cachedGlb) return cachedGlb;
+    }
+    const cached = this.assetBufferCache.get(assetPath);
+    if (cached) return cached;
+
+    let buf: ArrayBuffer | null = null;
+    if (preferGlbCallback && this.callbacks.loadWorkspaceGlb) {
+      buf = await this.callbacks.loadWorkspaceGlb(assetPath);
+    } else if (this.callbacks.loadWorkspaceAsset) {
+      buf = await this.callbacks.loadWorkspaceAsset(assetPath);
+    } else if (preferGlbCallback && !assetPath.includes('://')) {
+      const res = await fetch(assetPath);
+      if (!res.ok) throw new Error(`HTTP ${res.status} loading ${assetPath}`);
+      buf = await res.arrayBuffer();
+    } else if (!assetPath.includes('://')) {
+      const res = await fetch(assetPath);
+      if (!res.ok) throw new Error(`HTTP ${res.status} loading ${assetPath}`);
+      buf = await res.arrayBuffer();
+    } else {
+      throw new Error(`No workspace loader available for ${assetPath}`);
+    }
+
+    if (preferGlbCallback) this.glbCache.set(assetPath, buf);
+    else this.assetBufferCache.set(assetPath, buf);
+    return buf;
+  }
+
+  private updateEnvironmentIbl(doc: Scene3DDocument) {
+    const hdrPath = doc.environment.hdrPath || null;
+    const desiredKey = hdrPath ? `hdr:${hdrPath}` : `preset:${doc.environment.preset}`;
+    if (desiredKey === this.currentIblKey) return;
+
+    if (!hdrPath) {
+      this.currentIblKey = desiredKey;
+      const nextRT = this.bakeMoodEnvironment(doc.environment.preset);
+      const prevRT = this.envRT;
+      this.envRT = nextRT;
+      this.scene.environment = nextRT.texture;
+      prevRT.dispose();
+      // Clear any previous HDR status entries
+      let removed = false;
+      for (const k of [...this.assetStatuses.keys()]) {
+        if (k.startsWith('hdr:')) {
+          this.assetStatuses.delete(k);
+          removed = true;
+        }
+      }
+      if (removed) this.callbacks.onAssetStatusChange?.(this.getAssetStatuses());
+      return;
+    }
+
+    // Bake matching procedural mood immediately as fallback while HDR loads
+    const fallbackRT = this.bakeMoodEnvironment(doc.environment.preset);
+    const oldRT = this.envRT;
+    this.envRT = fallbackRT;
+    this.scene.environment = fallbackRT.texture;
+    oldRT.dispose();
+
+    this.currentIblKey = desiredKey;
+    const seq = ++this.hdrLoadSeq;
+    const statusKey = `hdr:env:${hdrPath}`;
+    this.setAssetStatus(statusKey, { path: hdrPath, kind: 'hdr', status: 'loading' });
+
+    const task = (async () => {
+      try {
+        const buffer = await this.readWorkspaceBuffer(hdrPath, false);
+        if (this.disposed || seq !== this.hdrLoadSeq) return;
+        this.rgbeLoader.setDataType(this.supportsHalfFloatRT ? THREE.HalfFloatType : THREE.FloatType);
+        const parsed = this.rgbeLoader.parse(buffer.slice(0));
+        const tex = new THREE.DataTexture(
+          parsed.data,
+          parsed.width,
+          parsed.height,
+          THREE.RGBAFormat,
+          parsed.type,
+        );
+        tex.mapping = THREE.EquirectangularReflectionMapping;
+        tex.minFilter = THREE.LinearFilter;
+        tex.magFilter = THREE.LinearFilter;
+        tex.flipY = true;
+        tex.needsUpdate = true;
+        const nextRT = this.pmrem.fromEquirectangular(tex);
+        tex.dispose();
+        if (this.disposed || seq !== this.hdrLoadSeq) {
+          nextRT.dispose();
+          return;
+        }
+        const prev = this.envRT;
+        this.envRT = nextRT;
+        this.scene.environment = nextRT.texture;
+        prev.dispose();
+        this.setAssetStatus(statusKey, { path: hdrPath, kind: 'hdr', status: 'ready' });
+        if (!this.exporting) this.renderCurrentFrame();
+      } catch (err) {
+        if (this.disposed || seq !== this.hdrLoadSeq) return;
+        const msg = err instanceof Error ? err.message : String(err);
+        this.setAssetStatus(statusKey, { path: hdrPath, kind: 'hdr', status: 'error', error: msg });
+      }
+    })();
+    this.trackAssetPromise(task);
+  }
+
+  private resolveEffectiveExposure(doc: Scene3DDocument): number {
+    const gradeExp = doc.render?.grade?.exposure ?? 1.0;
+    if (doc.environment.toneMapping === 'none') {
+      return gradeExp;
+    }
+    return (ENV_EXPOSURE[doc.environment.preset] ?? 1.0) * (doc.environment.envIntensity || 0.85) * gradeExp;
+  }
+
   private applyBackgroundAndHelpers(doc: Scene3DDocument) {
     const effectiveBg = this.resolveEffectiveBackground(doc);
     if (effectiveBg === 'transparent') {
@@ -842,7 +1445,10 @@ export class Stage3DEngine {
       this.renderer.setClearColor(effectiveBg, 1);
     }
 
-    this.renderer.toneMappingExposure = (ENV_EXPOSURE[doc.environment.preset] ?? 1.0) * (doc.environment.envIntensity || 0.85);
+    this.renderer.toneMapping = resolveToneMapping(doc.environment.toneMapping);
+    this.renderer.toneMappingExposure = this.resolveEffectiveExposure(doc);
+    this.updateEnvironmentIbl(doc);
+
     if (effectiveBg === 'transparent') {
       this.scene.fog = null;
     } else if (doc.environment.fog) {
@@ -930,7 +1536,12 @@ export class Stage3DEngine {
       }
     }
 
-    const envKey = JSON.stringify({ bg: doc.background, env: doc.environment, theme: this.hostTheme });
+    const envKey = JSON.stringify({
+      bg: doc.background,
+      env: doc.environment,
+      gradeExp: doc.render?.grade?.exposure ?? 1,
+      theme: this.hostTheme,
+    });
     if (envKey !== this.lastEnvKey) {
       this.lastEnvKey = envKey;
       this.applyBackgroundAndHelpers(doc);
@@ -951,32 +1562,40 @@ export class Stage3DEngine {
           if (lightSpec.position) pl.position.set(...lightSpec.position);
           pl.castShadow = Boolean(lightSpec.castShadow);
           if (pl.castShadow) {
-            pl.shadow.bias = -0.0005;
+            pl.shadow.bias = lightSpec.shadowBias ?? -0.0005;
             pl.shadow.normalBias = 0.02;
           }
           light = pl;
         } else if (lightSpec.type === 'spot') {
           const sl = new THREE.SpotLight(lightSpec.color, lightSpec.intensity * 12, 50, Math.PI / 5, 0.35);
           if (lightSpec.position) sl.position.set(...lightSpec.position);
+          const spotTarget = lightSpec.target ?? [0, 0, 0];
+          sl.target.position.set(...spotTarget);
+          this.lightsGroup.add(sl.target);
           sl.castShadow = Boolean(lightSpec.castShadow);
           if (sl.castShadow) {
-            sl.shadow.bias = -0.0005;
+            sl.shadow.bias = lightSpec.shadowBias ?? -0.0005;
             sl.shadow.normalBias = 0.02;
           }
           light = sl;
         } else {
           const dl = new THREE.DirectionalLight(lightSpec.color, lightSpec.intensity);
           if (lightSpec.position) dl.position.set(...lightSpec.position);
+          if (lightSpec.target) {
+            dl.target.position.set(...lightSpec.target);
+            this.lightsGroup.add(dl.target);
+          }
           dl.castShadow = Boolean(lightSpec.castShadow);
           if (dl.castShadow) {
+            const extent = lightSpec.shadowExtent ?? 16;
             dl.shadow.mapSize.set(2048, 2048);
             dl.shadow.camera.near = 0.5;
-            dl.shadow.camera.far = 60;
-            dl.shadow.camera.left = -16;
-            dl.shadow.camera.right = 16;
-            dl.shadow.camera.top = 16;
-            dl.shadow.camera.bottom = -16;
-            dl.shadow.bias = -0.0003;
+            dl.shadow.camera.far = Math.max(60, extent * 3.5);
+            dl.shadow.camera.left = -extent;
+            dl.shadow.camera.right = extent;
+            dl.shadow.camera.top = extent;
+            dl.shadow.camera.bottom = -extent;
+            dl.shadow.bias = lightSpec.shadowBias ?? -0.0003;
             dl.shadow.normalBias = 0.025;
           }
           light = dl;
@@ -1007,6 +1626,15 @@ export class Stage3DEngine {
         rt.mixer?.stopAllAction();
       }
       this.glbRuntimes.clear();
+      // Reset object-scoped asset statuses before rebuilding
+      let statusChanged = false;
+      for (const k of [...this.assetStatuses.keys()]) {
+        if (!k.startsWith('hdr:')) {
+          this.assetStatuses.delete(k);
+          statusChanged = true;
+        }
+      }
+      if (statusChanged) this.callbacks.onAssetStatusChange?.(this.getAssetStatuses());
 
       for (const objSpec of doc.objects) {
         const node = this.createObjectNode(objSpec);
@@ -1053,6 +1681,9 @@ export class Stage3DEngine {
     if (rebuiltObjects) {
       this.resolveCoplanarDepthOffsets(doc);
     }
+    if (!this.exporting) {
+      this.renderCurrentFrame();
+    }
   }
 
   /**
@@ -1089,7 +1720,12 @@ export class Stage3DEngine {
       const gy = geoBox ? (geoBox.max.y - geoBox.min.y) * Math.abs(localScale.y) : size.y;
       const gz = geoBox ? (geoBox.max.z - geoBox.min.z) * Math.abs(localScale.z) : size.z;
       const minDim = Math.min(gx, gy, gz);
-      const isPlanar = spec.type === 'plane' || spec.type === 'ring' || spec.type === 'badge' || minDim < 0.08;
+      const isPlanar =
+        spec.type === 'plane' ||
+        spec.type === 'photoPlate' ||
+        spec.type === 'ring' ||
+        spec.type === 'badge' ||
+        minDim < 0.08;
       entries.push({ index: i, mesh, box, surfaceArea, minDim, isPlanar });
     }
 
@@ -1177,6 +1813,106 @@ export class Stage3DEngine {
     }
   }
 
+  private loadImageElement(src: string): Promise<HTMLImageElement> {
+    return new Promise<HTMLImageElement>((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => reject(new Error(`Failed to decode texture image: ${src.slice(0, 120)}`));
+      img.src = src;
+    });
+  }
+
+  private async resolveTexture(
+    source: string,
+    isColorMap: boolean,
+    uvRepeat?: [number, number],
+    uvOffset?: [number, number],
+    clampToEdge = false,
+  ): Promise<THREE.Texture> {
+    const cacheKey = `${source}|${isColorMap ? 'srgb' : 'lin'}|${clampToEdge ? 'clamp' : 'rep'}|${uvRepeat?.join(',') ?? ''}|${uvOffset?.join(',') ?? ''}`;
+    const existing = this.textureCache.get(cacheKey);
+    if (existing) return existing.texture;
+
+    let blobUrl: string | null = null;
+    let img: HTMLImageElement;
+    if (source.startsWith('data:image/')) {
+      img = await this.loadImageElement(source);
+    } else {
+      const buffer = await this.readWorkspaceBuffer(source, false);
+      const blob = new Blob([buffer], { type: inferImageMime(source) });
+      blobUrl = URL.createObjectURL(blob);
+      try {
+        img = await this.loadImageElement(blobUrl);
+      } catch (err) {
+        URL.revokeObjectURL(blobUrl);
+        throw err;
+      }
+    }
+
+    const texture = new THREE.Texture(img);
+    texture.colorSpace = isColorMap ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    const wrap = clampToEdge && !uvRepeat && !uvOffset ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
+    texture.wrapS = wrap;
+    texture.wrapT = wrap;
+    if (uvRepeat) texture.repeat.set(uvRepeat[0], uvRepeat[1]);
+    if (uvOffset) texture.offset.set(uvOffset[0], uvOffset[1]);
+    texture.anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
+    texture.needsUpdate = true;
+    texture.userData.pi3dCachedTexture = true;
+
+    this.textureCache.set(cacheKey, { texture, blobUrl });
+    return texture;
+  }
+
+  private attachMaterialTexture(
+    material: THREE.MeshPhysicalMaterial | THREE.MeshBasicMaterial,
+    slot: 'map' | 'normalMap' | 'roughnessMap' | 'metalnessMap' | 'aoMap' | 'emissiveMap',
+    source: string,
+    uvRepeat: [number, number] | undefined,
+    uvOffset: [number, number] | undefined,
+    objectId: string,
+    clampToEdge = false,
+  ) {
+    const isColorMap = slot === 'map' || slot === 'emissiveMap';
+    const statusKey = `texture:${objectId}:${slot}:${source}`;
+    this.setAssetStatus(statusKey, {
+      path: source.startsWith('data:') ? `${objectId}.${slot}` : source,
+      kind: 'texture',
+      status: 'loading',
+      objectId,
+    });
+    const task = (async () => {
+      try {
+        const tex = await this.resolveTexture(source, isColorMap, uvRepeat, uvOffset, clampToEdge);
+        if (this.disposed) return;
+        if (slot === 'map') {
+          material.map = tex;
+        } else if ('normalMap' in material) {
+          material[slot] = tex;
+        }
+        material.needsUpdate = true;
+        this.setAssetStatus(statusKey, {
+          path: source.startsWith('data:') ? `${objectId}.${slot}` : source,
+          kind: 'texture',
+          status: 'ready',
+          objectId,
+        });
+        if (!this.exporting) this.renderCurrentFrame();
+      } catch (err) {
+        if (this.disposed) return;
+        const msg = err instanceof Error ? err.message : String(err);
+        this.setAssetStatus(statusKey, {
+          path: source.startsWith('data:') ? `${objectId}.${slot}` : source,
+          kind: 'texture',
+          status: 'error',
+          error: msg,
+          objectId,
+        });
+      }
+    })();
+    this.trackAssetPromise(task);
+  }
+
   private createObjectNode(spec: Scene3DObject): THREE.Object3D {
     if (spec.type === 'group') {
       const group = new THREE.Group();
@@ -1197,14 +1933,30 @@ export class Stage3DEngine {
       );
       holder.add(placeholder);
       const assetPath = spec.geometry?.assetPath;
-      if (assetPath && this.callbacks.loadWorkspaceGlb) {
-        void this.mountGlbIntoHolder(holder, placeholder, assetPath, spec.id);
+      if (assetPath) {
+        this.trackAssetPromise(this.mountGlbIntoHolder(holder, placeholder, assetPath, spec.id));
+      } else {
+        this.setAssetStatus(`glb:${spec.id}:missing`, {
+          path: '(missing assetPath)',
+          kind: 'glb',
+          status: 'error',
+          error: 'GLB object is missing geometry.assetPath',
+          objectId: spec.id,
+        });
       }
       return holder;
     }
 
     const geometry = buildGeometry(spec);
+    if (!geometry.attributes.uv1 && geometry.attributes.uv) {
+      geometry.setAttribute('uv1', geometry.attributes.uv);
+    }
+
     let material: THREE.Material | THREE.Material[];
+    const matSpec = spec.material ?? {};
+    const opacity = matSpec.opacity ?? 1;
+    const isTransparent = opacity < 1 || (matSpec.transmission ?? 0) > 0;
+    const depthWrite = typeof matSpec.depthWrite === 'boolean' ? matSpec.depthWrite : !isTransparent;
 
     if (spec.type === 'badge') {
       const tex = createBadgeTexture(spec.geometry);
@@ -1217,14 +1969,64 @@ export class Stage3DEngine {
         map: tex,
         roughness: 0.28,
         metalness: 0.1,
-        transparent: (spec.material?.opacity ?? 1) < 1,
-        opacity: spec.material?.opacity ?? 1,
+        transparent: opacity < 1,
+        opacity,
+        depthWrite,
       });
       material = [sideMat, sideMat, sideMat, sideMat, faceMat, faceMat];
+    } else if (spec.type === 'photoPlate') {
+      const unlit = spec.geometry?.unlit !== false;
+      const plateSrc = spec.geometry?.imageSrc || matSpec.map;
+      if (unlit) {
+        const basicMat = new THREE.MeshBasicMaterial({
+          color: matSpec.color ?? '#ffffff',
+          transparent: isTransparent,
+          opacity,
+          depthWrite,
+          alphaTest: matSpec.alphaTest ?? 0,
+          blending: matSpec.blending === 'additive' ? THREE.AdditiveBlending : THREE.NormalBlending,
+          wireframe: Boolean(matSpec.wireframe),
+          side: THREE.DoubleSide,
+          toneMapped: false,
+          fog: false,
+        });
+        basicMat.visible = opacity > 0.0001;
+        if (plateSrc) {
+          this.attachMaterialTexture(basicMat, 'map', plateSrc, matSpec.uvRepeat, matSpec.uvOffset, spec.id, true);
+        }
+        material = basicMat;
+      } else {
+        const physMat = new THREE.MeshPhysicalMaterial({
+          color: matSpec.color ?? '#ffffff',
+          metalness: matSpec.metalness ?? 0,
+          roughness: matSpec.roughness ?? 0.85,
+          clearcoat: matSpec.clearcoat ?? 0,
+          clearcoatRoughness: matSpec.clearcoatRoughness ?? 0.1,
+          emissive: matSpec.emissive ?? '#000000',
+          emissiveIntensity: matSpec.emissiveIntensity ?? 0,
+          envMapIntensity: matSpec.envMapIntensity ?? 1,
+          transparent: isTransparent,
+          opacity,
+          depthWrite,
+          alphaTest: matSpec.alphaTest ?? 0,
+          blending: matSpec.blending === 'additive' ? THREE.AdditiveBlending : THREE.NormalBlending,
+          wireframe: Boolean(matSpec.wireframe),
+          side: THREE.DoubleSide,
+        });
+        physMat.visible = opacity > 0.0001;
+        if (plateSrc) {
+          this.attachMaterialTexture(physMat, 'map', plateSrc, matSpec.uvRepeat, matSpec.uvOffset, spec.id, true);
+        }
+        for (const slot of ['normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'emissiveMap'] as const) {
+          const src = matSpec[slot];
+          if (src) {
+            this.attachMaterialTexture(physMat, slot, src, matSpec.uvRepeat, matSpec.uvOffset, spec.id, true);
+          }
+        }
+        material = physMat;
+      }
     } else {
-      const matSpec = spec.material ?? {};
-      const opacity = matSpec.opacity ?? 1;
-      material = new THREE.MeshPhysicalMaterial({
+      const physMat = new THREE.MeshPhysicalMaterial({
         color: matSpec.color ?? '#6366f1',
         metalness: matSpec.metalness ?? 0.25,
         roughness: matSpec.roughness ?? 0.35,
@@ -1232,81 +2034,111 @@ export class Stage3DEngine {
         clearcoatRoughness: matSpec.clearcoatRoughness ?? 0.1,
         emissive: matSpec.emissive ?? '#000000',
         emissiveIntensity: matSpec.emissiveIntensity ?? 0,
-        transparent: opacity < 1,
+        sheen: matSpec.sheen ?? 0,
+        sheenRoughness: matSpec.sheenRoughness ?? 1,
+        sheenColor: new THREE.Color(matSpec.sheenColor ?? '#ffffff'),
+        transmission: matSpec.transmission ?? 0,
+        ior: matSpec.ior ?? 1.5,
+        thickness: matSpec.thickness ?? 0,
+        envMapIntensity: matSpec.envMapIntensity ?? 1,
+        transparent: isTransparent,
         opacity,
+        depthWrite,
+        alphaTest: matSpec.alphaTest ?? 0,
+        blending: matSpec.blending === 'additive' ? THREE.AdditiveBlending : THREE.NormalBlending,
         wireframe: Boolean(matSpec.wireframe),
         side: spec.type === 'plane' || spec.type === 'ring' ? THREE.DoubleSide : THREE.FrontSide,
       });
+      for (const slot of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'emissiveMap'] as const) {
+        const src = matSpec[slot];
+        if (src) {
+          this.attachMaterialTexture(physMat, slot, src, matSpec.uvRepeat, matSpec.uvOffset, spec.id);
+        }
+      }
+      material = physMat;
     }
 
     const mesh = new THREE.Mesh(geometry, material);
     mesh.position.set(...spec.position);
     mesh.rotation.set(...spec.rotation);
     mesh.scale.set(...spec.scale);
-    mesh.castShadow = spec.castShadow ?? (spec.type !== 'plane' && spec.type !== 'ring');
-    mesh.receiveShadow = spec.receiveShadow !== false;
+    mesh.castShadow = spec.castShadow ?? (spec.type !== 'plane' && spec.type !== 'photoPlate' && spec.type !== 'ring');
+    mesh.receiveShadow =
+      spec.receiveShadow !== undefined
+        ? spec.receiveShadow
+        : !(spec.type === 'photoPlate' && spec.geometry?.unlit !== false);
+    mesh.renderOrder = matSpec.renderOrder ?? (isTransparent ? 1 : 0);
     return mesh;
   }
 
   private async mountGlbIntoHolder(holder: THREE.Group, placeholder: THREE.Mesh, assetPath: string, objectId: string) {
+    const statusKey = `glb:${objectId}:${assetPath}`;
+    this.setAssetStatus(statusKey, { path: assetPath, kind: 'glb', status: 'loading', objectId });
     try {
-      let buffer = this.glbCache.get(assetPath);
-      if (!buffer && this.callbacks.loadWorkspaceGlb) {
-        buffer = await this.callbacks.loadWorkspaceGlb(assetPath);
-        this.glbCache.set(assetPath, buffer);
-      }
-      if (!buffer || this.disposed) return;
-      this.gltfLoader.parse(
-        buffer.slice(0),
-        '',
-        (gltf) => {
-          if (this.disposed || this.objectMap.get(objectId) !== holder) return;
-          holder.remove(placeholder);
-          const clips = gltf.animations ?? [];
-          const { subNodes, meta } = indexGlbNodes(gltf.scene, clips, objectId);
-          gltf.scene.traverse((child) => {
-            child.userData.sceneObjectId = objectId;
-            if ((child as THREE.Mesh).isMesh) {
-              const mesh = child as THREE.Mesh;
-              mesh.castShadow = true;
-              mesh.receiveShadow = true;
-              const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-              for (const mat of mats) {
-                if (mat && 'color' in mat && (mat as THREE.MeshStandardMaterial).color) {
-                  mat.userData.baseColorHex = (mat as THREE.MeshStandardMaterial).color.getHex();
-                }
-                if (mat && 'emissive' in mat && (mat as THREE.MeshStandardMaterial).emissive) {
-                  mat.userData.baseEmissiveHex = (mat as THREE.MeshStandardMaterial).emissive.getHex();
-                  mat.userData.baseEmissiveIntensity = (mat as THREE.MeshStandardMaterial).emissiveIntensity ?? 0;
-                }
-              }
+      const buffer = await this.readWorkspaceBuffer(assetPath, true);
+      if (this.disposed) return;
+
+      const gltf = await new Promise<{ scene: THREE.Group; animations: THREE.AnimationClip[] }>((resolve, reject) => {
+        this.gltfLoader.parse(
+          buffer.slice(0),
+          '',
+          (parsed) => resolve(parsed),
+          (err) => reject(err instanceof Error ? err : new Error(String(err || 'GLB parse failed'))),
+        );
+      });
+
+      if (this.disposed || this.objectMap.get(objectId) !== holder) return;
+      holder.remove(placeholder);
+      const clips = gltf.animations ?? [];
+      const { subNodes, meta } = indexGlbNodes(gltf.scene, clips, objectId);
+      gltf.scene.traverse((child) => {
+        child.userData.sceneObjectId = objectId;
+        if ((child as THREE.Mesh).isMesh) {
+          const mesh = child as THREE.Mesh;
+          mesh.castShadow = true;
+          mesh.receiveShadow = true;
+          const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+          for (const mat of mats) {
+            if (mat && 'color' in mat && (mat as THREE.MeshStandardMaterial).color) {
+              mat.userData.baseColorHex = (mat as THREE.MeshStandardMaterial).color.getHex();
             }
-          });
-          holder.add(gltf.scene);
-          const runtime: GlbRuntime = {
-            objectId,
-            root: gltf.scene,
-            mixer: clips.length > 0 ? new THREE.AnimationMixer(gltf.scene) : null,
-            clips,
-            activeClipName: null,
-            activeAction: null,
-            subNodes,
-            meta,
-          };
-          this.glbRuntimes.set(objectId, runtime);
-          this.callbacks.onGlbLoaded?.(objectId, meta);
-          if (this.selectedId && !this.interactMode && this.selectedId.startsWith(`${objectId}::`)) {
-            const target = this.resolveTargetObject3D(this.selectedId);
-            if (target) this.transform.attach(target);
+            if (mat && 'emissive' in mat && (mat as THREE.MeshStandardMaterial).emissive) {
+              mat.userData.baseEmissiveHex = (mat as THREE.MeshStandardMaterial).emissive.getHex();
+              mat.userData.baseEmissiveIntensity = (mat as THREE.MeshStandardMaterial).emissiveIntensity ?? 0;
+            }
           }
-          this.applyFrame(this.currentTime, false);
-        },
-        () => {
-          // Keep wireframe placeholder if GLB fails to parse
-        },
-      );
-    } catch {
-      // Keep placeholder
+        }
+      });
+      holder.add(gltf.scene);
+      const runtime: GlbRuntime = {
+        objectId,
+        root: gltf.scene,
+        mixer: clips.length > 0 ? new THREE.AnimationMixer(gltf.scene) : null,
+        clips,
+        activeClipName: null,
+        activeAction: null,
+        subNodes,
+        meta,
+      };
+      this.glbRuntimes.set(objectId, runtime);
+      this.setAssetStatus(statusKey, { path: assetPath, kind: 'glb', status: 'ready', objectId });
+      this.callbacks.onGlbLoaded?.(objectId, meta);
+      if (this.selectedId && !this.interactMode && this.selectedId.startsWith(`${objectId}::`)) {
+        const target = this.resolveTargetObject3D(this.selectedId);
+        if (target) this.transform.attach(target);
+      }
+      this.applyFrame(this.currentTime, false);
+      if (!this.exporting) this.renderCurrentFrame();
+    } catch (err) {
+      if (this.disposed) return;
+      const msg = err instanceof Error ? err.message : String(err);
+      this.setAssetStatus(statusKey, {
+        path: assetPath,
+        kind: 'glb',
+        status: 'error',
+        error: msg,
+        objectId,
+      });
     }
   }
 
@@ -1363,14 +2195,20 @@ export class Stage3DEngine {
         for (const mat of mats) {
           if (!mat) continue;
           const std = mat as THREE.MeshStandardMaterial;
-          if ('color' in std && std.color) std.color.set(baseMat.color ?? '#6366f1');
+          if ('color' in std && std.color) {
+            std.color.set(baseMat.color ?? (spec.type === 'photoPlate' ? '#ffffff' : '#6366f1'));
+          }
           if ('emissive' in std && std.emissive) {
             std.emissive.set(baseMat.emissive ?? '#000000');
             std.emissiveIntensity = baseMat.emissiveIntensity ?? 0;
           }
           if ('opacity' in std) {
             std.opacity = tr.opacity;
-            std.transparent = tr.opacity < 1;
+            const isTrans = tr.opacity < 1 || (baseMat.transmission ?? 0) > 0;
+            std.transparent = isTrans;
+            std.depthWrite = typeof baseMat.depthWrite === 'boolean' ? baseMat.depthWrite : !isTrans;
+            std.visible = tr.opacity > 0.0001;
+            (obj3d as THREE.Mesh).renderOrder = baseMat.renderOrder ?? (isTrans ? 1 : 0);
           }
         }
       }
@@ -1418,8 +2256,7 @@ export class Stage3DEngine {
         const speed = glbAnim?.speed ?? 1;
         const startOffset = glbAnim?.startOffset ?? 0;
         const loop = glbAnim?.loop !== false;
-        const rawT = Math.max(0, (timeSeconds + startOffset) * speed);
-        const clipTime = clip.duration > 0 ? (loop ? rawT % clip.duration : Math.min(clip.duration, rawT)) : 0;
+        const clipTime = evaluateGlbClipTime(timeSeconds, clip.duration, speed, startOffset, loop);
         runtime.mixer.setTime(clipTime);
       } else if (runtime.mixer && runtime.activeAction) {
         runtime.mixer.stopAllAction();
@@ -1552,6 +2389,9 @@ export class Stage3DEngine {
       }
     }
 
+    this.evaluatedFocusDistance = frame.camera.focusDistance;
+    this.evaluatedAperture = frame.camera.aperture;
+
     const hasCameraTrack = doc.timeline.tracks.some((t) => t.targetId === '__camera__');
     if (allowCameraTrack && hasCameraTrack && !this.isOrbiting && !this.cameraTransition && !doc.camera.locked && !doc.humanEdits.cameraLocked) {
       this.camera.position.set(...frame.camera.position);
@@ -1564,34 +2404,249 @@ export class Stage3DEngine {
     }
   }
 
-  async exportPng(width = 1920, height = 1080, transparent = false, hideGrid = true): Promise<Blob> {
-    if (!this.currentDoc) throw new Error('No active scene');
-    this.exporting = true;
-    const prevW = this.container.clientWidth || 1280;
-    const prevH = this.container.clientHeight || 720;
-    const prevPixelRatio = this.renderer.getPixelRatio();
-    const prevBg = this.scene.background;
-    const prevFog = this.scene.fog;
+  private ensurePostTargets(width: number, height: number) {
+    const maxDim = Math.min(4096, this.renderer.capabilities.maxTextureSize || 4096);
+    const w = Math.max(1, Math.min(maxDim, Math.round(width)));
+    const h = Math.max(1, Math.min(maxDim, Math.round(height)));
+    if (this.postColorRT && this.postDepthRT && this.postRtWidth === w && this.postRtHeight === h) {
+      return;
+    }
+    this.postColorRT?.dispose();
+    this.postDepthRT?.dispose();
+    this.postColorRT = new THREE.WebGLRenderTarget(w, h, {
+      type: this.supportsHalfFloatRT ? THREE.HalfFloatType : THREE.UnsignedByteType,
+      format: THREE.RGBAFormat,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      depthBuffer: true,
+      stencilBuffer: false,
+    });
+    this.postDepthRT = new THREE.WebGLRenderTarget(w, h, {
+      type: THREE.UnsignedByteType,
+      format: THREE.RGBAFormat,
+      minFilter: THREE.NearestFilter,
+      magFilter: THREE.NearestFilter,
+      depthBuffer: true,
+      stencilBuffer: false,
+    });
+    this.postRtWidth = w;
+    this.postRtHeight = h;
+  }
+
+  private resolveFocusDistance(doc: Scene3DDocument): number {
+    if (this.evaluatedFocusDistance !== undefined) return this.evaluatedFocusDistance;
+    const targetId = doc.render?.dof?.focusTargetId;
+    if (targetId) {
+      const targetObj = this.resolveTargetObject3D(targetId);
+      if (targetObj) {
+        targetObj.updateMatrixWorld(true);
+        targetObj.getWorldPosition(this.tempVecA);
+        this.camera.getWorldDirection(this.tempVecB);
+        const projected = this.tempVecA.sub(this.camera.position).dot(this.tempVecB);
+        if (projected > 0.15) return projected;
+      }
+    }
+    if (doc.render?.dof?.focusDistance !== undefined) return doc.render.dof.focusDistance;
+    return Math.max(0.5, this.camera.position.distanceTo(this.orbit.target));
+  }
+
+  /**
+   * Unified rendering path shared across live canvas preview, HD PNG export,
+   * video export, and offline `renderDeterministicFrame()`.
+   */
+  renderCurrentFrame(options: {
+    forceFullQuality?: boolean;
+    qualityPresetOverride?: RenderQualityPreset;
+    supersampleOverride?: RenderSupersample;
+  } = {}) {
+    const doc = this.currentDoc;
+    const configuredPreset: RenderQualityPreset = options.qualityPresetOverride ?? doc?.render?.qualityPreset ?? 'draft';
+
+    // During live interaction in cinema mode, drop to fast studio quality; 200ms after settle, render crisp cinema!
+    const liveInteractiveDrop =
+      !options.forceFullQuality &&
+      configuredPreset === 'cinema' &&
+      (this.isOrbiting || this.isDraggingGizmo || !this.cinemaSettled);
+
+    const effectivePreset: RenderQualityPreset = liveInteractiveDrop ? 'studio' : configuredPreset;
+
+    const aoEnabled =
+      effectivePreset === 'cinema'
+        ? doc?.render?.ao?.enabled !== false
+        : effectivePreset === 'studio' && doc?.render?.ao?.enabled === true;
+    const dofEnabled = effectivePreset === 'cinema' && doc?.render?.dof?.enabled === true;
+    const bloomEnabled = effectivePreset === 'cinema' && doc?.render?.bloom?.enabled === true;
+    const vignette =
+      effectivePreset === 'cinema' || effectivePreset === 'studio'
+        ? doc?.render?.grade?.vignette ?? 0
+        : 0;
+
+    const usePost =
+      effectivePreset === 'cinema' ||
+      (effectivePreset === 'studio' && (aoEnabled || vignette > 0.001));
+
+    if (!usePost || !doc) {
+      this.renderer.setRenderTarget(null);
+      this.renderer.render(this.scene, this.camera);
+      return;
+    }
+
+    const drawingSize = new THREE.Vector2();
+    this.renderer.getDrawingBufferSize(drawingSize);
+    const baseW = Math.max(1, Math.round(drawingSize.x));
+    const baseH = Math.max(1, Math.round(drawingSize.y));
+    const ss: number =
+      options.forceFullQuality
+        ? (options.supersampleOverride ?? doc.render?.supersample ?? 1)
+        : 1;
+    this.ensurePostTargets(baseW * ss, baseH * ss);
+    if (!this.postColorRT || !this.postDepthRT) {
+      this.renderer.setRenderTarget(null);
+      this.renderer.render(this.scene, this.camera);
+      return;
+    }
+
+    // Pass 1: Color render to offscreen RT
+    this.renderer.setRenderTarget(this.postColorRT);
+    this.renderer.clear(true, true, false);
+    this.renderer.render(this.scene, this.camera);
+
+    // Pass 2: 16-bit RG-packed camera-space depth (hiding transparent meshes & transform gizmo)
+    const hiddenForDepth: THREE.Object3D[] = [];
+    const hideTransparent = (root: THREE.Object3D) => {
+      root.traverse((node) => {
+        if (!node.visible || !(node as THREE.Mesh).isMesh) return;
+        const mesh = node as THREE.Mesh;
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        const hasTransparent = mats.some((m) => {
+          if (!m) return false;
+          const std = m as THREE.MeshPhysicalMaterial;
+          return m.transparent || m.opacity < 1 || (std.transmission ?? 0) > 0;
+        });
+        if (hasTransparent) {
+          mesh.visible = false;
+          hiddenForDepth.push(mesh);
+        }
+      });
+    };
     const prevGizmoVis = this.transformHelper.visible;
-    const prevGridVis = this.gridHelper?.visible ?? false;
-    const prevFloorVis = this.floorMesh?.visible ?? false;
+    const prevOverride = this.scene.overrideMaterial;
+    const prevBg = this.scene.background;
+    const prevClearColor = new THREE.Color();
+    this.renderer.getClearColor(prevClearColor);
+    const prevClearAlpha = this.renderer.getClearAlpha();
 
     try {
       this.transformHelper.visible = false;
-      if (hideGrid && this.gridHelper) this.gridHelper.visible = false;
-      if (transparent) {
+      hideTransparent(this.contentGroup);
+      hideTransparent(this.helpersGroup);
+
+      this.depthPackMaterial.uniforms.uNear!.value = this.camera.near;
+      this.depthPackMaterial.uniforms.uFar!.value = this.camera.far;
+      this.scene.background = null;
+      this.scene.overrideMaterial = this.depthPackMaterial;
+      // Clear depth RT with R=255, G=255 (max depth), B=0 (background sky marker)
+      this.renderer.setRenderTarget(this.postDepthRT);
+      this.renderer.setClearColor(0xffff00, 1);
+      this.renderer.clear(true, true, false);
+      this.renderer.render(this.scene, this.camera);
+    } finally {
+      for (const node of hiddenForDepth) node.visible = true;
+      this.transformHelper.visible = prevGizmoVis;
+      this.scene.overrideMaterial = prevOverride;
+      this.scene.background = prevBg;
+      this.renderer.setClearColor(prevClearColor, prevClearAlpha);
+    }
+
+    // Pass 3: Single fullscreen composite shader (AO + DoF + Bloom + Grade + Tone Mapping + sRGB)
+    const u = this.postMaterial.uniforms;
+    u.tColor!.value = this.postColorRT.texture;
+    u.tDepth!.value = this.postDepthRT.texture;
+    (u.uResolution!.value as THREE.Vector2).set(this.postRtWidth, this.postRtHeight);
+    u.uNear!.value = this.camera.near;
+    u.uFar!.value = this.camera.far;
+    u.uAoEnabled!.value = aoEnabled ? 1 : 0;
+    u.uAoIntensity!.value = doc.render?.ao?.intensity ?? (effectivePreset === 'studio' ? 0.25 : 0.45);
+    u.uAoRadius!.value = doc.render?.ao?.radius ?? 0.55;
+    u.uDofEnabled!.value = dofEnabled ? 1 : 0;
+    u.uFocusDistance!.value = this.resolveFocusDistance(doc);
+    u.uAperture!.value = this.evaluatedAperture ?? doc.render?.dof?.aperture ?? 0.02;
+    u.uBloomEnabled!.value = bloomEnabled ? 1 : 0;
+    u.uBloomThreshold!.value = doc.render?.bloom?.threshold ?? 0.85;
+    u.uBloomStrength!.value = doc.render?.bloom?.strength ?? 0.35;
+    u.uBloomRadius!.value = doc.render?.bloom?.radius ?? 0.5;
+    u.uVignette!.value = vignette;
+    u.uExposure!.value = this.resolveEffectiveExposure(doc);
+    u.uToneMapping!.value = toneMappingIndex(doc.environment.toneMapping);
+
+    this.renderer.setRenderTarget(null);
+    this.renderer.clear(true, true, false);
+    this.renderer.render(this.postScene, this.postCamera);
+  }
+
+  /**
+   * Deterministically evaluate and render the exact scene frame at `seconds` into the WebGL canvas.
+   * Uses the identical `renderCurrentFrame()` path as live `cinema` preview and HD exports.
+   */
+  renderDeterministicFrame(
+    seconds: number,
+    width?: number,
+    height?: number,
+    options: DeterministicRenderOptions = {},
+  ): void {
+    if (!this.currentDoc) return;
+    const prevGizmoVis = this.transformHelper.visible;
+    const prevGridVis = this.gridHelper?.visible ?? false;
+    const prevFloorVis = this.floorMesh?.visible ?? false;
+    const prevBg = this.scene.background;
+    const prevFog = this.scene.fog;
+    const prevClearColor = new THREE.Color();
+    this.renderer.getClearColor(prevClearColor);
+    const prevClearAlpha = this.renderer.getClearAlpha();
+
+    try {
+      this.transformHelper.visible = false;
+      if (options.hideGrid !== false && this.gridHelper) this.gridHelper.visible = false;
+      if (options.transparent) {
         this.scene.background = null;
         this.scene.fog = null;
         if (this.floorMesh) this.floorMesh.visible = false;
         this.renderer.setClearColor(0x000000, 0);
       }
 
-      this.renderer.setPixelRatio(1);
-      this.renderer.setSize(width, height, false);
-      this.camera.aspect = width / height;
-      this.camera.updateProjectionMatrix();
+      if (typeof width === 'number' && typeof height === 'number' && width > 0 && height > 0) {
+        this.renderer.setPixelRatio(1);
+        this.renderer.setSize(width, height, false);
+        this.camera.aspect = width / height;
+        this.camera.updateProjectionMatrix();
+      }
+
+      this.currentTime = Math.max(0, seconds);
       this.applyFrame(this.currentTime, true);
-      this.renderer.render(this.scene, this.camera);
+      this.renderCurrentFrame({
+        forceFullQuality: true,
+        qualityPresetOverride: options.qualityPreset,
+        supersampleOverride: options.supersample,
+      });
+    } finally {
+      this.transformHelper.visible = prevGizmoVis;
+      if (this.gridHelper) this.gridHelper.visible = prevGridVis;
+      if (this.floorMesh) this.floorMesh.visible = prevFloorVis;
+      this.scene.background = prevBg;
+      this.scene.fog = prevFog;
+      this.renderer.setClearColor(prevClearColor, prevClearAlpha);
+    }
+  }
+
+  async exportPng(width = 1920, height = 1080, transparent = false, hideGrid = true): Promise<Blob> {
+    if (!this.currentDoc) throw new Error('No active scene');
+    this.exporting = true;
+    const prevW = this.container.clientWidth || 1280;
+    const prevH = this.container.clientHeight || 720;
+    const prevPixelRatio = this.renderer.getPixelRatio();
+
+    try {
+      this.renderDeterministicFrame(this.currentTime, width, height, { hideGrid, transparent });
 
       return await new Promise<Blob>((resolve, reject) => {
         this.renderer.domElement.toBlob((blob) => {
@@ -1600,17 +2655,12 @@ export class Stage3DEngine {
         }, 'image/png');
       });
     } finally {
-      this.scene.background = prevBg;
-      this.scene.fog = prevFog;
-      if (prevBg instanceof THREE.Color) this.renderer.setClearColor(prevBg, 1);
-      this.transformHelper.visible = prevGizmoVis;
-      if (this.gridHelper) this.gridHelper.visible = prevGridVis;
-      if (this.floorMesh) this.floorMesh.visible = prevFloorVis;
       this.renderer.setPixelRatio(prevPixelRatio);
       this.renderer.setSize(prevW, prevH, false);
       this.camera.aspect = Math.max(1, prevW) / Math.max(1, prevH);
       this.camera.updateProjectionMatrix();
       this.exporting = false;
+      this.renderCurrentFrame();
     }
   }
 
@@ -1729,7 +2779,7 @@ export class Stage3DEngine {
         if (encodeError) throw encodeError;
         const t = i / fps;
         this.applyFrame(t, true);
-        this.renderer.render(this.scene, this.camera);
+        this.renderCurrentFrame({ forceFullQuality: true });
         const frame = new VideoFrame(this.renderer.domElement, {
           timestamp: Math.round((i * 1_000_000) / fps),
           duration: Math.round(1_000_000 / fps),
@@ -1767,7 +2817,7 @@ export class Stage3DEngine {
       if (encodeError) throw encodeError;
       const t = i / fps;
       this.applyFrame(t, true);
-      this.renderer.render(this.scene, this.camera);
+      this.renderCurrentFrame({ forceFullQuality: true });
       const frame = new VideoFrame(this.renderer.domElement, {
         timestamp: Math.round((i * 1_000_000) / fps),
         duration: Math.round(1_000_000 / fps),
@@ -1815,7 +2865,7 @@ export class Stage3DEngine {
     const frameMs = 1000 / fps;
     for (let i = 0; i < totalFrames; i++) {
       this.applyFrame(i / fps, true);
-      this.renderer.render(this.scene, this.camera);
+      this.renderCurrentFrame({ forceFullQuality: true });
       onProgress?.((i + 1) / totalFrames);
       await new Promise((r) => setTimeout(r, frameMs));
     }
@@ -2009,7 +3059,7 @@ export class Stage3DEngine {
 
     this.orbit.update();
     this.emitCameraAxes(false);
-    this.renderer.render(this.scene, this.camera);
+    this.renderCurrentFrame();
   };
 
   private clearGroup(group: THREE.Group) {
@@ -2023,7 +3073,8 @@ export class Stage3DEngine {
           const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
           for (const mat of mats) {
             if (mat && 'map' in mat && (mat as THREE.MeshStandardMaterial).map) {
-              (mat as THREE.MeshStandardMaterial).map?.dispose();
+              const m = (mat as THREE.MeshStandardMaterial).map;
+              if (m && !m.userData?.pi3dCachedTexture) m.dispose();
             }
             mat?.dispose();
           }
@@ -2035,6 +3086,10 @@ export class Stage3DEngine {
   dispose() {
     this.disposed = true;
     cancelAnimationFrame(this.rafId);
+    if (this.cinemaSettleTimer !== null) {
+      clearTimeout(this.cinemaSettleTimer);
+      this.cinemaSettleTimer = null;
+    }
     this.resizeObserver.disconnect();
     this.renderer.domElement.removeEventListener('pointerdown', this.handlePointerDown);
     this.renderer.domElement.removeEventListener('pointerup', this.handlePointerUp);
@@ -2049,6 +3104,16 @@ export class Stage3DEngine {
     this.clearGroup(this.contentGroup);
     this.clearGroup(this.lightsGroup);
     this.clearGroup(this.helpersGroup);
+    for (const entry of this.textureCache.values()) {
+      entry.texture.dispose();
+      if (entry.blobUrl) URL.revokeObjectURL(entry.blobUrl);
+    }
+    this.textureCache.clear();
+    this.postColorRT?.dispose();
+    this.postDepthRT?.dispose();
+    this.depthPackMaterial.dispose();
+    this.postMaterial.dispose();
+    this.postQuadGeo.dispose();
     this.envRT.dispose();
     this.pmrem.dispose();
     this.renderer.dispose();

@@ -5,12 +5,12 @@
  * - Direct Orbit + Gizmo (W/E/R) manipulation with human lock-against-overwrite & Agent conflict review
  * - Interactive 3D Axis Gizmo, collapsible Outliner/Inspector/Timeline, HD PNG & deterministic `pi-video` export
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { HostedViewMount } from '@chengzhiyi/pi-web-protocol';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { setCameraLock, setObjectLock } from '../contract/merge.ts';
 import {
   createStarterScene,
   type EnvironmentPreset,
+  type RenderQualityPreset,
   type Scene3DDocument,
   type Scene3DGlbMeta,
   type Scene3DObject,
@@ -19,6 +19,7 @@ import {
   type Scene3DSubNodeOverride,
   type Scene3DSummary,
   type StarterPresetId,
+  type ToneMappingMode,
   type Vec3,
 } from '../contract/types.ts';
 import {
@@ -28,16 +29,28 @@ import {
   isHosted,
   lifecycle,
   notifyHost,
+  notifyHostPointerActivity,
+  notifyHostToggleComposer,
   setHostFlags,
   subscribeHost,
+  type ExtendedHostedViewMount,
 } from './host.ts';
 import {
   Stage3DEngine,
+  type AssetLoadStatus,
   type CameraAxesProjection,
   type CameraViewPreset,
   type GizmoMode,
 } from './stage-engine.ts';
 import './frame.css';
+
+type SafeZonePreset = 'off' | '16:9' | '9:16' | '3:4';
+const SAFE_ZONE_CYCLE: SafeZonePreset[] = ['off', '16:9', '9:16', '3:4'];
+const SAFE_ZONE_RATIO: Record<Exclude<SafeZonePreset, 'off'>, number> = {
+  '16:9': 16 / 9,
+  '9:16': 9 / 16,
+  '3:4': 3 / 4,
+};
 
 const COPY = {
   zh: {
@@ -116,6 +129,9 @@ const COPY = {
     metalness: '金属度',
     roughness: '粗糙度',
     opacity: '不透明度',
+    clearcoat: '清漆层',
+    transmission: '透光折射',
+    depthWrite: '写入深度',
     badgeText: '卡片标题',
     badgeSubtext: '卡片副标题',
     modelAsset: '工作区模型路径',
@@ -124,6 +140,17 @@ const COPY = {
     deleteObject: '删除物体',
     focusObject: '聚焦 (F)',
     envPreset: '光影风格',
+    toneMapping: '色调映射',
+    renderQuality: '渲染画质',
+    contactAo: '接触遮蔽 AO',
+    bloom: '辉光 Bloom',
+    dof: '景深 DoF',
+    vignette: '暗角 Vignette',
+    safeZone: '安全框',
+    safeZoneOff: '关闭',
+    warningTitle: '场景规范化提示',
+    assetLoading: '正在加载 3D 资产...',
+    assetErrorTitle: '3D 资产加载失败',
     background: '画布背景',
     followTheme: '跟随主题',
     showGrid: '参考网格',
@@ -140,6 +167,7 @@ const COPY = {
     cancel: '取消',
     confirm: '打开',
     addPrimitives: '基础图元',
+    addSculpted: '造型图元',
     primBox: '立方体',
     primSphere: '球体',
     primCylinder: '圆柱体',
@@ -149,6 +177,13 @@ const COPY = {
     primPlane: '平面',
     primIco: '多面体',
     primBadge: '3D 信息卡',
+    primPhotoPlate: '图片板',
+    plateImageSrc: '图片路径 / Data URI',
+    plateUnlit: '无光照原色 (Unlit)',
+    primRoundedBox: '圆角方体',
+    primExtrude: '挤出造型',
+    primLathe: '旋转体',
+    primTube: '管道样条',
     iso: '透视',
     fit: '聚焦',
   },
@@ -228,6 +263,9 @@ const COPY = {
     metalness: 'Metalness',
     roughness: 'Roughness',
     opacity: 'Opacity',
+    clearcoat: 'Clearcoat',
+    transmission: 'Transmission',
+    depthWrite: 'Depth Write',
     badgeText: 'Card Title',
     badgeSubtext: 'Card Subtitle',
     modelAsset: 'Workspace Asset',
@@ -236,6 +274,17 @@ const COPY = {
     deleteObject: 'Delete Object',
     focusObject: 'Focus (F)',
     envPreset: 'Lighting',
+    toneMapping: 'Tone Mapping',
+    renderQuality: 'Render Quality',
+    contactAo: 'Contact AO',
+    bloom: 'Bloom',
+    dof: 'Depth of Field',
+    vignette: 'Vignette',
+    safeZone: 'Safe Zone',
+    safeZoneOff: 'Off',
+    warningTitle: 'Scene Diagnostics',
+    assetLoading: 'Loading 3D assets...',
+    assetErrorTitle: 'Failed to load 3D asset(s)',
     background: 'Background',
     followTheme: 'Auto Theme',
     showGrid: 'Grid',
@@ -251,7 +300,8 @@ const COPY = {
     openPathPrompt: 'Workspace .pi3d path (e.g. scenes/stage.pi3d)',
     cancel: 'Cancel',
     confirm: 'Open',
-    addPrimitives: 'Primitives',
+    addPrimitives: 'Basic Primitives',
+    addSculpted: 'Sculpted Shapes',
     primBox: 'Box',
     primSphere: 'Sphere',
     primCylinder: 'Cylinder',
@@ -261,6 +311,13 @@ const COPY = {
     primPlane: 'Plane',
     primIco: 'Polyhedron',
     primBadge: '3D Card',
+    primPhotoPlate: 'Image Plate',
+    plateImageSrc: 'Image Path / Data URI',
+    plateUnlit: 'Unlit (True Color)',
+    primRoundedBox: 'Rounded Box',
+    primExtrude: 'Extrude',
+    primLathe: 'Lathe',
+    primTube: 'Tube',
     iso: 'Iso',
     fit: 'Fit',
   },
@@ -338,9 +395,18 @@ const PRIMITIVE_DEFAULTS: Record<
       textColor: '#f8fafc',
     },
   },
+  photoPlate: {
+    y: 1.2,
+    color: '#ffffff',
+    geometry: {
+      width: 2.4,
+      height: 1.35,
+      unlit: true,
+    },
+  },
 };
 
-function extractEditorSceneId(m: HostedViewMount | null | undefined): string | null {
+function extractEditorSceneId(m: ExtendedHostedViewMount | null | undefined): string | null {
   if (!m || m.kind !== 'editor' || !m.contentId) return null;
   const id = m.contentId.replace(/^scene3d:/, '').trim();
   return id || null;
@@ -540,18 +606,30 @@ function Icon({ name, size = 14 }: { name: string; size?: number }) {
           <path d="M7 5v14M17 5v14M3 9h4M3 15h4M17 9h4M17 15h4" />
         </svg>
       );
+    case 'frame':
+      return (
+        <svg {...props}>
+          <path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3" />
+          <rect x="8" y="8" width="8" height="8" rx="1" strokeDasharray="2 2" />
+        </svg>
+      );
     default:
       return null;
   }
 }
 
 export function App() {
-  const [mount, setMount] = useState<HostedViewMount | null>(hostState.mount);
+  const [mount, setMount] = useState<ExtendedHostedViewMount | null>(hostState.mount);
   const [summaries, setSummaries] = useState<Scene3DSummary[]>([]);
   const [record, setRecord] = useState<Scene3DRecord | null>(() => (isHosted ? null : createStandaloneRecord('blank')));
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [gizmoMode, setGizmoMode] = useState<GizmoMode>('translate');
   const [interactMode, setInteractMode] = useState(false);
+  const [safeZone, setSafeZone] = useState<SafeZonePreset>('off');
+  const [viewportSize, setViewportSize] = useState<{ width: number; height: number }>({ width: 1280, height: 720 });
+  const [assetStatuses, setAssetStatuses] = useState<AssetLoadStatus[]>([]);
+  const [dismissedWarningRev, setDismissedWarningRev] = useState<number | null>(null);
+  const [dismissedAssetErrorKey, setDismissedAssetErrorKey] = useState<string>('');
   const [hoverTip, setHoverTip] = useState<{ label: string; active: boolean; x: number; y: number } | null>(null);
   const [glbMetaMap, setGlbMetaMap] = useState<Record<string, Scene3DGlbMeta>>({});
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
@@ -657,6 +735,7 @@ export function App() {
               engineRef.current?.applyDocument(fresh.scene, false);
             }
           }
+          dirtyRef.current = false;
           showToast(message, true);
         } finally {
           syncingRef.current = false;
@@ -857,18 +936,33 @@ export function App() {
         }
         setHoverTip({ label: info.label, active: info.active, x: clientX, y: clientY });
       },
+      onAssetStatusChange: (statuses) => {
+        setAssetStatuses(statuses);
+      },
       loadWorkspaceGlb: async (assetPath) => {
         const res = await invokeAction<{ base64: string }>('read_glb', { path: assetPath });
+        return base64ToArrayBuffer(res.base64);
+      },
+      loadWorkspaceAsset: async (assetPath) => {
+        const res = await invokeAction<{ base64: string }>('read_asset', { path: assetPath });
         return base64ToArrayBuffer(res.base64);
       },
     });
     engine.setOnTimeUpdate((timeSec) => setCurrentTime(timeSec));
     engine.setHostTheme(hostState.mount?.theme === 'light' ? 'light' : 'dark');
     engineRef.current = engine;
+    const ro = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (!entry) return;
+      const { width, height } = entry.contentRect;
+      if (width > 0 && height > 0) setViewportSize({ width, height });
+    });
+    ro.observe(viewportRef.current);
     if (recordRef.current) {
       engine.applyDocument(recordRef.current.scene, false);
     }
     return () => {
+      ro.disconnect();
       engine.dispose();
       engineRef.current = null;
     };
@@ -917,10 +1011,15 @@ export function App() {
     [syncSceneToBackend],
   );
 
-  // Keyboard shortcuts: W/E/R Gizmo, I Interact mode, F Focus, Space Play/Pause, Delete remove, Escape clear
+  // Keyboard shortcuts: Cmd/Ctrl+J Toggle host composer, W/E/R Gizmo, I Interact mode, F Focus, Space Play/Pause, Delete remove, Escape clear
   useEffect(() => {
     if (!shouldMountCanvas) return;
     const onKeyDown = (ev: KeyboardEvent) => {
+      if ((ev.metaKey || ev.ctrlKey) && !ev.altKey && (ev.key === 'j' || ev.key === 'J')) {
+        ev.preventDefault();
+        notifyHostToggleComposer();
+        return;
+      }
       const target = ev.target as HTMLElement | null;
       if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
       if (ev.key === 'w' || ev.key === 'W') {
@@ -1122,6 +1221,7 @@ export function App() {
         return;
       }
 
+      await syncQueueRef.current.catch(() => undefined);
       const base64 = await blobToBase64(prepared.blob);
       const res = await invokeAction<{ record: Scene3DRecord; object: Scene3DObject; path: string; bytes: number }>('import_glb', {
         sceneId: cur.sceneId,
@@ -1442,12 +1542,43 @@ export function App() {
         )
       : [];
 
+  const safeInsets = mount?.safeAreaInsets;
+  const rootSafeStyle = {
+    '--pi3d-safe-top': `${safeInsets?.top ?? 0}px`,
+    '--pi3d-safe-right': `${safeInsets?.right ?? 0}px`,
+    '--pi3d-safe-bottom': `${safeInsets?.bottom ?? 0}px`,
+    '--pi3d-safe-left': `${safeInsets?.left ?? 0}px`,
+  } as CSSProperties;
+
+  const loadingAssets = assetStatuses.filter((s) => s.status === 'loading');
+  const errorAssets = assetStatuses.filter((s) => s.status === 'error');
+  const assetErrorKey = errorAssets.map((e) => `${e.path}:${e.error ?? ''}`).join('|');
+  const showAssetErrorBanner = errorAssets.length > 0 && assetErrorKey !== dismissedAssetErrorKey;
+  const warnings = record?.warnings ?? [];
+  const showWarningBanner = warnings.length > 0 && record !== null && dismissedWarningRev !== record.revision;
+
+  let safeFrameDims: { width: number; height: number } | null = null;
+  if (safeZone !== 'off') {
+    const ratio = SAFE_ZONE_RATIO[safeZone];
+    const vw = Math.max(1, viewportSize.width);
+    const vh = Math.max(1, viewportSize.height);
+    if (vw / vh > ratio) {
+      const h = vh * 0.9;
+      safeFrameDims = { width: Math.round(h * ratio), height: Math.round(h) };
+    } else {
+      const w = vw * 0.9;
+      safeFrameDims = { width: Math.round(w), height: Math.round(w / ratio) };
+    }
+  }
+
   return (
     <div
       className="pi3d-root"
+      style={rootSafeStyle}
       data-revision={record?.revision ?? 0}
       data-camera-locked={cameraLocked ? 'true' : 'false'}
       data-object-count={scene?.objects.length ?? 0}
+      data-safe-zone={safeZone}
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes('Files')) {
           e.preventDefault();
@@ -1472,7 +1603,24 @@ export function App() {
       }}
     >
       {/* Full-bleed WebGL Canvas */}
-      <div className="pi3d-viewport" ref={viewportRef} />
+      <div
+        className="pi3d-viewport"
+        ref={viewportRef}
+        onPointerDown={() => notifyHostPointerActivity()}
+      />
+
+      {/* DOM-Only Viewport Safe-Zone Guide HUD (never painted onto WebGL canvas or included in exports) */}
+      {safeZone !== 'off' && safeFrameDims && (
+        <div className="pi3d-safe-zone-hud" data-safe-zone-overlay={safeZone} aria-hidden="true">
+          <div
+            className="pi3d-safe-zone-frame"
+            style={{ width: safeFrameDims.width, height: safeFrameDims.height }}
+          >
+            <div className="pi3d-safe-zone-inner" />
+            <span className="pi3d-safe-zone-tag">{safeZone}</span>
+          </div>
+        </div>
+      )}
 
       {/* Hidden file picker for 3D model import */}
       <input
@@ -1625,18 +1773,19 @@ export function App() {
 
           <span className="pi3d-sep" />
 
-          {/* Add Primitive Popover */}
+          {/* Add Primitive Popover (Grouped: Basic + Sculpted) */}
           <div className="pi3d-popover-wrap">
             <button
               className={`pi3d-btn ${openMenu === 'add' ? 'pi3d-btn-active' : ''}`}
               onClick={() => setOpenMenu((m) => (m === 'add' ? null : 'add'))}
               title={t.add}
+              data-action="open-add-menu"
             >
               <Icon name="plus" />
               <span className="pi3d-btn-label">{t.add}</span>
             </button>
             {openMenu === 'add' && (
-              <div className="pi3d-popover" style={{ minWidth: 230 }}>
+              <div className="pi3d-popover" style={{ minWidth: 244 }}>
                 <div className="pi3d-menu-section">{t.addPrimitives}</div>
                 <div className="pi3d-menu-grid">
                   {(
@@ -1650,9 +1799,37 @@ export function App() {
                       ['plane', t.primPlane],
                       ['icosahedron', t.primIco],
                       ['badge', t.primBadge],
+                      ['photoPlate', t.primPhotoPlate],
                     ] as const
                   ).map(([type, label]) => (
-                    <button key={type} className="pi3d-menu-grid-item" onClick={() => handleAddPrimitive(type)}>
+                    <button
+                      key={type}
+                      className="pi3d-menu-grid-item"
+                      data-add-type={type}
+                      onClick={() => handleAddPrimitive(type)}
+                    >
+                      <Icon name="cube" size={13} />
+                      <span>{label}</span>
+                    </button>
+                  ))}
+                </div>
+                <div className="pi3d-menu-divider" />
+                <div className="pi3d-menu-section">{t.addSculpted}</div>
+                <div className="pi3d-menu-grid">
+                  {(
+                    [
+                      ['roundedBox', t.primRoundedBox],
+                      ['extrude', t.primExtrude],
+                      ['lathe', t.primLathe],
+                      ['tube', t.primTube],
+                    ] as const
+                  ).map(([type, label]) => (
+                    <button
+                      key={type}
+                      className="pi3d-menu-grid-item"
+                      data-add-type={type}
+                      onClick={() => handleAddPrimitive(type)}
+                    >
                       <Icon name="cube" size={13} />
                       <span>{label}</span>
                     </button>
@@ -1673,6 +1850,23 @@ export function App() {
           </button>
 
           <span className="pi3d-sep" />
+
+          {/* DOM-Only Safe-Zone Guide Cycle (off | 16:9 | 9:16 | 3:4) */}
+          <button
+            className={`pi3d-btn ${safeZone !== 'off' ? 'pi3d-btn-active' : ''}`}
+            onClick={() =>
+              setSafeZone((prev) => {
+                const idx = SAFE_ZONE_CYCLE.indexOf(prev);
+                return SAFE_ZONE_CYCLE[(idx + 1) % SAFE_ZONE_CYCLE.length]!;
+              })
+            }
+            title={`${t.safeZone}: ${safeZone === 'off' ? t.safeZoneOff : safeZone}`}
+            data-action="toggle-safe-zone"
+            data-safe-zone={safeZone}
+          >
+            <Icon name="frame" />
+            <span className="pi3d-btn-label">{safeZone === 'off' ? t.safeZone : safeZone}</span>
+          </button>
 
           {/* Lock Camera */}
           <button
@@ -1777,23 +1971,79 @@ export function App() {
         </div>
       </div>
 
-      {/* Conflict Candidate Review Banner */}
-      {record?.pendingCandidate && (
-        <div className="pi3d-candidate-banner">
-          <div className="pi3d-candidate-info">
-            <div className="pi3d-candidate-title">{t.candidateTitle}</div>
-            <div className="pi3d-candidate-detail">
-              {record.pendingCandidate.note} ({record.pendingCandidate.conflicts.map((c) => c.targetId).join(', ')})
+      {/* Asset Loading Pill */}
+      {loadingAssets.length > 0 && (
+        <div className="pi3d-asset-loading-pill pi3d-glass" data-asset-loading="true">
+          <span className="pi3d-loading-dot" />
+          <span>
+            {t.assetLoading} ({loadingAssets.length})
+          </span>
+        </div>
+      )}
+
+      {/* Top-Center Alert Stack: Conflict Candidate / Truncation Warnings / Asset Load Errors */}
+      {(record?.pendingCandidate || showWarningBanner || showAssetErrorBanner) && (
+        <div className="pi3d-alert-stack">
+          {record?.pendingCandidate && (
+            <div className="pi3d-candidate-banner" style={{ position: 'static', transform: 'none', maxWidth: '100%' }}>
+              <div className="pi3d-candidate-info">
+                <div className="pi3d-candidate-title">{t.candidateTitle}</div>
+                <div className="pi3d-candidate-detail">
+                  {record.pendingCandidate.note} ({record.pendingCandidate.conflicts.map((c) => c.targetId).join(', ')})
+                </div>
+              </div>
+              <div className="pi3d-candidate-actions">
+                <button className="pi3d-btn pi3d-btn-subtle" onClick={() => void handleResolveCandidate('keep_human')}>
+                  {t.keepHuman}
+                </button>
+                <button className="pi3d-btn pi3d-btn-primary" onClick={() => void handleResolveCandidate('accept')}>
+                  {t.applyProposal}
+                </button>
+              </div>
             </div>
-          </div>
-          <div className="pi3d-candidate-actions">
-            <button className="pi3d-btn pi3d-btn-subtle" onClick={() => void handleResolveCandidate('keep_human')}>
-              {t.keepHuman}
-            </button>
-            <button className="pi3d-btn pi3d-btn-primary" onClick={() => void handleResolveCandidate('accept')}>
-              {t.applyProposal}
-            </button>
-          </div>
+          )}
+
+          {showWarningBanner && record && (
+            <div className="pi3d-warning-banner" data-warning-banner="true">
+              <div className="pi3d-candidate-info">
+                <div className="pi3d-candidate-title">{t.warningTitle}</div>
+                <ul className="pi3d-asset-error-list">
+                  {warnings.map((w, idx) => (
+                    <li key={idx}>{w}</li>
+                  ))}
+                </ul>
+              </div>
+              <button
+                className="pi3d-mini-btn"
+                onClick={() => setDismissedWarningRev(record.revision)}
+                aria-label="Dismiss warning"
+              >
+                <Icon name="x" size={12} />
+              </button>
+            </div>
+          )}
+
+          {showAssetErrorBanner && (
+            <div className="pi3d-asset-error-banner" data-asset-error-banner="true">
+              <div className="pi3d-candidate-info">
+                <div className="pi3d-asset-error-title">{t.assetErrorTitle}</div>
+                <ul className="pi3d-asset-error-list">
+                  {errorAssets.map((item, idx) => (
+                    <li key={`${item.path}-${idx}`}>
+                      <code>{item.path}</code>: {item.error || 'load failed'}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+              <button
+                className="pi3d-mini-btn"
+                onClick={() => setDismissedAssetErrorKey(assetErrorKey)}
+                aria-label="Dismiss asset error"
+              >
+                <Icon name="x" size={12} />
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -2275,6 +2525,37 @@ export function App() {
                   </div>
                 )}
 
+                {/* PhotoPlate image source & lighting mode */}
+                {selectedObject.type === 'photoPlate' && (
+                  <div className="pi3d-section">
+                    <span className="pi3d-field-label">{t.plateImageSrc}</span>
+                    <input
+                      className="pi3d-input"
+                      placeholder="scenes/plate.png or data:image/..."
+                      value={selectedObject.geometry?.imageSrc ?? ''}
+                      onChange={(e) =>
+                        handleUpdateSelectedObject((o) => ({
+                          ...o,
+                          geometry: { ...(o.geometry ?? {}), imageSrc: e.target.value.trim() || undefined },
+                        }))
+                      }
+                    />
+                    <label className="pi3d-check-row" style={{ marginTop: 6 }}>
+                      <input
+                        type="checkbox"
+                        checked={selectedObject.geometry?.unlit !== false}
+                        onChange={(e) =>
+                          handleUpdateSelectedObject((o) => ({
+                            ...o,
+                            geometry: { ...(o.geometry ?? {}), unlit: e.target.checked },
+                          }))
+                        }
+                      />
+                      <span>{t.plateUnlit}</span>
+                    </label>
+                  </div>
+                )}
+
                 {/* Badge text fields */}
                 {selectedObject.type === 'badge' && (
                   <div className="pi3d-section">
@@ -2393,6 +2674,59 @@ export function App() {
                         }
                       />
                     </div>
+                    <div className="pi3d-slider-row">
+                      <span className="pi3d-field-label">
+                        <span>{t.clearcoat}</span>
+                        <span>{formatNum(selectedObject.material?.clearcoat ?? 0)}</span>
+                      </span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        value={selectedObject.material?.clearcoat ?? 0}
+                        onChange={(e) =>
+                          handleUpdateSelectedObject((o) => ({
+                            ...o,
+                            material: { ...(o.material ?? {}), clearcoat: Number(e.target.value) },
+                          }))
+                        }
+                      />
+                    </div>
+                    <div className="pi3d-slider-row">
+                      <span className="pi3d-field-label">
+                        <span>{t.transmission}</span>
+                        <span>{formatNum(selectedObject.material?.transmission ?? 0)}</span>
+                      </span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        value={selectedObject.material?.transmission ?? 0}
+                        onChange={(e) =>
+                          handleUpdateSelectedObject((o) => ({
+                            ...o,
+                            material: { ...(o.material ?? {}), transmission: Number(e.target.value) },
+                          }))
+                        }
+                      />
+                    </div>
+                    {((selectedObject.material?.opacity ?? 1) < 1 || (selectedObject.material?.transmission ?? 0) > 0) && (
+                      <label className="pi3d-toggle-row">
+                        <span>{t.depthWrite}</span>
+                        <input
+                          type="checkbox"
+                          checked={selectedObject.material?.depthWrite === true}
+                          onChange={(e) =>
+                            handleUpdateSelectedObject((o) => ({
+                              ...o,
+                              material: { ...(o.material ?? {}), depthWrite: e.target.checked },
+                            }))
+                          }
+                        />
+                      </label>
+                    )}
                   </div>
                 )}
 
@@ -2434,6 +2768,124 @@ export function App() {
                       </button>
                     ))}
                   </div>
+                  <span className="pi3d-field-label">{t.toneMapping}</span>
+                  <div className="pi3d-preset-chips">
+                    {(['aces', 'agx', 'neutral', 'none'] as ToneMappingMode[]).map((mode) => (
+                      <button
+                        key={mode}
+                        className={`pi3d-chip ${(scene.environment.toneMapping ?? 'aces') === mode ? 'active' : ''}`}
+                        data-tone-mapping={mode}
+                        onClick={() =>
+                          handleUpdateStage((s) => ({
+                            ...s,
+                            environment: { ...s.environment, toneMapping: mode },
+                          }))
+                        }
+                      >
+                        {mode}
+                      </button>
+                    ))}
+                  </div>
+                  <span className="pi3d-field-label">{t.renderQuality}</span>
+                  <div className="pi3d-preset-chips">
+                    {(['draft', 'studio', 'cinema'] as RenderQualityPreset[]).map((qualityPreset) => (
+                      <button
+                        key={qualityPreset}
+                        className={`pi3d-chip ${(scene.render?.qualityPreset ?? 'draft') === qualityPreset ? 'active' : ''}`}
+                        data-quality-preset={qualityPreset}
+                        onClick={() =>
+                          handleUpdateStage((s) => ({
+                            ...s,
+                            render: { ...(s.render ?? {}), qualityPreset },
+                          }))
+                        }
+                      >
+                        {qualityPreset}
+                      </button>
+                    ))}
+                  </div>
+                  {(scene.render?.qualityPreset === 'studio' || scene.render?.qualityPreset === 'cinema') && (
+                    <>
+                      <label className="pi3d-toggle-row">
+                        <span>{t.contactAo}</span>
+                        <input
+                          type="checkbox"
+                          checked={
+                            scene.render.qualityPreset === 'cinema'
+                              ? scene.render.ao?.enabled !== false
+                              : scene.render.ao?.enabled === true
+                          }
+                          onChange={(e) =>
+                            handleUpdateStage((s) => ({
+                              ...s,
+                              render: {
+                                ...(s.render ?? {}),
+                                ao: { ...(s.render?.ao ?? {}), enabled: e.target.checked },
+                              },
+                            }))
+                          }
+                        />
+                      </label>
+                      {scene.render.qualityPreset === 'cinema' && (
+                        <>
+                          <label className="pi3d-toggle-row">
+                            <span>{t.bloom}</span>
+                            <input
+                              type="checkbox"
+                              checked={scene.render.bloom?.enabled === true}
+                              onChange={(e) =>
+                                handleUpdateStage((s) => ({
+                                  ...s,
+                                  render: {
+                                    ...(s.render ?? {}),
+                                    bloom: { ...(s.render?.bloom ?? {}), enabled: e.target.checked },
+                                  },
+                                }))
+                              }
+                            />
+                          </label>
+                          <label className="pi3d-toggle-row">
+                            <span>{t.dof}</span>
+                            <input
+                              type="checkbox"
+                              checked={scene.render.dof?.enabled === true}
+                              onChange={(e) =>
+                                handleUpdateStage((s) => ({
+                                  ...s,
+                                  render: {
+                                    ...(s.render ?? {}),
+                                    dof: { ...(s.render?.dof ?? {}), enabled: e.target.checked },
+                                  },
+                                }))
+                              }
+                            />
+                          </label>
+                        </>
+                      )}
+                      <div className="pi3d-slider-row">
+                        <span className="pi3d-field-label">
+                          <span>{t.vignette}</span>
+                          <span>{formatNum(scene.render.grade?.vignette ?? 0)}</span>
+                        </span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={0.8}
+                          step={0.05}
+                          value={scene.render.grade?.vignette ?? 0}
+                          onChange={(e) =>
+                            handleUpdateStage((s) => ({
+                              ...s,
+                              render: {
+                                ...(s.render ?? {}),
+                                grade: { ...(s.render?.grade ?? {}), vignette: Number(e.target.value) },
+                              },
+                            }))
+                          }
+                        />
+                      </div>
+                    </>
+                  )}
                 </div>
 
                 <div className="pi3d-section">
@@ -2591,7 +3043,7 @@ export function App() {
             className="pi3d-btn"
             onClick={() => {
               setCurrentTime(0);
-              engineRef.current?.setTime(0);
+              engineRef.current?.setTime(0, true);
             }}
           >
             {t.resetTime}
@@ -2608,7 +3060,7 @@ export function App() {
               setPlaying(false);
               engineRef.current?.setPlaying(false);
               setCurrentTime(val);
-              engineRef.current?.setTime(val);
+              engineRef.current?.setTime(val, true);
             }}
           />
           <span className="pi3d-time-readout">

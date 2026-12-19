@@ -65,6 +65,28 @@ const server = createServer(async (req, res) => {
       <iframe id="ctrl" style="width:0;height:0;border:0"></iframe>
       <script>
         window.__downloads = [];
+        window.__hostEvents = [];
+        window.__decodePngPixel = async (blob, normX, normY) => {
+          const url = URL.createObjectURL(blob);
+          try {
+            const img = await new Promise((resolve, reject) => {
+              const el = new Image();
+              el.onload = () => resolve(el);
+              el.onerror = reject;
+              el.src = url;
+            });
+            const c = document.createElement('canvas');
+            c.width = img.width;
+            c.height = img.height;
+            const ctx = c.getContext('2d');
+            ctx.drawImage(img, 0, 0);
+            const px = Math.min(img.width - 1, Math.max(0, Math.floor(img.width * normX)));
+            const py = Math.min(img.height - 1, Math.max(0, Math.floor(img.height * normY)));
+            return Array.from(ctx.getImageData(px, py, 1, 1).data);
+          } finally {
+            URL.revokeObjectURL(url);
+          }
+        };
         window.__mountFrame = async (iframeId, kind, mountId) => {
           const iframe = document.getElementById(iframeId);
           const origin = location.origin;
@@ -83,10 +105,12 @@ const server = createServer(async (req, res) => {
                 if (data.method === 'action') {
                   const r = await fetch('/api/action', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(data.input) });
                   const j = await r.json();
-                  if (!r.ok) throw new Error(j.error || 'Action failed');
+                  if (!j.ok) throw new Error(j.error || 'Action failed');
                   value = j.value;
                 } else if (data.method === 'downloadFile') {
-                  window.__downloads.push({ name: data.input.name, size: data.input.blob.size, type: data.input.blob.type });
+                  window.__downloads.push({ name: data.input.name, size: data.input.blob.size, type: data.input.blob.type, blob: data.input.blob });
+                } else if (data.method === 'toggleComposer' || data.method === 'pointerActivity') {
+                  window.__hostEvents.push(data.method);
                 }
                 channel.port1.postMessage({ type: 'response', id: data.id, ok: true, value });
               } catch (err) {
@@ -105,10 +129,84 @@ const server = createServer(async (req, res) => {
             iframe.src = '/dist/frame.html?parentOrigin=' + encodeURIComponent(origin) + '&pluginId=' + encodeURIComponent('@chengzhiyi/pi-3d') + '&generation=1&mountId=' + mountId;
           });
           iframe.contentWindow.postMessage({ type: 'pi:hosted:connect', protocol: 1, pluginId: '@chengzhiyi/pi-3d', generation: 1, mountId }, origin, [channel.port2]);
-          await call('initialize', { kind, sessionId: 'sess-csp', locale: 'zh', theme: 'dark', contentId: kind === 'workspace' ? 'workspace-panel-ignored' : undefined, hostUi: { downloadFile: true } });
+          await call('initialize', {
+            kind,
+            sessionId: 'sess-csp',
+            locale: 'zh',
+            theme: 'dark',
+            contentId: kind === 'workspace' ? 'workspace-panel-ignored' : undefined,
+            hostUi: { downloadFile: true },
+            safeAreaInsets: { bottom: 48 },
+          });
         };
       </script>
     </body></html>`);
+    return;
+  }
+
+  if (url.pathname === '/engine-test.html') {
+    res.writeHead(200, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Content-Security-Policy': HOSTED_FRAME_CSP,
+    });
+    res.end('<!doctype html><html><head><meta charset="utf-8"><title>Engine Test</title></head><body style="margin:0;width:640px;height:360px;overflow:hidden"><div id="stage" style="width:640px;height:360px"></div><script type="module" src="/engine-test.js"></script></body></html>');
+    return;
+  }
+
+  if (url.pathname === '/engine-test.js') {
+    res.writeHead(200, {
+      'Content-Type': 'text/javascript; charset=utf-8',
+      'Content-Security-Policy': HOSTED_FRAME_CSP,
+    });
+    res.end(`
+      import { Stage3DEngine, normalizeScene } from '/dist/stage-engine.js';
+      const el = document.getElementById('stage');
+      const engine = new Stage3DEngine(el, { autoStartLoop: false });
+      const whiteDoc = normalizeScene({
+        background: '#ffffff',
+        environment: { preset: 'minimal', toneMapping: 'none', grid: false, floor: { enabled: false, color: '#ffffff', roughness: 0.7, y: 0 }, fog: null },
+        camera: { position: [0, 2, 6], target: [0, 0, 0], fov: 45 },
+        objects: [
+          { id: 'wire', type: 'tube', geometry: { path: [[-0.5, 0, 0], [0, 0.2, 0], [0.5, 0, 0]], radius: 0.001 }, position: [0, -5, 0] },
+        ],
+      });
+      engine.applyDocument(whiteDoc, false);
+      await engine.waitReady();
+      engine.renderDeterministicFrame(0, 640, 360, { hideGrid: true });
+      const canvas = el.querySelector('canvas');
+      const tmp = document.createElement('canvas');
+      tmp.width = 640;
+      tmp.height = 360;
+      const ctx = tmp.getContext('2d');
+      ctx.drawImage(canvas, 0, 0);
+      const whiteCorner = Array.from(ctx.getImageData(8, 8, 1, 1).data);
+
+      const cinemaDoc = normalizeScene({
+        background: '#0b1120',
+        environment: { preset: 'sunset', toneMapping: 'agx', grid: false, floor: { enabled: true, color: '#1e293b', roughness: 0.6, y: 0 }, fog: null },
+        render: {
+          qualityPreset: 'cinema',
+          supersample: 1.5,
+          ao: { enabled: true, intensity: 0.5, radius: 0.6 },
+          dof: { enabled: true, focusTargetId: 'hero', aperture: 0.025 },
+          bloom: { enabled: true, threshold: 0.8, strength: 0.35, radius: 0.5 },
+          grade: { vignette: 0.2, exposure: 1.05 },
+        },
+        camera: { position: [0, 2.2, 6.2], target: [0, 1, 0], fov: 42 },
+        objects: [
+          { id: 'hero', type: 'roundedBox', geometry: { width: 1.4, height: 1.4, depth: 1.4, radius: 0.14 }, position: [0, 0.7, 0], material: { color: '#38bdf8', metalness: 0.4, roughness: 0.2, emissive: '#0ea5e9', emissiveIntensity: 1.2 } },
+          { id: 'glass', type: 'plane', geometry: { width: 1.6, height: 1.6 }, position: [0.3, 0.9, 1.4], material: { color: '#ffffff', opacity: 0.35 } },
+        ],
+      });
+      engine.applyDocument(cinemaDoc, false);
+      await engine.waitReady();
+      engine.renderDeterministicFrame(0.5, 640, 360, { hideGrid: true });
+      ctx.clearRect(0, 0, 640, 360);
+      ctx.drawImage(canvas, 0, 0);
+      const cinemaCenter = Array.from(ctx.getImageData(320, 180, 1, 1).data);
+      engine.dispose();
+      window.__engineResult = { whiteCorner, cinemaCenter };
+    `);
     return;
   }
 
@@ -126,10 +224,10 @@ const server = createServer(async (req, res) => {
         input: body.input ?? {},
       });
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ value }));
+      res.end(JSON.stringify({ ok: true, value }));
     } catch (err) {
-      res.writeHead(400, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) }));
     }
     return;
   }
@@ -200,6 +298,21 @@ try {
   assert.equal(await stage.locator('.pi3d-outliner').count(), 0, 'Outliner should be collapsed by default on blank stage');
   assert.equal(await stage.locator('.pi3d-inspector').count(), 0, 'Inspector should be collapsed by default on blank stage');
 
+  // 2a. Verify safeAreaInsets CSS variable, host pointerActivity & Ctrl/Meta+J toggleComposer RPCs
+  const safeBottomVar = await stage.locator('.pi3d-root').evaluate((el) => getComputedStyle(el).getPropertyValue('--pi3d-safe-bottom').trim());
+  assert.equal(safeBottomVar, '48px', 'Host safeAreaInsets.bottom must propagate to --pi3d-safe-bottom');
+  await stage.locator('canvas').click({ position: { x: 200, y: 200 } });
+  await stage.locator('canvas').press('Control+j');
+  await page.waitForFunction(() => window.__hostEvents.includes('pointerActivity') && window.__hostEvents.includes('toggleComposer'), undefined, { timeout: 5_000 });
+
+  // 2a-2. Verify sculpted primitives are exposed in the grouped Add menu
+  await stage.locator('[data-action="open-add-menu"]').click();
+  for (const sculpted of ['roundedBox', 'extrude', 'lathe', 'tube']) {
+    await stage.locator(`[data-add-type="${sculpted}"]`).waitFor({ state: 'visible', timeout: 5_000 });
+  }
+  await stage.locator('[data-add-type="roundedBox"]').click();
+  await stage.locator('.pi3d-root[data-object-count="1"]').waitFor({ state: 'attached', timeout: 5_000 });
+
   // 2b. Import a local 3D `.obj` model via file input -> auto-converted to `.glb` and saved to workspace `scenes/`
   const cubeObj = [
     'v -1 0 -1',
@@ -222,7 +335,7 @@ try {
     mimeType: 'text/plain',
     buffer: Buffer.from(cubeObj, 'utf8'),
   });
-  await stage.locator('.pi3d-root[data-object-count="1"]').waitFor({ state: 'attached', timeout: 10_000 });
+  await stage.locator('.pi3d-root[data-object-count="2"]').waitFor({ state: 'attached', timeout: 10_000 });
   await stage.locator('.pi3d-inspector').waitFor({ state: 'visible', timeout: 5_000 });
   assert.ok([...files.keys()].some((k) => k.endsWith('.glb')), 'Imported 3D model should be committed as .glb in scenes/');
 
@@ -273,31 +386,96 @@ try {
   await page.waitForTimeout(350);
   await stage.locator('[data-action="toggle-interact-mode"]').click();
 
-  // 5. Open Export menu & click "导出高清 PNG" -> verify PNG download AND workspace `.png` commit!
+  // 4c. Verify DOM-only Safe-Zone HUD toggle (off -> 16:9 -> 9:16 -> 3:4) has pointer-events: none
+  //     and verify toneMapping='none' with #FFFFFF background stays pure (255,255,255) in exported PNG even while HUD is ON!
+  const szBtn = stage.locator('[data-action="toggle-safe-zone"]');
+  assert.equal(await szBtn.getAttribute('data-safe-zone'), 'off');
+  await szBtn.click();
+  assert.equal(await szBtn.getAttribute('data-safe-zone'), '16:9');
+  const hudPe = await stage.locator('[data-safe-zone-overlay="16:9"]').evaluate((el) => getComputedStyle(el).pointerEvents);
+  assert.equal(hudPe, 'none', 'Safe-zone HUD must be non-interactive DOM (pointer-events: none)');
+  await szBtn.click();
+  assert.equal(await szBtn.getAttribute('data-safe-zone'), '9:16');
+  await szBtn.click();
+  assert.equal(await szBtn.getAttribute('data-safe-zone'), '3:4');
+
+  // Switch scene to #FFFFFF + toneMapping='none' + fog=null while 3:4 safe-zone HUD is active -> exported PNG corner must be pure (255,255,255) (no ACES grey shift and no HUD border!)
+  await runtime.invoke({
+    requestId: 'agent-patch-white',
+    generation: 1,
+    scope: { cwd: '/tmp/ws', workspaceId: 'ws-csp', sessionId: 'sess-csp' },
+    kind: 'tool',
+    action: 'patch',
+    input: {
+      background: '#ffffff',
+      updateEnvironment: { preset: 'minimal', toneMapping: 'none', fog: null, floor: { enabled: false } },
+    },
+  });
+  await page.waitForTimeout(2100);
+
+  // 5. Open Export menu & click "导出高清 PNG" -> verify PNG download, pure white background, no safe-zone HUD baked in, AND workspace `.png` commit!
   await stage.locator('[data-action="open-export-menu"]').click();
   await stage.locator('[data-action="export-png"]').click();
   await page.waitForFunction(() => window.__downloads.length >= 1, undefined, { timeout: 15_000 });
   await stage.locator('.pi3d-export-overlay').waitFor({ state: 'hidden', timeout: 15_000 });
-  const downloadsAfterPng = await page.evaluate(() => window.__downloads);
-  assert.equal(downloadsAfterPng[0].type, 'image/png');
-  assert.ok(downloadsAfterPng[0].size > 5_000, `Expected non-empty HD PNG, got ${downloadsAfterPng[0].size} bytes`);
+  const pngCheck = await page.evaluate(async () => {
+    const d = window.__downloads[0];
+    const corner = await window.__decodePngPixel(d.blob, 0.01, 0.01);
+    return { type: d.type, size: d.size, corner };
+  });
+  assert.equal(pngCheck.type, 'image/png');
+  assert.ok(pngCheck.size > 5_000, `Expected non-empty HD PNG, got ${pngCheck.size} bytes`);
+  assert.deepEqual(pngCheck.corner, [255, 255, 255, 255], `toneMapping:'none' + #FFFFFF must export true white (255,255,255) without HUD overlay, got ${pngCheck.corner}`);
   assert.ok([...files.keys()].some((k) => k.endsWith('.png')), 'HD PNG should also be committed to workspace scenes/');
 
-  // 6. Shorten timeline to 0.5s @ 12fps and click "导出视频 (pi-video)" -> verify real video clip + `scene3d_video_handoff`
+  // Turn Safe-Zone HUD back off
+  await szBtn.click();
+  assert.equal(await szBtn.getAttribute('data-safe-zone'), 'off');
+
+  // 5b. Switch to `cinema` quality preset (AO + DoF + Bloom + Vignette) + add missing GLB -> verify cinema renders cleanly AND missing GLB shows explicit red error banner!
+  await runtime.invoke({
+    requestId: 'agent-patch-cinema-and-missing-glb',
+    generation: 1,
+    scope: { cwd: '/tmp/ws', workspaceId: 'ws-csp', sessionId: 'sess-csp' },
+    kind: 'tool',
+    action: 'patch',
+    input: {
+      background: '#0b1120',
+      updateEnvironment: { preset: 'sunset', toneMapping: 'agx' },
+      updateRender: {
+        qualityPreset: 'cinema',
+        ao: { enabled: true, intensity: 0.45, radius: 0.5 },
+        dof: { enabled: true, focusDistance: 6, aperture: 0.02 },
+        bloom: { enabled: true, threshold: 0.85, strength: 0.35, radius: 0.5 },
+        grade: { vignette: 0.2 },
+      },
+      upsertObjects: [
+        { id: 'missing-glb-node', name: 'Missing Asset', type: 'glb', geometry: { assetPath: 'scenes/missing-asset.glb' }, position: [0, 0, 0] },
+      ],
+    },
+  });
+  await stage.locator('[data-asset-error-banner="true"]').waitFor({ state: 'visible', timeout: 10_000 });
+  const errBannerText = await stage.locator('[data-asset-error-banner="true"]').innerText();
+  assert.match(errBannerText, /scenes\/missing-asset\.glb/, 'Asset error banner must name the failed GLB path');
+
+  // Remove the missing GLB so video export runs cleanly
   await runtime.invoke({
     requestId: 'agent-patch-tl',
     generation: 1,
     scope: { cwd: '/tmp/ws', workspaceId: 'ws-csp', sessionId: 'sess-csp' },
     kind: 'tool',
     action: 'patch',
-    input: { setTimeline: { duration: 0.5, fps: 12, loop: true } },
+    input: {
+      removeObjectIds: ['missing-glb-node'],
+      setTimeline: { duration: 0.5, fps: 12, loop: true },
+    },
   });
   await page.waitForTimeout(2100);
   await stage.locator('[data-action="open-export-menu"]').click();
   await stage.locator('[data-action="export-video"]').click();
   await page.waitForFunction(() => window.__downloads.length >= 2, undefined, { timeout: 30_000 });
   await stage.locator('.pi3d-export-overlay').waitFor({ state: 'hidden', timeout: 30_000 });
-  const downloads = await page.evaluate(() => window.__downloads);
+  const downloads = await page.evaluate(() => window.__downloads.map((d) => ({ name: d.name, size: d.size, type: d.type })));
   assert.ok(['video/mp4', 'video/webm'].includes(downloads[1].type), `Unexpected video mime: ${downloads[1].type}`);
   assert.ok(downloads[1].size > 1_000, `Expected non-empty video clip, got ${downloads[1].size} bytes`);
   assert.ok([...files.keys()].some((k) => k.endsWith('.mp4') || k.endsWith('.webm')), 'Video clip should be committed to workspace scenes/');
@@ -311,13 +489,38 @@ try {
     input: { filmFolder: 'videos/browser-test' },
   });
   assert.equal(handoff.details.ready, true);
+  assert.equal(handoff.details.headlessReady, true);
   assert.match(handoff.details.filmHtml, /<video src="assets\//);
+  assert.match(handoff.details.filmSceneHtml, /stage-engine\.js/);
+
+  // Close main stage page before launching standalone offline stage-engine.js check so SwiftShader has full headroom
+  await page.close();
+
+  // 7. Standalone offline `dist/stage-engine.js` verification under strict HOSTED_FRAME_CSP!
+  const enginePage = await context.newPage();
+  enginePage.on('request', (req) => {
+    const u = req.url();
+    if (!u.startsWith(baseUrl) && !u.startsWith('data:') && !u.startsWith('blob:')) {
+      externalRequests.push(u);
+    }
+  });
+  enginePage.on('pageerror', (err) => pageErrors.push(`enginePage: ${err.message}`));
+  enginePage.on('console', (msg) => {
+    if (msg.type() === 'error') consoleErrors.push(`enginePage: ${msg.text()}`);
+  });
+  await enginePage.goto(`${baseUrl}/engine-test.html`);
+  await enginePage.waitForFunction(() => Boolean(window.__engineResult), undefined, { timeout: 15_000 });
+  const engineRes = await enginePage.evaluate(() => window.__engineResult);
+  assert.deepEqual(engineRes.whiteCorner, [255, 255, 255, 255], `Standalone stage-engine.js toneMapping:'none' must stay (255,255,255), got ${engineRes.whiteCorner}`);
+  assert.equal(engineRes.cinemaCenter[3], 255, 'Standalone stage-engine.js cinema render must produce opaque frame');
+  assert.ok(engineRes.cinemaCenter[0] + engineRes.cinemaCenter[1] + engineRes.cinemaCenter[2] > 40, 'Cinema frame center must render visible shaded hero geometry');
+  await enginePage.close();
 
   assert.deepEqual(externalRequests, [], `External network requests forbidden by CSP: ${externalRequests.join(', ')}`);
   assert.deepEqual(pageErrors, [], `Page errors: ${pageErrors.join('; ')}`);
   assert.deepEqual(consoleErrors, [], `Console errors: ${consoleErrors.join('; ')}`);
 
-  console.log(`CSP browser test passed (HD PNG: ${downloads[0].size} bytes, Video ${downloads[1].type}: ${downloads[1].size} bytes, 0 external requests, 0 CSP/console errors)`);
+  console.log(`CSP browser test passed (HD PNG: ${downloads[0].size} bytes, Video ${downloads[1].type}: ${downloads[1].size} bytes, standalone stage-engine.js verified, 0 external requests, 0 CSP/console errors)`);
 } finally {
   await browser.close();
   await runtime.dispose();

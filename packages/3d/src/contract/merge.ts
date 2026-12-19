@@ -10,6 +10,7 @@ import {
   normalizeLight,
   normalizeObject,
   normalizeScene,
+  normalizeSceneWithDiagnostics,
   normalizeTrack,
   type Scene3DConflict,
   type Scene3DDocument,
@@ -22,6 +23,7 @@ export interface ScenePatchOutcome {
   proposedScene: Scene3DDocument;
   conflicts: Scene3DConflict[];
   appliedSummary: string[];
+  warnings: string[];
 }
 
 function cloneScene(scene: Scene3DDocument): Scene3DDocument {
@@ -106,6 +108,24 @@ export function applyScenePatch(base: Scene3DDocument, patch: Scene3DPatchInput)
     mergeEnv(applied);
     mergeEnv(proposed);
     appliedSummary.push('updated environment');
+  }
+
+  if (patch.updateRender) {
+    const mergeRender = (target: Scene3DDocument) => {
+      const prev = target.render ?? {};
+      const next = patch.updateRender!;
+      target.render = {
+        ...prev,
+        ...next,
+        ...(next.dof !== undefined ? { dof: { ...(prev.dof ?? {}), ...next.dof } } : {}),
+        ...(next.ao !== undefined ? { ao: { ...(prev.ao ?? {}), ...next.ao } } : {}),
+        ...(next.bloom !== undefined ? { bloom: { ...(prev.bloom ?? {}), ...next.bloom } } : {}),
+        ...(next.grade !== undefined ? { grade: { ...(prev.grade ?? {}), ...next.grade } } : {}),
+      };
+    };
+    mergeRender(applied);
+    mergeRender(proposed);
+    appliedSummary.push('updated render settings');
   }
 
   if (patch.upsertCameras) {
@@ -319,11 +339,14 @@ export function applyScenePatch(base: Scene3DDocument, patch: Scene3DPatchInput)
     appliedSummary.push(`removed interactions (${patch.removeInteractionIds.join(', ')})`);
   }
 
+  const appliedRes = normalizeSceneWithDiagnostics(applied);
+  const proposedRes = normalizeSceneWithDiagnostics(proposed);
   return {
-    appliedScene: normalizeScene(applied),
-    proposedScene: normalizeScene(proposed),
+    appliedScene: appliedRes.doc,
+    proposedScene: proposedRes.doc,
     conflicts,
     appliedSummary,
+    warnings: appliedRes.warnings,
   };
 }
 

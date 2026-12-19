@@ -57,10 +57,19 @@ test('hosted v2 runtime end-to-end: create, human lock, conflict-safe patch, chu
 
   assert.equal((await runtime.health() as { ok: boolean }).ok, true);
   const { tools } = await runtime.describe();
-  assert.equal(tools.length, 6);
+  assert.equal(tools.length, 8);
   assert.deepEqual(
     tools.map((t) => t.name),
-    ['scene3d_guide', 'scene3d_read', 'scene3d_create', 'scene3d_patch', 'scene3d_save', 'scene3d_video_handoff'],
+    [
+      'scene3d_guide',
+      'scene3d_read',
+      'scene3d_create',
+      'scene3d_patch',
+      'scene3d_save',
+      'scene3d_video_handoff',
+      'scene3d_inspect_world',
+      'scene3d_look',
+    ],
   );
 
   // 1. Agent creates a 3D stage and saves `.pi3d`
@@ -237,9 +246,14 @@ test('hosted v2 runtime end-to-end: create, human lock, conflict-safe patch, chu
     kind: 'tool',
     action: 'video_handoff',
     input: { sceneId, filmFolder: 'videos/launch-demo' },
-  })) as { text: string; details: { ready: boolean; filmHtml: string } };
+  })) as { text: string; details: { ready: boolean; headlessReady: boolean; filmHtml: string; filmSceneHtml: string } };
   assert.equal(handoff.details.ready, true);
+  assert.equal(handoff.details.headlessReady, true);
   assert.match(handoff.details.filmHtml, /<video src="assets\/launch-stage\.mp4"/);
+  assert.match(handoff.details.filmSceneHtml, /stage-engine\.js/);
+  assert.match(handoff.details.filmSceneHtml, /waitReady\(\)/);
+  assert.match(handoff.details.filmSceneHtml, /renderDeterministicFrame/);
+  assert.match(handoff.details.filmSceneHtml, /window\.film/);
   assert.match(handoff.text, /video_open/);
 
   // 6. Stale generation & dispose fencing
@@ -253,4 +267,172 @@ test('hosted v2 runtime end-to-end: create, human lock, conflict-safe patch, chu
     runtime.invoke({ requestId: 'r10', generation: 1, scope: SCOPE, kind: 'action', action: 'list', input: {} }),
     /disposed/,
   );
+});
+
+test('scene3d_inspect_world, scene3d_look (with & without renderBridge), headless handoff, and read_asset', async () => {
+  const { broker, files } = createFakeBroker();
+  const fakePngBase64 = Buffer.from('fake-png-data').toString('base64');
+  const fakeTexHash = createHash('sha256').update(Buffer.from(fakePngBase64, 'base64')).digest('hex');
+  files.set('scenes/albedo.png', { base64: fakePngBase64, hash: fakeTexHash });
+
+  // Write a raw .pi3d scene with >300 objects, a missing GLB, a valid texture, and a transparent depthWrite hazard
+  const rawTruncatedScene = {
+    schema: 'pi3d/v1',
+    title: 'QA Scene',
+    camera: { position: [0, 1.5, 7], target: [0, 1, 0], fov: 45 },
+    environment: { preset: 'studio', toneMapping: 'neutral', hdrPath: 'scenes/missing.hdr', floor: { enabled: true, y: 0 } },
+    objects: [
+      { id: 'hero', type: 'box', geometry: { width: 1, height: 2, depth: 1 }, position: [0, 1, 0], material: { map: 'scenes/albedo.png' } },
+      { id: 'missing-model', type: 'glb', geometry: { assetPath: 'scenes/missing.glb' }, position: [0, 0, 0] },
+      { id: 'glass-pane', type: 'plane', position: [0, 1, 1.5], material: { opacity: 0.4, depthWrite: true } },
+      ...Array.from({ length: 300 }, (_, i) => ({ id: `filler-${i}`, type: 'box', position: [10, 0, i] })),
+    ],
+  };
+  const rawText = JSON.stringify(rawTruncatedScene);
+  files.set('scenes/qa.pi3d', {
+    text: rawText,
+    hash: createHash('sha256').update(rawText).digest('hex'),
+  });
+  const baselineText = JSON.stringify({ ...rawTruncatedScene, objects: rawTruncatedScene.objects.slice(0, 1) });
+  files.set('scenes/baseline.pi3d', {
+    text: baselineText,
+    hash: createHash('sha256').update(baselineText).digest('hex'),
+  });
+
+  const renderBridge = {
+    async renderFrames(req: { times: number[]; width: number; height: number }) {
+      return req.times.map((time) => ({
+        time,
+        data: fakePngBase64,
+        mimeType: 'image/png' as const,
+        width: req.width,
+        height: req.height,
+      }));
+    },
+  };
+
+  const runtime = createRuntime(
+    { pluginId: '@chengzhiyi/pi-3d', version: '0.1.0', generation: 1, broker },
+    { renderBridge },
+  );
+
+  // 1. `read_asset` reads workspace textures & rejects traversal paths
+  const tex = (await runtime.invoke({
+    requestId: 'a1',
+    generation: 1,
+    scope: SCOPE,
+    kind: 'action',
+    action: 'read_asset',
+    input: { path: 'scenes/albedo.png' },
+  })) as { base64: string; mime: string };
+  assert.equal(tex.base64, fakePngBase64);
+  assert.equal(tex.mime, 'image/png');
+  await assert.rejects(
+    runtime.invoke({
+      requestId: 'a2',
+      generation: 1,
+      scope: SCOPE,
+      kind: 'action',
+      action: 'read_asset',
+      input: { path: '../outside.png' },
+    }),
+    /路径/,
+  );
+
+  // 2. `scene3d_read` surfaces truncation warnings when opening truncated `.pi3d`
+  const readRes = (await runtime.invoke({
+    requestId: 'a3',
+    generation: 1,
+    scope: SCOPE,
+    kind: 'tool',
+    action: 'read',
+    input: { path: 'scenes/qa.pi3d' },
+  })) as { details: { sceneId: string; warnings: string[] } };
+  assert.ok(readRes.details.warnings.length >= 1);
+  assert.match(readRes.details.warnings[0]!, /300 objects/);
+
+  // 3. `scene3d_video_handoff` returns offline `filmSceneHtml` even with 0 browser exports!
+  const headlessHandoff = (await runtime.invoke({
+    requestId: 'a4',
+    generation: 1,
+    scope: SCOPE,
+    kind: 'tool',
+    action: 'video_handoff',
+    input: { sceneId: readRes.details.sceneId, filmFolder: 'videos/qa-direct' },
+  })) as { details: { ready: boolean; headlessReady: boolean; filmSceneHtml: string; filmHtml: string } };
+  assert.equal(headlessHandoff.details.ready, false);
+  assert.equal(headlessHandoff.details.headlessReady, true);
+  assert.match(headlessHandoff.details.filmSceneHtml, /stage-engine\.js/);
+  assert.match(headlessHandoff.details.filmSceneHtml, /waitReady\(\)/);
+  assert.match(headlessHandoff.details.filmSceneHtml, /renderDeterministicFrame/);
+  assert.doesNotMatch(headlessHandoff.details.filmSceneHtml, /https?:\/\//i, 'filmSceneHtml must be 100% offline');
+
+  // 4. `scene3d_inspect_world` detects truncation, missing assets, depthWrite hazards, contacts & safe zones
+  const inspectRes = (await runtime.invoke({
+    requestId: 'a5',
+    generation: 1,
+    scope: SCOPE,
+    kind: 'tool',
+    action: 'inspect_world',
+    input: {
+      path: 'scenes/qa.pi3d',
+      times: [0],
+      contactPairs: [{ source: 'hero', target: '__floor__' }],
+      safeZoneNodes: ['hero'],
+    },
+  })) as {
+    text: string;
+    details: {
+      truncatedObjects: number;
+      warnings: string[];
+      missingAssets: Array<{ path: string; kind: string }>;
+      transparentDepthWriteHazards: Array<{ id: string }>;
+      frames: Array<{ contacts: Array<{ status: string }>; safeZone: { nodes: Array<{ inSafeZone9x16: boolean }> } }>;
+    };
+  };
+  assert.equal(inspectRes.details.truncatedObjects, 3);
+  assert.ok(inspectRes.details.warnings.length >= 1);
+  assert.ok(inspectRes.details.missingAssets.some((a) => a.path === 'scenes/missing.glb'));
+  assert.ok(inspectRes.details.missingAssets.some((a) => a.path === 'scenes/missing.hdr'));
+  assert.ok(!inspectRes.details.missingAssets.some((a) => a.path === 'scenes/albedo.png'));
+  assert.equal(inspectRes.details.transparentDepthWriteHazards.length, 1);
+  assert.equal(inspectRes.details.transparentDepthWriteHazards[0]!.id, 'glass-pane');
+  assert.equal(inspectRes.details.frames[0]!.contacts[0]!.status, 'contact');
+  assert.equal(inspectRes.details.frames[0]!.safeZone.nodes[0]!.inSafeZone9x16, true);
+
+  // 5. `scene3d_look` with renderBridge returns HostedToolResult with PNG image blocks + scene diff
+  const lookRes = (await runtime.invoke({
+    requestId: 'a6',
+    generation: 1,
+    scope: SCOPE,
+    kind: 'tool',
+    action: 'look',
+    input: {
+      path: 'scenes/qa.pi3d',
+      times: [0, 1.5],
+      width: 640,
+      height: 360,
+      qualityPreset: 'cinema',
+      compareWithPath: 'scenes/baseline.pi3d',
+      showSafeZone: true,
+    },
+  })) as {
+    $hosted: string;
+    content: Array<{ type: string; data?: string; mimeType?: string }>;
+    details: {
+      renderedFrameCount: number;
+      sceneDiff: { addedObjectIds: string[] };
+      renderSpec: { qualityPreset: string; filmSceneHtml: string };
+    };
+  };
+  assert.equal(lookRes.$hosted, 'tool-result');
+  assert.ok(Array.isArray(lookRes.content) && lookRes.content.length === 3);
+  assert.equal(lookRes.content[0]!.type, 'text');
+  assert.equal(lookRes.details.renderedFrameCount, 2);
+  assert.equal(lookRes.content.filter((c) => c.type === 'image' && c.mimeType === 'image/png' && typeof c.data === 'string').length, 2);
+  assert.ok(lookRes.details.sceneDiff.addedObjectIds.length > 0);
+  assert.equal(lookRes.details.renderSpec.qualityPreset, 'cinema');
+  assert.match(lookRes.details.renderSpec.filmSceneHtml, /stage-engine\.js/);
+
+  await runtime.dispose();
 });
