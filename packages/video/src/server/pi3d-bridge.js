@@ -8,8 +8,26 @@ import { promisify } from 'node:util';
 const execFileAsync = promisify(execFile);
 const encoderProbeCache = new Map();
 
-const VALID_QUALITY_PRESETS = new Set(['draft', 'standard', 'high', 'ultra']);
+const QUALITY_PRESET_MAP = Object.freeze({
+  draft: 'draft',
+  studio: 'studio',
+  cinema: 'cinema',
+  // Legacy quality aliases mapped to canonical @chengzhiyi/pi-3d presets
+  standard: 'studio',
+  high: 'cinema',
+  ultra: 'cinema',
+});
 const REMOTE_OR_UNSAFE_URL_RE = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
+
+function normalizeQualityPreset(value) {
+  if (typeof value === 'string') {
+    const key = value.trim().toLowerCase();
+    if (Object.prototype.hasOwnProperty.call(QUALITY_PRESET_MAP, key)) {
+      return QUALITY_PRESET_MAP[key];
+    }
+  }
+  return 'cinema';
+}
 
 function validateOfflineRelativePath(raw, label) {
   if (typeof raw !== 'string' || !raw.trim()) {
@@ -54,7 +72,7 @@ export function createPi3dOpenFilmPage({
   durationSec = 10,
   width = 1920,
   height = 1080,
-  qualityPreset = 'high',
+  qualityPreset = 'cinema',
 } = {}) {
   const safeScenePath = validateOfflineRelativePath(sceneRelPath, 'sceneRelPath');
   const safeEnginePath = toModuleSpecifier(validateOfflineRelativePath(stageEngineRelPath, 'stageEngineRelPath'));
@@ -65,7 +83,7 @@ export function createPi3dOpenFilmPage({
   }
   const w = Math.max(64, Math.round(Number(width) || 1920));
   const h = Math.max(64, Math.round(Number(height) || 1080));
-  const preset = VALID_QUALITY_PRESETS.has(qualityPreset) ? qualityPreset : 'high';
+  const preset = normalizeQualityPreset(qualityPreset);
 
   const configJson = safeJsonForScript({
     sceneRelPath: safeScenePath,
@@ -102,9 +120,33 @@ const ready = (async () => {
   if (!response.ok) {
     throw new Error(\`Failed to load .pi3d scene (\${response.status}): \${CONFIG.sceneRelPath}\`);
   }
-  const sceneDoc = await response.json();
+  const rawDoc = await response.json();
   const baseUrl = new URL('.', new URL(CONFIG.sceneRelPath, window.location.href)).href;
-  const EngineCtor = StageModule.StageEngine ?? StageModule.default;
+  const pageOrigin = window.location.origin;
+
+  const readWorkspaceAsset = async (assetPath) => {
+    const clean = String(assetPath ?? '').trim();
+    if (!clean || /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(clean)) {
+      throw new Error(\`Forbidden asset URL: \${clean}\`);
+    }
+    const resolved = new URL(clean, baseUrl);
+    if (resolved.origin !== pageOrigin) {
+      throw new Error(\`Cross-origin asset blocked: \${clean}\`);
+    }
+    const res = await fetch(resolved.href);
+    if (!res.ok) throw new Error(\`Failed to load workspace asset (\${res.status}): \${clean}\`);
+    return res.arrayBuffer();
+  };
+
+  const normalizedBase = typeof StageModule.normalizeScene === 'function' ? StageModule.normalizeScene(rawDoc) : rawDoc;
+  const sceneDoc = {
+    ...normalizedBase,
+    render: {
+      ...(normalizedBase?.render ?? {}),
+      qualityPreset: normalizedBase?.render?.qualityPreset ?? CONFIG.qualityPreset,
+    },
+  };
+  const EngineCtor = StageModule.Stage3DEngine ?? StageModule.StageEngine ?? StageModule.default;
 
   let engine = null;
   if (typeof StageModule.createHeadlessStageEngine === 'function') {
@@ -114,22 +156,29 @@ const ready = (async () => {
       qualityPreset: CONFIG.qualityPreset,
       scene: sceneDoc,
       baseUrl,
+      loadWorkspaceAsset: readWorkspaceAsset,
+      loadWorkspaceGlb: readWorkspaceAsset,
     });
   } else if (typeof EngineCtor === 'function') {
     engine = new EngineCtor(container, {
       headless: true,
+      autoStartLoop: false,
       width: CONFIG.width,
       height: CONFIG.height,
       qualityPreset: CONFIG.qualityPreset,
       baseUrl,
+      loadWorkspaceAsset: readWorkspaceAsset,
+      loadWorkspaceGlb: readWorkspaceAsset,
     });
-    if (typeof engine.setDocument === 'function') {
+    if (typeof engine.applyDocument === 'function') {
+      await engine.applyDocument(sceneDoc, false);
+    } else if (typeof engine.setDocument === 'function') {
       await engine.setDocument(sceneDoc);
     } else if (typeof engine.loadScene === 'function') {
       await engine.loadScene(sceneDoc);
     }
   } else {
-    throw new Error('stage-engine.js does not export StageEngine or createHeadlessStageEngine');
+    throw new Error('stage-engine.js does not export Stage3DEngine, StageEngine, or createHeadlessStageEngine');
   }
 
   if (typeof engine.waitReady === 'function') {
@@ -145,10 +194,12 @@ window.film = {
     const engine = await ready;
     const clampedT = Math.max(0, Math.min(CONFIG.durationSec, Number(t) || 0));
     if (typeof engine.renderDeterministicFrame === 'function') {
-      return engine.renderDeterministicFrame(clampedT, CONFIG.width, CONFIG.height);
+      return engine.renderDeterministicFrame(clampedT, CONFIG.width, CONFIG.height, {
+        qualityPreset: CONFIG.qualityPreset,
+      });
     }
     if (typeof engine.setTime === 'function') {
-      engine.setTime(clampedT);
+      engine.setTime(clampedT, true);
     }
   },
 };

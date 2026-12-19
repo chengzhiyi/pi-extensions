@@ -173,17 +173,70 @@ export function extractAudioConfig(input) {
   return input;
 }
 
+function normalizePostChainAliases(chain) {
+  if (!isPlainObject(chain)) return;
+  if (typeof chain.warmthGainDb === 'number' && Number.isFinite(chain.warmthGainDb)) {
+    if (!isPlainObject(chain.warmthEq)) chain.warmthEq = {};
+    if (chain.warmthEq.gainDb === undefined) chain.warmthEq.gainDb = chain.warmthGainDb;
+    if (chain.warmthEq.enabled === undefined) chain.warmthEq.enabled = chain.warmthGainDb !== 0;
+    delete chain.warmthGainDb;
+  }
+  if (typeof chain.compRatio === 'number' && Number.isFinite(chain.compRatio)) {
+    if (!isPlainObject(chain.compressor)) chain.compressor = {};
+    if (chain.compressor.ratio === undefined) chain.compressor.ratio = chain.compRatio;
+    if (chain.compressor.enabled === undefined) chain.compressor.enabled = chain.compRatio > 1;
+    delete chain.compRatio;
+  }
+  if (typeof chain.reverbWet === 'number' && Number.isFinite(chain.reverbWet)) {
+    if (!isPlainObject(chain.reverb)) chain.reverb = {};
+    const wet = Math.max(0, Math.min(1, chain.reverbWet));
+    if (chain.reverb.enabled === undefined) chain.reverb.enabled = wet > 0;
+    if (chain.reverb.outGain === undefined && wet > 0) {
+      chain.reverb.outGain = Number((0.7 + wet * 0.25).toFixed(3));
+    }
+    delete chain.reverbWet;
+  }
+}
+
+function normalizeRateValue(raw) {
+  if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+  if (typeof raw === 'string') {
+    const pct = raw.trim().match(/^([+-]?\d+(?:\.\d+)?)%$/);
+    if (pct) {
+      const delta = Number(pct[1]) / 100;
+      if (Number.isFinite(delta)) return Math.max(0.25, Math.min(4.0, Number((1 + delta).toFixed(4))));
+    }
+  }
+  return undefined;
+}
+
 function normalizeTier(rawTier, isLineTier = false) {
   const extracted = extractAudioConfig(rawTier);
   if (!isPlainObject(extracted) || Object.keys(extracted).length === 0) return null;
 
   const tier = cloneValue(extracted);
 
-  // Support `loudnessPreset` alias for `preset`.
+  // Support `loudnessPreset` and `loudness.activePreset` aliases for `preset`.
   if (typeof tier.loudnessPreset === 'string' && !tier.preset) {
     tier.preset = tier.loudnessPreset;
   }
   delete tier.loudnessPreset;
+  if (isPlainObject(tier.loudness) && typeof tier.loudness.activePreset === 'string') {
+    if (!tier.preset) tier.preset = tier.loudness.activePreset;
+    // Allow custom presets map inside `loudness.presets[activePreset]` when not overriding explicit numbers
+    const customPreset = isPlainObject(tier.loudness.presets)
+      ? tier.loudness.presets[tier.loudness.activePreset]
+      : null;
+    if (isPlainObject(customPreset)) {
+      for (const k of ['targetLUFS', 'truePeakDBTP', 'targetLRA']) {
+        if (tier.loudness[k] === undefined && typeof customPreset[k] === 'number' && Number.isFinite(customPreset[k])) {
+          tier.loudness[k] = customPreset[k];
+        }
+      }
+    }
+    delete tier.loudness.activePreset;
+    delete tier.loudness.presets;
+  }
 
   // Fold flat loudness shorthands into `loudness` when provided.
   for (const k of ['targetLUFS', 'truePeakDBTP', 'targetLRA']) {
@@ -206,6 +259,33 @@ function normalizeTier(rawTier, isLineTier = false) {
           tier.tts[k] = tier[k];
         }
         delete tier[k];
+      }
+    }
+  }
+
+  // Normalize style-profile.json aliases for bgm, sfx, and tts postChain/voices.
+  if (isPlainObject(tier.bgm)) {
+    if (typeof tier.bgm.baseVolumeDb === 'number' && Number.isFinite(tier.bgm.baseVolumeDb)) {
+      if (tier.bgm.gainDb === undefined) tier.bgm.gainDb = tier.bgm.baseVolumeDb;
+      delete tier.bgm.baseVolumeDb;
+    }
+  }
+  if (isPlainObject(tier.sfx)) {
+    if (typeof tier.sfx.busGainDb === 'number' && Number.isFinite(tier.sfx.busGainDb)) {
+      if (tier.sfx.defaultGainDb === undefined) tier.sfx.defaultGainDb = tier.sfx.busGainDb;
+      delete tier.sfx.busGainDb;
+    }
+  }
+  if (isPlainObject(tier.tts)) {
+    const parsedRate = normalizeRateValue(tier.tts.rate);
+    if (parsedRate !== undefined) tier.tts.rate = parsedRate;
+    normalizePostChainAliases(tier.tts.postChain);
+    if (isPlainObject(tier.tts.voices)) {
+      for (const voiceEntry of Object.values(tier.tts.voices)) {
+        if (!isPlainObject(voiceEntry)) continue;
+        const vRate = normalizeRateValue(voiceEntry.rate);
+        if (vRate !== undefined) voiceEntry.rate = vRate;
+        normalizePostChainAliases(voiceEntry.postChain);
       }
     }
   }

@@ -6,6 +6,7 @@ import {
   LOUDNESS_PRESETS,
   extractAudioConfig,
   mergeAudioProfile,
+  resolveLineTtsProfile,
   toSpokenText,
 } from '../src/server/audio-profile.js';
 import {
@@ -210,4 +211,58 @@ test('tts.enabled: false foley-only ambient workflow builds clean SFX + ambience
   assert.match(expr, /between\(t,1,1\.25\)/);
   assert.match(expr, /between\(t,1\.25,2\.75\)/);
   assert.match(expr, /between\(t,2\.75,3\)/);
+});
+
+test('mergeAudioProfile accepts workspace style-profile.json aliases (activePreset, baseVolumeDb, busGainDb, postChain shorthands)', () => {
+  const workspaceStyleProfile = {
+    project: { name: 'demo-workspace' },
+    visual: { canvasMode: 'dual' },
+    audio: {
+      loudness: {
+        activePreset: 'ambient-cinema',
+        presets: {
+          'ambient-cinema': { targetLUFS: -22.0, truePeakDBTP: -2.0, targetLRA: 9.0 },
+        },
+      },
+      tts: {
+        enabled: true,
+        voices: {
+          narrator: {
+            voiceId: 'voice-a',
+            rate: '-8%',
+            postChain: {
+              highpassHz: 95,
+              warmthGainDb: 2.0,
+              compRatio: 4.0,
+              reverbWet: 0.2,
+            },
+          },
+        },
+      },
+      bgm: {
+        enabled: true,
+        baseVolumeDb: -17.5,
+      },
+      sfx: {
+        busGainDb: -11.0,
+      },
+    },
+  };
+
+  const merged = mergeAudioProfile(workspaceStyleProfile);
+  assert.equal(merged.preset, 'ambient-cinema');
+  assert.equal(merged.loudness.targetLUFS, -22.0);
+  assert.equal(merged.loudness.truePeakDBTP, -2.0);
+  assert.equal(merged.bgm.gainDb, -17.5);
+  assert.equal(merged.sfx.defaultGainDb, -11.0);
+
+  const line = resolveLineTtsProfile(merged, { voiceKey: 'narrator' });
+  assert.equal(line.profile.tts.voiceId, 'voice-a');
+  assert.equal(line.profile.tts.rate, 0.92);
+  assert.equal(line.profile.tts.postChain.highpassHz, 95);
+  assert.equal(line.profile.tts.postChain.warmthEq.enabled, true);
+  assert.equal(line.profile.tts.postChain.warmthEq.gainDb, 2.0);
+  assert.equal(line.profile.tts.postChain.compressor.enabled, true);
+  assert.equal(line.profile.tts.postChain.compressor.ratio, 4.0);
+  assert.equal(line.profile.tts.postChain.reverb.enabled, true);
 });

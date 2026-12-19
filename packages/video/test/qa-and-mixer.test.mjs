@@ -255,14 +255,31 @@ test('createPi3dOpenFilmPage emits strictly offline, zero-CDN, zero-eval HTML ex
   assert.doesNotMatch(html, /unsafe-eval/i);
   assert.match(html, /Content-Security-Policy/);
 
-  // OpenFilm + stage-engine contract
+  // OpenFilm + stage-engine contract (canonical Stage3DEngine + applyDocument + preset normalization)
   assert.match(html, /import \* as StageModule from "\.\/vendor\/stage-engine\.js"/);
+  assert.match(html, /StageModule\.Stage3DEngine/);
+  assert.match(html, /engine\.applyDocument/);
+  assert.match(html, /loadWorkspaceAsset/);
   assert.match(html, /window\.film\s*=/);
   assert.match(html, /waitReady/);
   assert.match(html, /renderDeterministicFrame/);
   assert.match(html, /"sceneRelPath":"\.\.\/scenes\/hero\.pi3d"/);
   assert.match(html, /"durationSec":8\.5/);
-  assert.match(html, /"qualityPreset":"ultra"/);
+  assert.match(html, /"qualityPreset":"cinema"/);
+
+  const studioHtml = createPi3dOpenFilmPage({
+    sceneRelPath: './hero.pi3d',
+    stageEngineRelPath: './stage-engine.js',
+    qualityPreset: 'studio',
+  });
+  assert.match(studioHtml, /"qualityPreset":"studio"/);
+
+  const draftHtml = createPi3dOpenFilmPage({
+    sceneRelPath: './hero.pi3d',
+    stageEngineRelPath: './stage-engine.js',
+    qualityPreset: 'draft',
+  });
+  assert.match(draftHtml, /"qualityPreset":"draft"/);
 
   // Reject remote CDN paths
   assert.throws(
