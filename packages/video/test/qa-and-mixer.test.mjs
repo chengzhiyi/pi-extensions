@@ -1,0 +1,273 @@
+// End-to-end FFmpeg/FFprobe tests for runAudioMix, runVideoQa (valid, black, frozen, contact sheet, compare),
+// createPi3dOpenFilmPage CSP compliance, and resolveH264EncoderArgs.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { mkdir, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { probeRubberband, runAudioMix } from '../src/server/audio-mixer.js';
+import { runVideoQa } from '../src/server/qa.js';
+import { createPi3dOpenFilmPage, resolveH264EncoderArgs } from '../src/server/pi3d-bridge.js';
+
+const execFileAsync = promisify(execFile);
+const pkgRoot = fileURLToPath(new URL('..', import.meta.url));
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+async function makeTmpDir(t, prefix) {
+  const dir = join(pkgRoot, `.tmp-test-${prefix}-${process.pid}-${randomBytes(4).toString('hex')}`);
+  await mkdir(dir, { recursive: true });
+  t.after(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+  return dir;
+}
+
+test('end-to-end runAudioMix: wordless foley + ambience timed ducking + BGM sidechain ducking + loudnorm', async (t) => {
+  const dir = await makeTmpDir(t, 'e2e-mix');
+  const bgmPath = join(dir, 'bgm.wav');
+  const ambPath = join(dir, 'rain.wav');
+  const sfx1Path = join(dir, 'chime.wav');
+  const sfx2Path = join(dir, 'swell.wav');
+  const mixedPath = join(dir, 'master.wav');
+
+  // Synthesize tiny deterministic WAV sources via FFmpeg lavfi
+  await Promise.all([
+    execFileAsync('ffmpeg', ['-hide_banner', '-y', '-f', 'lavfi', '-i', 'sine=f=220:d=1.2:r=48000', '-ac', '2', bgmPath]),
+    execFileAsync('ffmpeg', ['-hide_banner', '-y', '-f', 'lavfi', '-i', 'anoisesrc=d=1.2:c=pink:r=48000:a=0.15', '-ac', '2', ambPath]),
+    execFileAsync('ffmpeg', ['-hide_banner', '-y', '-f', 'lavfi', '-i', 'sine=f=880:d=0.25:r=48000', '-ac', '2', sfx1Path]),
+    execFileAsync('ffmpeg', ['-hide_banner', '-y', '-f', 'lavfi', '-i', 'sine=f=440:d=0.4:r=48000', '-ac', '2', sfx2Path]),
+  ]);
+
+  const mixed = await runAudioMix({
+    outputPath: mixedPath,
+    durationSec: 1.2,
+    projectAudio: {
+      preset: 'ambient-cinema',
+      tts: { enabled: false },
+      bgm: { enabled: true, gainDb: -14, outroFadeOutSec: 0.3 },
+      ambience: { enabled: true, gainDb: -18 },
+      ambienceDucking: {
+        enabled: true,
+        windows: [{ startSec: 0.4, endSec: 0.9, duckDb: -12, fadeSec: 0.1 }],
+      },
+    },
+    bgmPath,
+    ambiencePath: ambPath,
+    sfxEvents: [
+      { atSec: 0.1, assetPath: sfx1Path, gainDb: -3, pan: -0.5 },
+      { atSec: 0.45, assetPath: sfx2Path, gainDb: 0, pan: 0.5 },
+    ],
+  });
+
+  assert.equal(mixed.buses.voice, false);
+  assert.equal(mixed.buses.sfx, true);
+  assert.equal(mixed.buses.ambience, true);
+  assert.equal(mixed.buses.bgm, true);
+  assert.equal(mixed.buses.bgmSidechainSource, 'sfx');
+  assert.equal(mixed.buses.ambienceDuckingMode, 'envelope');
+  assert.equal(mixed.probe.codec, 'pcm_s16le');
+  assert.equal(mixed.probe.sampleRate, 48000);
+  assert.equal(mixed.probe.channels, 2);
+  assert(mixed.probe.durationSec >= 1.1 && mixed.probe.durationSec <= 1.35, `unexpected duration ${mixed.probe.durationSec}`);
+
+  // Also test voice concat + pause + tempo stretch + postChain
+  const voiceOut = join(dir, 'voice-master.wav');
+  const rb = await probeRubberband();
+  assert.equal(typeof rb, 'boolean');
+  const voiceMix = await runAudioMix({
+    outputPath: voiceOut,
+    projectAudio: { preset: 'social-cinematic', tts: { pauseBetweenClausesMs: 120 } },
+    voiceSegments: [
+      { path: sfx1Path, tempo: 1.1 },
+      { path: sfx2Path, tempo: 1.0 },
+    ],
+    bgmPath,
+  });
+  assert.equal(voiceMix.buses.voice, true);
+  assert.equal(voiceMix.buses.bgmSidechainSource, 'voice');
+  assert.equal(voiceMix.probe.channels, 2);
+  assert(voiceMix.probe.durationSec > 0.5);
+});
+
+test('end-to-end runVideoQa: passes valid MP4, fails black & frozen MP4s, generates contact sheet & comparison PNGs', async (t) => {
+  const dir = await makeTmpDir(t, 'e2e-qa');
+  const validMp4 = join(dir, 'valid.mp4');
+  const variantMp4 = join(dir, 'variant.mp4');
+  const blackMp4 = join(dir, 'black.mp4');
+  const frozenMp4 = join(dir, 'frozen.mp4');
+
+  await Promise.all([
+    // Valid 1s animated test pattern + -16 LUFS loudnorm audio
+    execFileAsync('ffmpeg', [
+      '-hide_banner', '-y',
+      '-f', 'lavfi', '-i', 'testsrc2=duration=1:size=320x180:rate=24',
+      '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1:sample_rate=48000',
+      '-af', 'loudnorm=I=-16:TP=-1.5:LRA=6',
+      '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', '24',
+      '-c:a', 'aac', '-ar', '48000', '-b:a', '128k', '-shortest',
+      validMp4,
+    ]),
+    // Second animated MP4 for side-by-side comparison
+    execFileAsync('ffmpeg', [
+      '-hide_banner', '-y',
+      '-f', 'lavfi', '-i', 'smptebars=duration=1:size=320x180:rate=24',
+      '-f', 'lavfi', '-i', 'sine=frequency=660:duration=1:sample_rate=48000',
+      '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', '24',
+      '-c:a', 'aac', '-b:a', '128k', '-shortest',
+      variantMp4,
+    ]),
+    // Deliberately black MP4 (0.3s black followed by 0.7s animated)
+    execFileAsync('ffmpeg', [
+      '-hide_banner', '-y',
+      '-f', 'lavfi', '-i', 'color=c=black:s=320x180:d=0.3:r=24',
+      '-f', 'lavfi', '-i', 'testsrc2=duration=0.7:size=320x180:rate=24',
+      '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1:sample_rate=48000',
+      '-filter_complex', '[0:v][1:v]concat=n=2:v=1:a=0[v]',
+      '-map', '[v]', '-map', '2:a',
+      '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', '24',
+      '-c:a', 'aac', '-b:a', '128k', '-shortest',
+      blackMp4,
+    ]),
+    // Deliberately frozen MP4 (1.0s solid blue frame)
+    execFileAsync('ffmpeg', [
+      '-hide_banner', '-y',
+      '-f', 'lavfi', '-i', 'color=c=blue:s=320x180:d=1.0:r=24',
+      '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1:sample_rate=48000',
+      '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', '24',
+      '-c:a', 'aac', '-b:a', '128k', '-shortest',
+      frozenMp4,
+    ]),
+  ]);
+
+  // 1. Valid MP4 passes + produces both contact sheet and side-by-side comparison PNGs
+  const qaPass = await runVideoQa({
+    videoPath: validMp4,
+    compareWithPath: variantMp4,
+    contactSheetFps: 2,
+    cacheDir: join(dir, 'qa-cache'),
+    expected: {
+      width: 320,
+      height: 180,
+      fps: 24,
+      durationSec: 1.0,
+      targetLUFS: -16.0,
+      lufsTolerance: 4.0,
+      maxTruePeakDBTP: -0.5,
+      maxAvDriftSec: 0.25,
+    },
+  });
+
+  assert.equal(qaPass.pass, true, `expected valid MP4 to pass, checks=${JSON.stringify(qaPass.checks)}`);
+  assert.equal(qaPass.blackIntervals.length, 0);
+  assert.equal(qaPass.freezeIntervals.length, 0);
+  assert.equal(qaPass.metrics.video.width, 320);
+  assert.equal(qaPass.metrics.video.height, 180);
+  assert.equal(qaPass.metrics.audio.sampleRate, 48000);
+  assert.equal(typeof qaPass.metrics.loudness.integratedLUFS, 'number');
+  assert.equal(typeof qaPass.metrics.loudness.truePeakDBTP, 'number');
+  assert.equal(qaPass.images.length, 2);
+
+  for (const img of qaPass.images) {
+    assert.equal(img.mimeType, 'image/png');
+    const decoded = Buffer.from(img.data, 'base64');
+    assert(decoded.length > 100, `expected non-empty PNG for ${img.label}`);
+    assert.deepEqual(decoded.subarray(0, 8), PNG_MAGIC, `${img.label} must be a valid PNG`);
+  }
+  assert.deepEqual(qaPass.images.map((i) => i.label), ['contact-sheet', 'compare']);
+
+  // 2. Black-frame MP4 fails black_frames check
+  const qaBlack = await runVideoQa({ videoPath: blackMp4 });
+  assert.equal(qaBlack.pass, false);
+  assert(qaBlack.blackIntervals.length >= 1, 'expected at least 1 black interval');
+  assert.equal(qaBlack.checks.find((c) => c.name === 'black_frames').pass, false);
+
+  // 3. Frozen MP4 fails freeze_frames check (even when freeze runs to EOF)
+  const qaFrozen = await runVideoQa({ videoPath: frozenMp4 });
+  assert.equal(qaFrozen.pass, false);
+  assert(qaFrozen.freezeIntervals.length >= 1, 'expected at least 1 freeze interval');
+  assert.equal(qaFrozen.checks.find((c) => c.name === 'freeze_frames').pass, false);
+});
+
+test('createPi3dOpenFilmPage emits strictly offline, zero-CDN, zero-eval HTML exposing window.film', () => {
+  const html = createPi3dOpenFilmPage({
+    sceneRelPath: '../scenes/hero.pi3d',
+    stageEngineRelPath: './vendor/stage-engine.js',
+    durationSec: 8.5,
+    width: 1920,
+    height: 1080,
+    qualityPreset: 'ultra',
+  });
+
+  // Strict offline / CSP compliance: zero external URLs, zero eval/Function
+  assert.doesNotMatch(html, /https?:\/\//i);
+  assert.doesNotMatch(html, /\/\/cdn/i);
+  assert.doesNotMatch(html, /\beval\s*\(/);
+  assert.doesNotMatch(html, /\bnew\s+Function\b/);
+  assert.doesNotMatch(html, /unsafe-eval/i);
+  assert.match(html, /Content-Security-Policy/);
+
+  // OpenFilm + stage-engine contract
+  assert.match(html, /import \* as StageModule from "\.\/vendor\/stage-engine\.js"/);
+  assert.match(html, /window\.film\s*=/);
+  assert.match(html, /waitReady/);
+  assert.match(html, /renderDeterministicFrame/);
+  assert.match(html, /"sceneRelPath":"\.\.\/scenes\/hero\.pi3d"/);
+  assert.match(html, /"durationSec":8\.5/);
+  assert.match(html, /"qualityPreset":"ultra"/);
+
+  // Reject remote CDN paths
+  assert.throws(
+    () => createPi3dOpenFilmPage({ sceneRelPath: 'https://cdn.example.com/a.pi3d', stageEngineRelPath: './stage-engine.js' }),
+    /local offline relative path/,
+  );
+  assert.throws(
+    () => createPi3dOpenFilmPage({ sceneRelPath: './a.pi3d', stageEngineRelPath: '//cdn.example.com/stage-engine.js' }),
+    /local offline relative path/,
+  );
+});
+
+test('resolveH264EncoderArgs selects h264_videotoolbox on macOS when available and falls back to libx264 cleanly', async () => {
+  const macHw = await resolveH264EncoderArgs({
+    preferHardware: true,
+    crf: 18,
+    bt709: true,
+    platform: 'darwin',
+    availableEncoders: { h264_videotoolbox: true, libx264: true },
+  });
+  assert.equal(macHw.encoder, 'h264_videotoolbox');
+  assert.equal(macHw.hardware, true);
+  assert(macHw.args.includes('h264_videotoolbox'));
+  assert(macHw.args.includes('yuv420p'));
+  assert(macHw.args.includes('bt709'));
+  assert(macHw.args.includes('+faststart'));
+
+  const linuxFallback = await resolveH264EncoderArgs({
+    preferHardware: true,
+    crf: 20,
+    bt709: true,
+    platform: 'linux',
+    availableEncoders: { h264_videotoolbox: true, libx264: true },
+  });
+  assert.equal(linuxFallback.encoder, 'libx264');
+  assert.equal(linuxFallback.hardware, false);
+  assert(linuxFallback.args.includes('libx264'));
+  assert(linuxFallback.args.includes('20'));
+  assert(linuxFallback.args.includes('yuv420p'));
+  assert(linuxFallback.args.includes('bt709'));
+  assert(linuxFallback.args.includes('+faststart'));
+
+  const macNoVtFallback = await resolveH264EncoderArgs({
+    preferHardware: true,
+    crf: 18,
+    bt709: false,
+    platform: 'darwin',
+    availableEncoders: { h264_videotoolbox: false, libx264: true },
+  });
+  assert.equal(macNoVtFallback.encoder, 'libx264');
+  assert.equal(macNoVtFallback.hardware, false);
+  assert(!macNoVtFallback.args.includes('bt709'));
+  assert(macNoVtFallback.args.includes('+faststart'));
+});

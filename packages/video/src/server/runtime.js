@@ -1,6 +1,73 @@
-// pi-video backend. Thin: the agent writes film.html and pages with its own file tools; these tools only ask the host
-// to run reviewed OpenFilm commands (capability `jobs`) and pass what OpenFilm says through, because that output
-// carries Studio's notes about the person's edits. The host redacts Studio's key from everything it returns.
+// pi-video backend. Thin host broker layer for OpenFilm commands plus local zero-dependency
+// audio profile/TTS/mixer, broadcast QA, and headless .pi3d scene bridge utilities.
+
+import { readFile } from 'node:fs/promises';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import {
+  DEFAULT_AUDIO_PROFILE,
+  LOUDNESS_PRESETS,
+  extractAudioConfig,
+  mergeAudioProfile,
+  toSpokenText,
+} from './audio-profile.js';
+import {
+  DEFAULT_TTS_CACHE_DIR,
+  computeTtsCacheKey,
+  createTtsProviderRegistry,
+  getTtsProvider,
+  listTtsProviders,
+  registerTtsProvider,
+  synthesizeLinesParallel,
+  validateWavBuffer,
+} from './tts-parallel.js';
+import {
+  buildAmbienceDuckingExpr,
+  buildAudioMixArgs,
+  buildTempoFilter,
+  probeRubberband,
+  runAudioMix,
+} from './audio-mixer.js';
+import {
+  evaluateQaChecks,
+  parseFfmpegQaStderr,
+  parseFfprobeOutput,
+  runVideoQa,
+} from './qa.js';
+import {
+  buildH264EncoderArgs,
+  createPi3dOpenFilmPage,
+  probeH264Encoders,
+  resolveH264EncoderArgs,
+} from './pi3d-bridge.js';
+
+export {
+  DEFAULT_AUDIO_PROFILE,
+  LOUDNESS_PRESETS,
+  extractAudioConfig,
+  mergeAudioProfile,
+  toSpokenText,
+  DEFAULT_TTS_CACHE_DIR,
+  computeTtsCacheKey,
+  createTtsProviderRegistry,
+  getTtsProvider,
+  listTtsProviders,
+  registerTtsProvider,
+  synthesizeLinesParallel,
+  validateWavBuffer,
+  buildAmbienceDuckingExpr,
+  buildAudioMixArgs,
+  buildTempoFilter,
+  probeRubberband,
+  runAudioMix,
+  evaluateQaChecks,
+  parseFfmpegQaStderr,
+  parseFfprobeOutput,
+  runVideoQa,
+  buildH264EncoderArgs,
+  createPi3dOpenFilmPage,
+  probeH264Encoders,
+  resolveH264EncoderArgs,
+};
 
 const ENGINE = 'openfilm';
 /** One broker wait (the host caps it at 25 s). */
@@ -27,6 +94,56 @@ const mb = (n) => `${Math.round(n / 1048576)} MB`;
 /** OpenFilm's lines about Studio's address are for a person at a terminal: the panel shows Studio here. */
 const forAgent = (output) => output.split('\n').filter((l) => !/^Studio\s|^\s+(open this address|already open|now showing)/.test(l)).join('\n').trim();
 
+function normalizeRelPrefix(folder) {
+  return String(folder ?? '').replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+}
+
+function resolveWorkspacePath(cwd, rawPath, { folder, label = 'path' } = {}) {
+  if (typeof cwd !== 'string' || !cwd.trim()) fail('Workspace cwd is unavailable', 'invalid_scope', 400);
+  if (typeof rawPath !== 'string' || !rawPath.trim()) fail(`${label} must be a non-empty workspace-relative path`);
+  if (/[\u0000-\u001f]/.test(rawPath)) fail(`${label} contains control characters`);
+  const root = resolve(cwd);
+  let baseDir = root;
+  if (typeof folder === 'string' && folder.trim()) {
+    const folderNorm = normalizeRelPrefix(folder.trim());
+    const pathNorm = normalizeRelPrefix(rawPath.trim());
+    const alreadyPrefixed = folderNorm && (pathNorm === folderNorm || pathNorm.startsWith(`${folderNorm}/`));
+    if (!alreadyPrefixed && !isAbsolute(rawPath)) {
+      const folderResolved = resolve(root, folder.trim());
+      const folderRel = relative(root, folderResolved);
+      if (folderRel === '..' || folderRel.startsWith(`..${sep}`) || isAbsolute(folderRel)) {
+        fail('folder must stay inside the workspace');
+      }
+      baseDir = folderResolved;
+    }
+  }
+  const candidate = isAbsolute(rawPath) ? resolve(rawPath) : resolve(baseDir, rawPath.trim());
+  const rel = relative(root, candidate);
+  if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+    fail(`${label} must stay inside the workspace`);
+  }
+  return {
+    absolute: candidate,
+    relative: rel ? rel.split(sep).join('/') : '.',
+  };
+}
+
+async function loadOptionalStyleProfile(cwd, styleProfilePath, folder) {
+  if (typeof styleProfilePath !== 'string' || !styleProfilePath.trim()) return null;
+  const resolved = resolveWorkspacePath(cwd, styleProfilePath, { folder, label: 'styleProfilePath' });
+  let raw;
+  try {
+    raw = await readFile(resolved.absolute, 'utf8');
+  } catch (error) {
+    fail(`Could not read styleProfilePath (${resolved.relative}): ${error?.message ?? error}`, 'file_not_found', 404);
+  }
+  try {
+    return JSON.parse(raw);
+  } catch (error) {
+    fail(`Invalid JSON in styleProfilePath (${resolved.relative}): ${error?.message ?? error}`);
+  }
+}
+
 export const TOOLS = [
   { name: 'video_open', label: 'Open video', action: 'open', readonly: false,
     description: `Create or open a film folder and show it to the person in the Video panel (OpenFilm Studio, run by the host). Call this before you make or change a film.\n\n${RULES}`,
@@ -45,6 +162,90 @@ export const TOOLS = [
   { name: 'video_manual', label: 'Video manual', action: 'manual', readonly: true,
     description: 'OpenFilm\'s manual for agents, or one of its skills: "edit" (the project, film.html, pages, looking), "media" (library and services), "canvas". Read "edit" before your first film.',
     parameters: { type: 'object', additionalProperties: false, properties: { skill: { type: 'string', enum: ['edit', 'media', 'canvas'] } } } },
+  { name: 'video_qa', label: 'Video QA', action: 'qa', readonly: true,
+    description: 'Run broadcast-grade automated QA on a rendered video: ffprobe stream validation, ffmpeg -xerror decode, EBU R128 loudness & true peak, black/freeze frame detection, AV drift checks, plus optional continuity contact sheet and side-by-side comparison PNGs.',
+    parameters: { type: 'object', additionalProperties: false, required: ['videoPath'], properties: {
+      videoPath: { type: 'string', description: 'Workspace-relative path to the video file to inspect.' },
+      folder: { type: 'string', description: 'Optional film folder used to resolve relative paths and default cache.' },
+      compareWithPath: { type: 'string', description: 'Optional comparison video path for a side-by-side PNG.' },
+      contactSheetFps: { type: 'number', minimum: 0.1, maximum: 10, description: 'Optional FPS for tiled contact sheet PNG (e.g. 2).' },
+      cacheDir: { type: 'string', description: 'Optional workspace-relative folder to write QA PNGs.' },
+      expected: { type: 'object', additionalProperties: false, properties: {
+        width: { type: 'integer', minimum: 1 },
+        height: { type: 'integer', minimum: 1 },
+        fps: { type: 'number', minimum: 0.1 },
+        fpsTolerance: { type: 'number', minimum: 0 },
+        durationSec: { type: 'number', minimum: 0 },
+        durationToleranceSec: { type: 'number', minimum: 0 },
+        targetLUFS: { type: 'number' },
+        lufsTolerance: { type: 'number', minimum: 0 },
+        maxTruePeakDBTP: { type: 'number' },
+        maxAvDriftSec: { type: 'number', minimum: 0 },
+        allowBlackFrames: { type: 'boolean' },
+        allowFreezeFrames: { type: 'boolean' },
+        maxBlackIntervals: { type: 'integer', minimum: 0 },
+        maxFreezeIntervals: { type: 'integer', minimum: 0 },
+        requireAudio: { type: 'boolean' },
+      } },
+    } } },
+  { name: 'video_tts_sync', label: 'Sync TTS audio', action: 'tts_sync', readonly: false,
+    description: 'Concurrently synthesize and SHA-256 content-hash cache dialogue lines into validated WAV files (bounded 1..8 workers, atomic writes, pronunciation mapping without mutating captions, and full support for tts.enabled: false).',
+    parameters: { type: 'object', additionalProperties: false, required: ['lines'], properties: {
+      folder: { type: 'string', description: 'Workspace-relative film folder (default: session film or workspace root).' },
+      cacheDir: { type: 'string', description: 'Workspace-relative cache directory (default: <folder>/.film/cache/tts).' },
+      workers: { type: 'integer', minimum: 1, maximum: 8 },
+      maxRetries: { type: 'integer', minimum: 0, maximum: 8 },
+      styleProfilePath: { type: 'string', description: 'Optional workspace-relative path to style-profile.json (#/audio).' },
+      projectAudio: { type: 'object', description: 'Project-level audioProfile or full style-profile.json object.' },
+      episodeAudio: { type: 'object', description: 'Episode-level audioProfile overrides.' },
+      pronunciationMap: { type: 'object', description: 'Display-to-spoken replacements applied only to synthesis input.' },
+      providerConfig: { type: 'object', description: 'Optional provider adapter configuration.' },
+      lines: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['id', 'text'], properties: {
+        id: { type: 'string' },
+        text: { type: 'string' },
+        voiceKey: { type: 'string' },
+        voiceId: { type: 'string' },
+        provider: { type: 'string' },
+        model: { type: 'string' },
+        rate: { type: 'number' },
+        pitch: { type: 'number' },
+        stylePrompt: { type: 'string' },
+        enabled: { type: 'boolean' },
+        overrides: { type: 'object' },
+      } } },
+    } } },
+  { name: 'video_audio_mix', label: 'Mix video audio', action: 'audio_mix', readonly: false,
+    description: 'Mix voice segments, BGM (vocal notch EQ, sidechain ducking, outro fade), timestamped SFX events, and ambience beds with timed/sidechain ducking into an EBU R128 loudnorm master audio file.',
+    parameters: { type: 'object', additionalProperties: false, required: ['outputPath'], properties: {
+      folder: { type: 'string', description: 'Optional workspace-relative film folder for resolving relative paths.' },
+      outputPath: { type: 'string', description: 'Workspace-relative output audio path (e.g. videos/demo/master.wav).' },
+      styleProfilePath: { type: 'string', description: 'Optional workspace-relative path to style-profile.json (#/audio).' },
+      projectAudio: { type: 'object', description: 'Project-level audioProfile or full style-profile.json object.' },
+      episodeAudio: { type: 'object', description: 'Episode-level audioProfile overrides.' },
+      voiceSegments: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['path'], properties: {
+        path: { type: 'string' },
+        voiceKey: { type: 'string' },
+        pauseAfterMs: { type: 'number', minimum: 0 },
+        tempo: { type: 'number', minimum: 0.1, maximum: 10 },
+        rate: { type: 'number', minimum: 0.1, maximum: 10 },
+        gainDb: { type: 'number' },
+        postChain: { type: 'object' },
+      } } },
+      bgmPath: { type: 'string' },
+      ambiencePath: { type: 'string' },
+      sfxEvents: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['atSec', 'assetPath'], properties: {
+        atSec: { type: 'number', minimum: 0 },
+        assetPath: { type: 'string' },
+        gainDb: { type: 'number' },
+        pan: { type: 'number', minimum: -1, maximum: 1 },
+      } } },
+      durationSec: { type: 'number', minimum: 0.05 },
+      sampleRate: { type: 'integer', minimum: 8000, maximum: 192000 },
+      channels: { type: 'integer', minimum: 1, maximum: 2 },
+      loopBgm: { type: 'boolean' },
+      loopAmbience: { type: 'boolean' },
+      dryRun: { type: 'boolean', description: 'If true, return the deterministic FFmpeg filter graph without running ffmpeg.' },
+    } } },
 ];
 
 /** `options` is for tests only (the host passes just the context). */
@@ -119,6 +320,148 @@ export const createRuntime = (ctx, options = {}) => {
       case 'manual': {
         const job = await run('manual', undefined, pick(input, ['skill']));
         return result([text(forAgent(job.output) || `openfilm ${job.state}`)], { state: job.state });
+      }
+      case 'qa': {
+        const folder = typeof input?.folder === 'string' && input.folder.trim() ? input.folder.trim() : current.get(sessionId);
+        const target = resolveWorkspacePath(scope.cwd, input?.videoPath, { folder, label: 'videoPath' });
+        const compareTarget = typeof input?.compareWithPath === 'string' && input.compareWithPath.trim()
+          ? resolveWorkspacePath(scope.cwd, input.compareWithPath, { folder, label: 'compareWithPath' })
+          : null;
+        const cacheTarget = typeof input?.cacheDir === 'string' && input.cacheDir.trim()
+          ? resolveWorkspacePath(scope.cwd, input.cacheDir, { folder, label: 'cacheDir' })
+          : null;
+        const qa = await runVideoQa({
+          videoPath: target.absolute,
+          compareWithPath: compareTarget?.absolute,
+          contactSheetFps: input?.contactSheetFps,
+          cacheDir: cacheTarget?.absolute,
+          expected: input?.expected,
+          ffmpegBin: options.ffmpegBin,
+          ffprobeBin: options.ffprobeBin,
+        });
+        const v = qa.metrics.video;
+        const l = qa.metrics.loudness;
+        const failedChecks = qa.checks.filter((c) => !c.pass);
+        const lines = [
+          `Video QA ${qa.pass ? 'PASS' : 'FAIL'}: ${target.relative}`,
+          v ? `Video: ${v.codec} ${v.width}x${v.height} @ ${v.fps ?? '?'} fps (${qa.metrics.durationSec ?? '?'}s, ${v.nbFrames ?? '?'} frames)` : 'Video: none',
+          qa.metrics.audio
+            ? `Audio: ${qa.metrics.audio.codec} ${qa.metrics.audio.sampleRate}Hz ${qa.metrics.audio.channels}ch · I=${l.integratedLUFS ?? '?'} LUFS · TP=${l.truePeakDBTP ?? '?'} dBTP · AV drift=${qa.metrics.avDriftSec ?? '?'}s`
+            : 'Audio: none',
+          `Black intervals: ${qa.blackIntervals.length} · Freeze intervals: ${qa.freezeIntervals.length}`,
+          ...(failedChecks.length ? ['Failed checks:', ...failedChecks.map((c) => `- ${c.name}: ${c.message}`)] : []),
+        ];
+        const content = [text(lines.join('\n'))];
+        for (const img of qa.images) {
+          content.push({ type: 'image', data: img.data, mimeType: img.mimeType });
+        }
+        return result(content, {
+          videoPath: target.relative,
+          pass: qa.pass,
+          checks: qa.checks,
+          metrics: qa.metrics,
+          blackIntervals: qa.blackIntervals,
+          freezeIntervals: qa.freezeIntervals,
+          images: qa.images.map((img) => ({ label: img.label, mimeType: img.mimeType, bytes: img.bytes })),
+        });
+      }
+      case 'tts_sync': {
+        if (!Array.isArray(input?.lines)) fail('lines array is required');
+        const folder = typeof input?.folder === 'string' && input.folder.trim() ? input.folder.trim() : current.get(sessionId);
+        const styleDoc = await loadOptionalStyleProfile(scope.cwd, input?.styleProfilePath, folder);
+        const projectAudio = input?.projectAudio ?? styleDoc;
+        const defaultCacheRel = folder ? join(folder, DEFAULT_TTS_CACHE_DIR) : DEFAULT_TTS_CACHE_DIR;
+        const cacheTarget = resolveWorkspacePath(scope.cwd, input?.cacheDir ?? defaultCacheRel, { folder, label: 'cacheDir' });
+        const synced = await synthesizeLinesParallel({
+          lines: input.lines,
+          projectAudio,
+          episodeAudio: input?.episodeAudio,
+          pronunciationMap: input?.pronunciationMap,
+          cacheDir: cacheTarget.absolute,
+          cwd: scope.cwd,
+          workers: input?.workers,
+          maxRetries: input?.maxRetries,
+          providerConfig: input?.providerConfig,
+          synthesizeLine: options.ttsSynthesizeLine,
+          providers: options.ttsProviders,
+        });
+        const relLines = synced.lines.map((line) => ({
+          ...line,
+          audioPath: line.audioPath ? relative(resolve(scope.cwd), line.audioPath).split(sep).join('/') : null,
+        }));
+        const summary = `TTS sync complete (${relLines.length} lines): ${synced.cacheHits} cache hit(s), ${synced.cacheMisses} synthesized, ${synced.skipped} skipped. Cache: ${cacheTarget.relative}`;
+        return result([text(summary)], {
+          lines: relLines,
+          cacheHits: synced.cacheHits,
+          cacheMisses: synced.cacheMisses,
+          skipped: synced.skipped,
+          cacheDir: cacheTarget.relative,
+        });
+      }
+      case 'audio_mix': {
+        const folder = typeof input?.folder === 'string' && input.folder.trim() ? input.folder.trim() : current.get(sessionId);
+        const outTarget = resolveWorkspacePath(scope.cwd, input?.outputPath, { folder, label: 'outputPath' });
+        const styleDoc = await loadOptionalStyleProfile(scope.cwd, input?.styleProfilePath, folder);
+        const projectAudio = input?.projectAudio ?? styleDoc;
+        const voiceSegments = Array.isArray(input?.voiceSegments)
+          ? input.voiceSegments.map((seg, i) => ({
+              ...seg,
+              path: resolveWorkspacePath(scope.cwd, seg?.path, { folder, label: `voiceSegments[${i}].path` }).absolute,
+            }))
+          : undefined;
+        const bgmTarget = typeof input?.bgmPath === 'string' && input.bgmPath.trim()
+          ? resolveWorkspacePath(scope.cwd, input.bgmPath, { folder, label: 'bgmPath' })
+          : null;
+        const ambienceTarget = typeof input?.ambiencePath === 'string' && input.ambiencePath.trim()
+          ? resolveWorkspacePath(scope.cwd, input.ambiencePath, { folder, label: 'ambiencePath' })
+          : null;
+        const mergedForSfx = mergeAudioProfile(projectAudio, input?.episodeAudio);
+        const rawSfx = Array.isArray(input?.sfxEvents) ? input.sfxEvents : mergedForSfx.sfx.events;
+        const sfxEvents = Array.isArray(rawSfx)
+          ? rawSfx.map((ev, i) => ({
+              ...ev,
+              assetPath: resolveWorkspacePath(scope.cwd, ev?.assetPath, { folder, label: `sfxEvents[${i}].assetPath` }).absolute,
+            }))
+          : undefined;
+        const mixSpec = {
+          outputPath: outTarget.absolute,
+          projectAudio,
+          episodeAudio: input?.episodeAudio,
+          voiceSegments,
+          bgmPath: bgmTarget?.absolute,
+          ambiencePath: ambienceTarget?.absolute,
+          sfxEvents,
+          durationSec: input?.durationSec,
+          sampleRate: input?.sampleRate,
+          channels: input?.channels,
+          loopBgm: input?.loopBgm,
+          loopAmbience: input?.loopAmbience,
+          ffmpegBin: options.ffmpegBin,
+          ffprobeBin: options.ffprobeBin,
+        };
+        if (input?.dryRun) {
+          const hasRubberband = await probeRubberband(options.ffmpegBin ?? 'ffmpeg');
+          const built = buildAudioMixArgs({ ...mixSpec, hasRubberband });
+          return result([text(`Audio mix dry-run ready for ${outTarget.relative} (loudnorm ${built.profile.loudness.targetLUFS} LUFS, rubberband=${built.usedRubberband}).`)], {
+            outputPath: outTarget.relative,
+            dryRun: true,
+            args: built.args,
+            filterComplex: built.filterComplex,
+            usedRubberband: built.usedRubberband,
+            buses: built.buses,
+            profile: built.profile,
+          });
+        }
+        const mixed = await runAudioMix(mixSpec);
+        const summary = `Audio mix complete: ${outTarget.relative} (${mixed.probe.durationSec ?? '?'}s, ${mixed.probe.codec ?? '?'} ${mixed.probe.sampleRate ?? '?'}Hz ${mixed.probe.channels ?? '?'}ch, target ${mixed.profile.loudness.targetLUFS} LUFS)`;
+        return result([text(summary)], {
+          outputPath: outTarget.relative,
+          dryRun: false,
+          probe: mixed.probe,
+          usedRubberband: mixed.usedRubberband,
+          buses: mixed.buses,
+          profile: mixed.profile,
+        });
       }
       // ── frame actions (the person's panel) ──
       case 'setup': {

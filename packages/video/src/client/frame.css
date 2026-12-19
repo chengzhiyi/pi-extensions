@@ -1,8 +1,8 @@
-:root { --bg: #fff; --fg: #1f2328; --muted: #656d76; --line: rgba(31, 35, 40, .12); --card: #f6f8fa; --hover: #eef1f4; --accent: #0969da; --accent-fg: #fff; --danger: #cf222e; }
+:root { --bg: #fff; --fg: #1f2328; --muted: #656d76; --line: rgba(31, 35, 40, .12); --card: #f6f8fa; --hover: #eef1f4; --accent: #0969da; --accent-fg: #fff; --danger: #cf222e; --safe-top: 0px; --safe-right: 0px; --safe-bottom: 0px; --safe-left: 0px; }
 html[data-theme="dark"] { --bg: #161616; --fg: #e6e6e6; --muted: #9da5ae; --line: rgba(255, 255, 255, .12); --card: #1f2125; --hover: #272a2f; --accent: #4493f8; --accent-fg: #0d1117; --danger: #f85149; }
 html, body { margin: 0; height: 100%; font: 13px/1.45 -apple-system, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif; background: var(--bg); color: var(--fg); }
 body { display: flex; flex-direction: column; }
-footer { display: flex; flex: none; flex-direction: column; align-items: stretch; gap: 4px; padding: 6px 10px; border-top: 1px solid var(--line); max-height: 30%; overflow: auto; }
+footer { display: flex; flex: none; flex-direction: column; align-items: stretch; gap: 4px; padding: 6px calc(10px + var(--safe-right, 0px)) 6px calc(10px + var(--safe-left, 0px)); margin-bottom: var(--safe-bottom, 0px); border-top: 1px solid var(--line); max-height: 30%; overflow: auto; }
 button { font: inherit; padding: 4px 12px; border-radius: 6px; border: 1px solid var(--line); background: transparent; color: inherit; cursor: pointer; }
 button:hover { background: var(--hover); }
 button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
@@ -18,7 +18,7 @@ button:disabled { opacity: .55; cursor: default; }
 /* Compact film library: warm editorial accents, neutral chrome, full-bleed artwork. */
 main { flex: 1; min-height: 0; overflow: auto; --brass: #755b36; --shadow: #2b231510; --mat: #eeece8; }
 html[data-theme="dark"] main { --brass: #dbc49d; --shadow: #0004; --mat: #2b2926; }
-.home-content { box-sizing: border-box; max-width: 1340px; margin: 0 auto; padding: clamp(18px, 2.5vw, 36px) clamp(14px, 3.1vw, 40px) 88px; display: flex; flex-direction: column; gap: 24px; }
+.home-content { box-sizing: border-box; max-width: 1340px; margin: 0 auto; padding: clamp(18px, 2.5vw, 36px) clamp(14px, 3.1vw, 40px) calc(88px + var(--safe-bottom, 0px)); display: flex; flex-direction: column; gap: 24px; }
 h1, h2, p { margin: 0; }
 .section-head, .ideas-label { display: flex; align-items: center; gap: 9px; }
 .section-head { margin-bottom: 14px; }
