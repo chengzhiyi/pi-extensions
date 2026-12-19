@@ -625,6 +625,7 @@ function buildGeometry(obj: Scene3DObject): THREE.BufferGeometry {
     case 'torusKnot':
       return new THREE.TorusKnotGeometry(g.radius ?? 0.5, g.tube ?? 0.16, 120, 24);
     case 'plane':
+    case 'photoPlate':
       return new THREE.PlaneGeometry(g.width ?? 1, g.height ?? 1);
     case 'capsule':
       return new THREE.CapsuleGeometry(g.radius ?? 0.3, g.length ?? 0.4, 12, 24);
@@ -1719,7 +1720,12 @@ export class Stage3DEngine {
       const gy = geoBox ? (geoBox.max.y - geoBox.min.y) * Math.abs(localScale.y) : size.y;
       const gz = geoBox ? (geoBox.max.z - geoBox.min.z) * Math.abs(localScale.z) : size.z;
       const minDim = Math.min(gx, gy, gz);
-      const isPlanar = spec.type === 'plane' || spec.type === 'ring' || spec.type === 'badge' || minDim < 0.08;
+      const isPlanar =
+        spec.type === 'plane' ||
+        spec.type === 'photoPlate' ||
+        spec.type === 'ring' ||
+        spec.type === 'badge' ||
+        minDim < 0.08;
       entries.push({ index: i, mesh, box, surfaceArea, minDim, isPlanar });
     }
 
@@ -1821,8 +1827,9 @@ export class Stage3DEngine {
     isColorMap: boolean,
     uvRepeat?: [number, number],
     uvOffset?: [number, number],
+    clampToEdge = false,
   ): Promise<THREE.Texture> {
-    const cacheKey = `${source}|${isColorMap ? 'srgb' : 'lin'}|${uvRepeat?.join(',') ?? ''}|${uvOffset?.join(',') ?? ''}`;
+    const cacheKey = `${source}|${isColorMap ? 'srgb' : 'lin'}|${clampToEdge ? 'clamp' : 'rep'}|${uvRepeat?.join(',') ?? ''}|${uvOffset?.join(',') ?? ''}`;
     const existing = this.textureCache.get(cacheKey);
     if (existing) return existing.texture;
 
@@ -1844,8 +1851,9 @@ export class Stage3DEngine {
 
     const texture = new THREE.Texture(img);
     texture.colorSpace = isColorMap ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-    texture.wrapS = THREE.RepeatWrapping;
-    texture.wrapT = THREE.RepeatWrapping;
+    const wrap = clampToEdge && !uvRepeat && !uvOffset ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
+    texture.wrapS = wrap;
+    texture.wrapT = wrap;
     if (uvRepeat) texture.repeat.set(uvRepeat[0], uvRepeat[1]);
     if (uvOffset) texture.offset.set(uvOffset[0], uvOffset[1]);
     texture.anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
@@ -1857,12 +1865,13 @@ export class Stage3DEngine {
   }
 
   private attachMaterialTexture(
-    material: THREE.MeshPhysicalMaterial,
+    material: THREE.MeshPhysicalMaterial | THREE.MeshBasicMaterial,
     slot: 'map' | 'normalMap' | 'roughnessMap' | 'metalnessMap' | 'aoMap' | 'emissiveMap',
     source: string,
     uvRepeat: [number, number] | undefined,
     uvOffset: [number, number] | undefined,
     objectId: string,
+    clampToEdge = false,
   ) {
     const isColorMap = slot === 'map' || slot === 'emissiveMap';
     const statusKey = `texture:${objectId}:${slot}:${source}`;
@@ -1874,9 +1883,13 @@ export class Stage3DEngine {
     });
     const task = (async () => {
       try {
-        const tex = await this.resolveTexture(source, isColorMap, uvRepeat, uvOffset);
+        const tex = await this.resolveTexture(source, isColorMap, uvRepeat, uvOffset, clampToEdge);
         if (this.disposed) return;
-        material[slot] = tex;
+        if (slot === 'map') {
+          material.map = tex;
+        } else if ('normalMap' in material) {
+          material[slot] = tex;
+        }
         material.needsUpdate = true;
         this.setAssetStatus(statusKey, {
           path: source.startsWith('data:') ? `${objectId}.${slot}` : source,
@@ -1961,6 +1974,57 @@ export class Stage3DEngine {
         depthWrite,
       });
       material = [sideMat, sideMat, sideMat, sideMat, faceMat, faceMat];
+    } else if (spec.type === 'photoPlate') {
+      const unlit = spec.geometry?.unlit !== false;
+      const plateSrc = spec.geometry?.imageSrc || matSpec.map;
+      if (unlit) {
+        const basicMat = new THREE.MeshBasicMaterial({
+          color: matSpec.color ?? '#ffffff',
+          transparent: isTransparent,
+          opacity,
+          depthWrite,
+          alphaTest: matSpec.alphaTest ?? 0,
+          blending: matSpec.blending === 'additive' ? THREE.AdditiveBlending : THREE.NormalBlending,
+          wireframe: Boolean(matSpec.wireframe),
+          side: THREE.DoubleSide,
+          toneMapped: false,
+          fog: false,
+        });
+        basicMat.visible = opacity > 0.0001;
+        if (plateSrc) {
+          this.attachMaterialTexture(basicMat, 'map', plateSrc, matSpec.uvRepeat, matSpec.uvOffset, spec.id, true);
+        }
+        material = basicMat;
+      } else {
+        const physMat = new THREE.MeshPhysicalMaterial({
+          color: matSpec.color ?? '#ffffff',
+          metalness: matSpec.metalness ?? 0,
+          roughness: matSpec.roughness ?? 0.85,
+          clearcoat: matSpec.clearcoat ?? 0,
+          clearcoatRoughness: matSpec.clearcoatRoughness ?? 0.1,
+          emissive: matSpec.emissive ?? '#000000',
+          emissiveIntensity: matSpec.emissiveIntensity ?? 0,
+          envMapIntensity: matSpec.envMapIntensity ?? 1,
+          transparent: isTransparent,
+          opacity,
+          depthWrite,
+          alphaTest: matSpec.alphaTest ?? 0,
+          blending: matSpec.blending === 'additive' ? THREE.AdditiveBlending : THREE.NormalBlending,
+          wireframe: Boolean(matSpec.wireframe),
+          side: THREE.DoubleSide,
+        });
+        physMat.visible = opacity > 0.0001;
+        if (plateSrc) {
+          this.attachMaterialTexture(physMat, 'map', plateSrc, matSpec.uvRepeat, matSpec.uvOffset, spec.id, true);
+        }
+        for (const slot of ['normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'emissiveMap'] as const) {
+          const src = matSpec[slot];
+          if (src) {
+            this.attachMaterialTexture(physMat, slot, src, matSpec.uvRepeat, matSpec.uvOffset, spec.id, true);
+          }
+        }
+        material = physMat;
+      }
     } else {
       const physMat = new THREE.MeshPhysicalMaterial({
         color: matSpec.color ?? '#6366f1',
@@ -1998,8 +2062,11 @@ export class Stage3DEngine {
     mesh.position.set(...spec.position);
     mesh.rotation.set(...spec.rotation);
     mesh.scale.set(...spec.scale);
-    mesh.castShadow = spec.castShadow ?? (spec.type !== 'plane' && spec.type !== 'ring');
-    mesh.receiveShadow = spec.receiveShadow !== false;
+    mesh.castShadow = spec.castShadow ?? (spec.type !== 'plane' && spec.type !== 'photoPlate' && spec.type !== 'ring');
+    mesh.receiveShadow =
+      spec.receiveShadow !== undefined
+        ? spec.receiveShadow
+        : !(spec.type === 'photoPlate' && spec.geometry?.unlit !== false);
     mesh.renderOrder = matSpec.renderOrder ?? (isTransparent ? 1 : 0);
     return mesh;
   }
@@ -2128,7 +2195,9 @@ export class Stage3DEngine {
         for (const mat of mats) {
           if (!mat) continue;
           const std = mat as THREE.MeshStandardMaterial;
-          if ('color' in std && std.color) std.color.set(baseMat.color ?? '#6366f1');
+          if ('color' in std && std.color) {
+            std.color.set(baseMat.color ?? (spec.type === 'photoPlate' ? '#ffffff' : '#6366f1'));
+          }
           if ('emissive' in std && std.emissive) {
             std.emissive.set(baseMat.emissive ?? '#000000');
             std.emissiveIntensity = baseMat.emissiveIntensity ?? 0;
@@ -2138,6 +2207,7 @@ export class Stage3DEngine {
             const isTrans = tr.opacity < 1 || (baseMat.transmission ?? 0) > 0;
             std.transparent = isTrans;
             std.depthWrite = typeof baseMat.depthWrite === 'boolean' ? baseMat.depthWrite : !isTrans;
+            std.visible = tr.opacity > 0.0001;
             (obj3d as THREE.Mesh).renderOrder = baseMat.renderOrder ?? (isTrans ? 1 : 0);
           }
         }

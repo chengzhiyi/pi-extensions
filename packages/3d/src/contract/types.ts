@@ -21,6 +21,7 @@ export type Scene3DObjectType =
   | 'lathe'
   | 'tube'
   | 'badge'
+  | 'photoPlate'
   | 'glb'
   | 'group';
 
@@ -58,6 +59,10 @@ export interface Scene3DGeometryParams {
   accentColor?: string;
   bgColor?: string;
   textColor?: string;
+  /** Offline image plate source (workspace-relative image path or `data:image/` URI) for `photoPlate` objects. */
+  imageSrc?: string;
+  /** When `true` (default for `photoPlate`), renders unlit (`MeshBasicMaterial`, `toneMapped: false`, `fog: false`). */
+  unlit?: boolean;
   /** Workspace-relative `.glb` path for `glb` objects, e.g. `scenes/model.glb`. */
   assetPath?: string;
 }
@@ -475,6 +480,7 @@ const VALID_OBJECT_TYPES = new Set<Scene3DObjectType>([
   'lathe',
   'tube',
   'badge',
+  'photoPlate',
   'glb',
   'group',
 ]);
@@ -704,7 +710,7 @@ function normalizeTextureSource(value: unknown): string | undefined {
   const trimmed = value.trim();
   if (!trimmed) return undefined;
   if (/^data:image\/(png|jpeg|jpg|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
-    return trimmed.length <= 2_000_000 ? trimmed : undefined;
+    return trimmed.length <= 6_000_000 ? trimmed : undefined;
   }
   if (trimmed.length > 512 || /^[a-z]+:/i.test(trimmed) || trimmed.startsWith('/') || /[\\\x00-\x1f]/.test(trimmed)) {
     return undefined;
@@ -829,10 +835,12 @@ export function normalizeLight(raw: unknown, index: number): Scene3DLight {
 
 export function normalizeObject(raw: unknown, index: number, warnings?: string[]): Scene3DObject {
   const obj = isRecord(raw) ? raw : {};
-  const type = typeof obj.type === 'string' && VALID_OBJECT_TYPES.has(obj.type as Scene3DObjectType)
-    ? (obj.type as Scene3DObjectType)
-    : 'box';
   const objIdForWarn = normalizeId(obj.id, `obj-${index + 1}`);
+  const hasKnownType = typeof obj.type === 'string' && VALID_OBJECT_TYPES.has(obj.type as Scene3DObjectType);
+  if (typeof obj.type === 'string' && obj.type.trim() && !hasKnownType) {
+    warnings?.push(`Object "${objIdForWarn}" has unsupported type "${obj.type.trim()}"; fell back to "box".`);
+  }
+  const type: Scene3DObjectType = hasKnownType ? (obj.type as Scene3DObjectType) : 'box';
 
   let geometry: Scene3DGeometryParams | undefined;
   if (isRecord(obj.geometry)) {
@@ -913,6 +921,15 @@ export function normalizeObject(raw: unknown, index: number, warnings?: string[]
     if (typeof obj.geometry.accentColor === 'string') geometry.accentColor = normalizeColor(obj.geometry.accentColor, '#38bdf8');
     if (typeof obj.geometry.bgColor === 'string') geometry.bgColor = normalizeColor(obj.geometry.bgColor, '#0f172a');
     if (typeof obj.geometry.textColor === 'string') geometry.textColor = normalizeColor(obj.geometry.textColor, '#f8fafc');
+    if (typeof obj.geometry.imageSrc === 'string' && obj.geometry.imageSrc.trim()) {
+      const normalizedImg = normalizeTextureSource(obj.geometry.imageSrc);
+      if (normalizedImg) {
+        geometry.imageSrc = normalizedImg;
+      } else {
+        warnings?.push(`Object "${objIdForWarn}" geometry.imageSrc rejected (must be offline workspace image path or data:image/ URI <= 6MB).`);
+      }
+    }
+    if (typeof obj.geometry.unlit === 'boolean') geometry.unlit = obj.geometry.unlit;
     if (typeof obj.geometry.assetPath === 'string') geometry.assetPath = obj.geometry.assetPath.trim().slice(0, 512);
   }
 
@@ -927,7 +944,7 @@ export function normalizeObject(raw: unknown, index: number, warnings?: string[]
     const emissiveMap = normalizeTextureSource(m.emissiveMap);
     const sheenColor = typeof m.sheenColor === 'string' ? normalizeColor(m.sheenColor, '') : '';
     material = {
-      color: normalizeColor(m.color, '#6366f1'),
+      color: normalizeColor(m.color, type === 'photoPlate' ? '#ffffff' : '#6366f1'),
       metalness: finiteNumber(m.metalness, 0.2, 0, 1),
       roughness: finiteNumber(m.roughness, 0.35, 0, 1),
       ...(typeof m.clearcoat === 'number' ? { clearcoat: finiteNumber(m.clearcoat, 0, 0, 1) } : {}),

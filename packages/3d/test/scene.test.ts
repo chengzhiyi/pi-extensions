@@ -508,3 +508,59 @@ test('buildWorldInspectionReport computes hierarchy AABBs, contact gaps, 16:9 & 
   assert.deepEqual(diff.changedObjectIds, ['floating-orb']);
   assert.equal(diff.cameraChanged, true);
 });
+
+test('normalizeSceneWithDiagnostics preserves photoPlate, collects imageSrc assets, and warns on unknown object types', () => {
+  const sampleDataUri = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  const res = normalizeSceneWithDiagnostics({
+    objects: [
+      {
+        id: 'screen-plate',
+        type: 'photoPlate',
+        position: [0, 1.5, 0],
+        geometry: { width: 4, height: 2.25, imageSrc: sampleDataUri, unlit: true },
+        material: { opacity: 0.95 },
+      },
+      {
+        id: 'backdrop-plate',
+        type: 'photoPlate',
+        position: [0, 2, -4],
+        geometry: { width: 8, height: 4.5, imageSrc: 'scenes/backdrop.png', unlit: false },
+      },
+      {
+        id: 'bad-plate',
+        type: 'photoPlate',
+        position: [0, 1, -2],
+        geometry: { width: 2, height: 1, imageSrc: 'https://example.com/remote.png' },
+      },
+      {
+        id: 'unknown-node',
+        type: 'hologramWidget',
+        position: [1, 0, 0],
+      },
+    ],
+  });
+
+  const screen = res.doc.objects.find((o) => o.id === 'screen-plate')!;
+  assert.equal(screen.type, 'photoPlate');
+  assert.equal(screen.geometry?.imageSrc, sampleDataUri);
+  assert.equal(screen.geometry?.unlit, true);
+  assert.equal(screen.material?.color, '#ffffff');
+
+  const backdrop = res.doc.objects.find((o) => o.id === 'backdrop-plate')!;
+  assert.equal(backdrop.type, 'photoPlate');
+  assert.equal(backdrop.geometry?.imageSrc, 'scenes/backdrop.png');
+  assert.equal(backdrop.geometry?.unlit, false);
+
+  const badPlate = res.doc.objects.find((o) => o.id === 'bad-plate')!;
+  assert.equal(badPlate.geometry?.imageSrc, undefined);
+
+  const unknown = res.doc.objects.find((o) => o.id === 'unknown-node')!;
+  assert.equal(unknown.type, 'box');
+
+  assert.ok(res.warnings.some((w) => w.includes('unknown-node') && w.includes('hologramWidget')));
+  assert.ok(res.warnings.some((w) => w.includes('bad-plate') && w.includes('imageSrc')));
+
+  const assets = collectReferencedWorkspaceAssets(res.doc);
+  assert.ok(assets.some((a) => a.kind === 'texture' && a.path === 'scenes/backdrop.png' && a.usedBy === 'backdrop-plate.geometry.imageSrc'));
+  assert.ok(!assets.some((a) => a.path.startsWith('data:')));
+});

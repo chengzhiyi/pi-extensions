@@ -239,7 +239,7 @@ export const SCENE3D_GUIDE_TEXT = `# @chengzhiyi/pi-3d Declarative Stage Guide
 - \`camera\`: \`{ position: [x,y,z], target: [x,y,z], fov: 40, locked?: boolean }\`
 - \`lights\`: array of \`{ id, type: "ambient"|"directional"|"point"|"spot"|"hemisphere", color, intensity, position?, target?, castShadow?, shadowExtent?, shadowBias? }\`
 - \`objects\`: array of nodes, each with stable \`id\`:
-  - \`type\`: \`"box" | "roundedBox" | "sphere" | "cylinder" | "cone" | "torus" | "torusKnot" | "plane" | "capsule" | "ring" | "icosahedron" | "extrude" | "lathe" | "tube" | "badge" | "glb" | "group"\`
+  - \`type\`: \`"box" | "roundedBox" | "sphere" | "cylinder" | "cone" | "torus" | "torusKnot" | "plane" | "capsule" | "ring" | "icosahedron" | "extrude" | "lathe" | "tube" | "badge" | "photoPlate" | "glb" | "group"\`
   - **Sculpted smooth shapes** (prefer these over raw cubes for cars/hardware/furniture!):
     - \`roundedBox\`: chamfered box (\`{ width, height, depth, radius, segments }\`)
     - \`extrude\`: 2D silhouette extruded with bevels (\`{ points: [[x,y],...], holes?: [[[x,y],...]], depth, bevelSize, bevelThickness, bevelSegments, smoothCurve?: true }\`) — ideal for smooth car side silhouettes, aerodynamic wings, architectural cantilevers
@@ -248,6 +248,7 @@ export const SCENE3D_GUIDE_TEXT = `# @chengzhiyi/pi-3d Declarative Stage Guide
   - **Unit primitive defaults**: when \`geometry\` is omitted, primitives use standard 1-unit dimensions (\`box\`: \`1×1×1\`, \`plane\`: \`1×1\`, \`sphere\`/\`cylinder\`/\`cone\`: diameter \`1\`, height \`1\`), so \`scale: [w, h, d]\` equals exact world size. Prefer either \`geometry: { width, height, depth }\` with \`scale: [1,1,1]\` OR unit \`scale: [w,h,d]\` without mixing both.
   - **Avoid coplanar Z-fighting**: never place two flat surfaces (crosswalks/road markings on roads, windows on walls, rugs on floors) at the exact same plane coordinate; offset layered decals/markings outward by at least \`0.015–0.02\` units above the parent face.
   - \`badge\`: procedural 3D UI/title card (\`geometry: { width, height, text, subtext, accentColor, bgColor, textColor }\`)
+  - \`photoPlate\`: offline textured image plane (\`geometry: { width, height, imageSrc, unlit?: true }\`) accepting a workspace-relative image path or \`data:image/\` URI (defaults to unlit full-brightness rendering; set \`unlit: false\` for lit paper/decals; transparent plates automatically default to \`depthWrite: false\`)
   - \`glb\`: workspace GLB model (\`geometry: { assetPath: "scenes/model.glb" }\`). Users can drag & drop \`.glb/.gltf/.obj/.stl\` directly into the canvas — they are stored as \`.glb\` under \`scenes/\` and immediately appear in \`scene3d_read\` with discovered \`glbMeta: { animations: [{ name, duration }], subNodes: [{ name, parentName, isMesh }] }\`.
     - **Embedded GLB Animation**: set \`glbAnimation: { clip: "<clipName>" | "*" | null, speed?: 1, loop?: true, startOffset?: 0, enabled?: true }\` on a \`glb\` object. Synced deterministically to the timeline and exported to video with zero dropped frames.
     - **GLB Sub-node Control**: use \`subNodeOverrides: { "<subNodeName>": { position?: [dx,dy,dz], rotation?: [rx,ry,rz], scale?: [sx,sy,sz], visible?: boolean, color?: "#hex" } }\` to pose individual parts (e.g. \`Door_FL\`, \`Hood\`, \`Wheel_FL\`) relative to their rest pose.

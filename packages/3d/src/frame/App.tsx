@@ -177,6 +177,9 @@ const COPY = {
     primPlane: '平面',
     primIco: '多面体',
     primBadge: '3D 信息卡',
+    primPhotoPlate: '图片板',
+    plateImageSrc: '图片路径 / Data URI',
+    plateUnlit: '无光照原色 (Unlit)',
     primRoundedBox: '圆角方体',
     primExtrude: '挤出造型',
     primLathe: '旋转体',
@@ -308,6 +311,9 @@ const COPY = {
     primPlane: 'Plane',
     primIco: 'Polyhedron',
     primBadge: '3D Card',
+    primPhotoPlate: 'Image Plate',
+    plateImageSrc: 'Image Path / Data URI',
+    plateUnlit: 'Unlit (True Color)',
     primRoundedBox: 'Rounded Box',
     primExtrude: 'Extrude',
     primLathe: 'Lathe',
@@ -387,6 +393,15 @@ const PRIMITIVE_DEFAULTS: Record<
       accentColor: '#38bdf8',
       bgColor: '#0f172a',
       textColor: '#f8fafc',
+    },
+  },
+  photoPlate: {
+    y: 1.2,
+    color: '#ffffff',
+    geometry: {
+      width: 2.4,
+      height: 1.35,
+      unlit: true,
     },
   },
 };
@@ -1784,6 +1799,7 @@ export function App() {
                       ['plane', t.primPlane],
                       ['icosahedron', t.primIco],
                       ['badge', t.primBadge],
+                      ['photoPlate', t.primPhotoPlate],
                     ] as const
                   ).map(([type, label]) => (
                     <button
@@ -2506,6 +2522,37 @@ export function App() {
                         </button>
                       ))}
                     </div>
+                  </div>
+                )}
+
+                {/* PhotoPlate image source & lighting mode */}
+                {selectedObject.type === 'photoPlate' && (
+                  <div className="pi3d-section">
+                    <span className="pi3d-field-label">{t.plateImageSrc}</span>
+                    <input
+                      className="pi3d-input"
+                      placeholder="scenes/plate.png or data:image/..."
+                      value={selectedObject.geometry?.imageSrc ?? ''}
+                      onChange={(e) =>
+                        handleUpdateSelectedObject((o) => ({
+                          ...o,
+                          geometry: { ...(o.geometry ?? {}), imageSrc: e.target.value.trim() || undefined },
+                        }))
+                      }
+                    />
+                    <label className="pi3d-check-row" style={{ marginTop: 6 }}>
+                      <input
+                        type="checkbox"
+                        checked={selectedObject.geometry?.unlit !== false}
+                        onChange={(e) =>
+                          handleUpdateSelectedObject((o) => ({
+                            ...o,
+                            geometry: { ...(o.geometry ?? {}), unlit: e.target.checked },
+                          }))
+                        }
+                      />
+                      <span>{t.plateUnlit}</span>
+                    </label>
                   </div>
                 )}
 

@@ -237,7 +237,8 @@ function localAabbForObject(spec: Scene3DObject): { min: Vec3; max: Vec3; approx
       const r = (g.radius ?? 0.5) * 1.5 + (g.tube ?? 0.16);
       return { min: [-r, -r, -r], max: [r, r, r], approximate: true };
     }
-    case 'plane': {
+    case 'plane':
+    case 'photoPlate': {
       const hx = (g.width ?? 1) * 0.5;
       const hy = (g.height ?? 1) * 0.5;
       return { min: [-hx, -hy, 0], max: [hx, hy, 0], approximate: false };
@@ -497,6 +498,9 @@ export function collectReferencedWorkspaceAssets(doc: Scene3DDocument): Referenc
   for (const obj of doc.objects) {
     if (obj.type === 'glb' && obj.geometry?.assetPath) {
       add(obj.geometry.assetPath, 'glb', obj.id);
+    }
+    if (obj.type === 'photoPlate' && obj.geometry?.imageSrc) {
+      add(obj.geometry.imageSrc, 'texture', `${obj.id}.geometry.imageSrc`);
     }
     const m = obj.material;
     if (m) {
