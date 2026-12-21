@@ -832,3 +832,24 @@ test('relative-to-scene .pi3d path resolution stays strictly inside workspace an
   assert.equal(classifyWorkspaceAssetCategory('episodes/ep01/audio/vo.mp3'), 'audio');
   assert.equal(classifyWorkspaceAssetCategory('scenes/shot01.pi3d'), 'scenes');
 });
+
+test('bundled Light in the Palm and EV Showroom presets load cleanly with offline GLB assets', async () => {
+  const { loadBundledPresetScene, readBundledGlbAsset } = await import('../src/runtime/presets.ts');
+  const palm = await loadBundledPresetScene('palm-light');
+  assert.equal(palm.schema, 'pi3d/v1');
+  assert.ok(palm.objects.length >= 100);
+  assert.ok(palm.timeline.tracks.length >= 50);
+  const glbObjs = palm.objects.filter((o) => o.type === 'glb');
+  assert.equal(glbObjs.length, 4);
+  for (const obj of glbObjs) {
+    const assetPath = obj.geometry?.assetPath;
+    assert.ok(assetPath?.startsWith('builtin:palm-light/'));
+    const bin = await readBundledGlbAsset(assetPath!);
+    assert.ok(bin.bytes > 10_000, `Expected binary GLB payload for ${assetPath}`);
+  }
+
+  const ev = await loadBundledPresetScene('ev-showroom');
+  assert.equal(ev.schema, 'pi3d/v1');
+  assert.ok(ev.objects.length >= 50);
+  assert.ok(ev.interactions.length >= 3);
+});

@@ -46,6 +46,7 @@ await build({
 
 await cp('src/assets/icon.svg', 'dist/icon.svg');
 await cp('src/assets/artwork.svg', 'dist/artwork.svg');
+await cp('src/assets/presets', 'dist/presets', { recursive: true });
 
 await writeFile(
   'dist/frame.html',
