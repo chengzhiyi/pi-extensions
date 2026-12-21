@@ -48,8 +48,8 @@ export function scene3dTools(): HostedToolDescriptor[] {
           title: { type: 'string', description: 'Scene title.' },
           preset: {
             type: 'string',
-            enum: ['blank', 'hero-stage', 'arch-layers', 'kinetic-showcase'],
-            description: 'Optional preset when `scene` is omitted (defaults to `blank`). Avoid forcing demo presets unless the user explicitly asks for a template.',
+            enum: ['blank', 'palm-light', 'ev-showroom', 'hero-stage', 'arch-layers', 'kinetic-showcase'],
+            description: 'Optional preset when `scene` is omitted (defaults to `blank`). `palm-light` loads the bundled animated 3D short-film showcase; `ev-showroom` loads an interactive EV concept showroom. Avoid forcing demo presets unless the user explicitly asks for a template.',
           },
           scene: {
             type: 'object',

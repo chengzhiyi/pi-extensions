@@ -41,6 +41,7 @@ import {
   type StarterPresetId,
 } from '../contract/types.ts';
 import { defaultExportPath, defaultImportedModelPath, defaultScenePath, type SceneWorkspaceIO } from './files.ts';
+import { isBundledPresetId, isStarterPresetId, loadBundledPresetScene, readBundledGlbAsset } from './presets.ts';
 
 export interface Scene3DLookRenderRequest {
   scene: Scene3DDocument;
@@ -316,7 +317,7 @@ export class Scene3DStore {
       }
 
       case 'create': {
-        const preset = typeof input.preset === 'string' && ['blank', 'hero-stage', 'arch-layers', 'kinetic-showcase'].includes(input.preset)
+        const preset = typeof input.preset === 'string' && isStarterPresetId(input.preset)
           ? (input.preset as StarterPresetId)
           : 'blank';
         const title = typeof input.title === 'string' && input.title.trim() ? input.title.trim() : undefined;
@@ -332,6 +333,8 @@ export class Scene3DStore {
           );
           scene = norm.doc;
           warnings = norm.warnings;
+        } else if (isBundledPresetId(preset)) {
+          scene = await loadBundledPresetScene(preset, title);
         } else {
           scene = createStarterScene(preset, title);
         }
@@ -830,11 +833,13 @@ export class Scene3DStore {
       }
 
       case 'new': {
-        const preset = typeof input.preset === 'string' && ['blank', 'hero-stage', 'arch-layers', 'kinetic-showcase'].includes(input.preset)
+        const preset = typeof input.preset === 'string' && isStarterPresetId(input.preset)
           ? (input.preset as StarterPresetId)
           : 'blank';
         const title = typeof input.title === 'string' && input.title.trim() ? input.title.trim() : undefined;
-        const scene = createStarterScene(preset, title);
+        const scene = isBundledPresetId(preset)
+          ? await loadBundledPresetScene(preset, title)
+          : createStarterScene(preset, title);
         return this.createDraft(scene);
       }
 
@@ -898,6 +903,9 @@ export class Scene3DStore {
       }
 
       case 'read_glb': {
+        if (typeof input.path === 'string' && input.path.startsWith('builtin:')) {
+          return readBundledGlbAsset(input.path);
+        }
         const scenePath =
           typeof input.scenePath === 'string' && input.scenePath.trim()
             ? input.scenePath.trim()

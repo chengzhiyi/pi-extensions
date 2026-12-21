@@ -2414,7 +2414,7 @@ export function normalizeScene(raw: unknown, options?: NormalizeSceneOptions): S
   return normalizeSceneWithDiagnostics(raw, options).doc;
 }
 
-export type StarterPresetId = 'blank' | 'hero-stage' | 'arch-layers' | 'kinetic-showcase';
+export type StarterPresetId = 'blank' | 'palm-light' | 'ev-showroom' | 'hero-stage' | 'arch-layers' | 'kinetic-showcase';
 
 export function createStarterScene(preset: StarterPresetId = 'blank', title?: string): Scene3DDocument {
   if (preset === 'blank') {

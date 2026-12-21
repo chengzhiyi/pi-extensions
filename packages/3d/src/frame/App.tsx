@@ -65,10 +65,13 @@ const COPY = {
     newBlank: '新建空白舞台',
     openPi3d: '打开 .pi3d...',
     savePi3d: '保存 .pi3d',
-    examples: '从示例开始',
+    examples: '精选示例场景',
+    presetPalmLight: '掌心的光 · 3D 动画短片',
+    presetEvShowroom: '概念超跑展厅 · 交互演示',
     presetHero: '产品发布展台',
     presetArch: '3D 立体架构层',
     presetKinetic: '动态悬浮展卡',
+    tryExample: '打开示例体验：',
     stages: '当前舞台',
     move: '移动 (W)',
     rotate: '旋转 (E)',
@@ -264,10 +267,13 @@ const COPY = {
     newBlank: 'New Blank Stage',
     openPi3d: 'Open .pi3d...',
     savePi3d: 'Save .pi3d',
-    examples: 'Start from Example',
+    examples: 'Featured Examples',
+    presetPalmLight: 'Light in the Palm · 3D Film',
+    presetEvShowroom: 'EV Concept Showroom · Interactive',
     presetHero: 'Product Hero Stage',
     presetArch: '3D Architecture Layers',
     presetKinetic: 'Kinetic Showcase',
+    tryExample: 'Try a bundled showcase:',
     stages: 'Stages',
     move: 'Move (W)',
     rotate: 'Rotate (E)',
@@ -2446,6 +2452,27 @@ export function App() {
         onPointerDown={() => notifyHostPointerActivity()}
       />
 
+      {/* Tasteful Empty-Stage Quick-Start Card */}
+      {scene && scene.objects.length === 0 && !busyOverlay && (
+        <div className="pi3d-empty-hint-wrap">
+          <div className="pi3d-empty-hint pi3d-glass">
+            <div className="pi3d-empty-hint-title">{t.emptyTitle}</div>
+            <div className="pi3d-empty-hint-sub">{t.emptySub}</div>
+            <div className="pi3d-empty-hint-actions">
+              <span className="pi3d-empty-hint-label">{t.tryExample}</span>
+              <button className="pi3d-btn pi3d-btn-primary" onClick={() => void handleCreatePreset('palm-light')}>
+                <Icon name="film" size={12} />
+                <span>{t.presetPalmLight}</span>
+              </button>
+              <button className="pi3d-btn pi3d-btn-subtle" onClick={() => void handleCreatePreset('ev-showroom')}>
+                <Icon name="cube" size={12} />
+                <span>{t.presetEvShowroom}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* DOM-Only Viewport Safe-Zone Guide HUD (never painted onto WebGL canvas or included in exports) */}
       {safeZone !== 'off' && safeFrameDims && (
         <div className="pi3d-safe-zone-hud" data-safe-zone-overlay={safeZone} aria-hidden="true">
@@ -2543,14 +2570,14 @@ export function App() {
 
                 <div className="pi3d-menu-divider" />
                 <div className="pi3d-menu-section">{t.examples}</div>
-                <button className="pi3d-menu-item" onClick={() => void handleCreatePreset('hero-stage')}>
-                  <span>{t.presetHero}</span>
+                <button className="pi3d-menu-item" onClick={() => void handleCreatePreset('palm-light')}>
+                  <span>{t.presetPalmLight}</span>
+                </button>
+                <button className="pi3d-menu-item" onClick={() => void handleCreatePreset('ev-showroom')}>
+                  <span>{t.presetEvShowroom}</span>
                 </button>
                 <button className="pi3d-menu-item" onClick={() => void handleCreatePreset('arch-layers')}>
                   <span>{t.presetArch}</span>
-                </button>
-                <button className="pi3d-menu-item" onClick={() => void handleCreatePreset('kinetic-showcase')}>
-                  <span>{t.presetKinetic}</span>
                 </button>
 
                 {summaries.length > 1 && (
