@@ -1,6 +1,6 @@
 {
   "name": "@chengzhiyi/pi-3d",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Self-contained hosted v2 interactive 3D stage & motion plugin for pi-webapp, built on Three.js",
   "type": "module",
   "license": "MIT",
@@ -214,7 +214,7 @@
     "webm-muxer": "5.1.4"
   },
   "piRelease": {
-    "fingerprint": "4527f1c2bdd65cab03ea2d4f9c64aeab4b6c272b6c51c7bc94d6872af70717b7",
-    "source": "855690bd7de51ecab7647e3bec9533521e7a482f"
+    "fingerprint": "c29c17f7e4c1b667e832b7409420438534a3d0145f1b6948eec82e6ab98bfa12",
+    "source": "d82c14d9fdef450b3b3c26f69e2ca878ea349083"
   }
 }
