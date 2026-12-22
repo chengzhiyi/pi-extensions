@@ -9,6 +9,7 @@ import { createRuntime } from '../src/runtime/index.ts';
 
 function makeHarness(options: {
   workspaceList?: (input: Record<string, unknown>) => Promise<{ entries: unknown[]; truncated: boolean }> | { entries: unknown[]; truncated: boolean };
+  workspaceReadOverride?: (path: string) => Promise<unknown> | unknown;
 } = {}) {
   const stateStore = new Map<string, { revision: number; schema: number; value: unknown }>();
   const workspaceFiles = new Map<string, { path: string; text: string; hash: string }>();
@@ -32,6 +33,9 @@ function makeHarness(options: {
         return structuredClone(next);
       }
       if (method === 'workspace.read') {
+        if (options.workspaceReadOverride) {
+          return await options.workspaceReadOverride(String(arg.path));
+        }
         const file = workspaceFiles.get(String(arg.path));
         return file ? { content: file.text, text: file.text, hash: file.hash } : null;
       }
@@ -424,4 +428,48 @@ test('isBlankDraft flags untouched empty drafts and stale blanks older than 15 m
   const docs2 = listed2.docs as Array<{ docId: string }>;
   assert.equal(docs2.some((d) => d.docId === blankId), false);
   assert.equal(docs2.some((d) => d.docId === nonBlankId), true);
+});
+
+test('save({ force: true }) rethrows non-404 workspace.read errors instead of masking them as 409', async () => {
+  let failRead = false;
+  const { invoke, workspaceFiles } = makeHarness({
+    workspaceReadOverride: (path) => {
+      if (failRead) {
+        throw Object.assign(new Error('Permission denied reading file'), { status: 403, reason: 'forbidden' });
+      }
+      const file = workspaceFiles.get(path);
+      return file ? { content: file.text, text: file.text, hash: file.hash } : null;
+    },
+  });
+  const created = await invoke('action', 'create', { title: 'Protected', markdown: '# Protected\n\nBody.' });
+  const docId = String((created.doc as { docId: string }).docId);
+  await invoke('action', 'save', { docId, path: 'docs/protected.md' });
+
+  failRead = true;
+  await assert.rejects(
+    () => invoke('action', 'save', { docId, force: true }),
+    (err: unknown) => (err as { status?: number }).status === 403,
+  );
+});
+
+test('openFromWorkspace ignores # comments inside fenced code blocks and refreshes title when leading H1 changes', async () => {
+  const { invoke, workspaceFiles } = makeHarness();
+  const h1LessWithCode = '## Setup\n\n```bash\n# install deps\npnpm install\n```\n';
+  workspaceFiles.set('docs/setup.md', {
+    path: 'docs/setup.md',
+    text: h1LessWithCode,
+    hash: createHash('sha256').update(Buffer.from(h1LessWithCode, 'utf8')).digest('hex'),
+  });
+  const opened = await invoke('action', 'open', { path: 'docs/setup.md' });
+  assert.equal((opened.doc as { title: string }).title, 'setup');
+
+  // Now update disk file with a leading H1 and re-open
+  const updatedWithH1 = '# Real Setup Guide\n\n## Setup\n\nUpdated.\n';
+  workspaceFiles.set('docs/setup.md', {
+    path: 'docs/setup.md',
+    text: updatedWithH1,
+    hash: createHash('sha256').update(Buffer.from(updatedWithH1, 'utf8')).digest('hex'),
+  });
+  const reopened = await invoke('action', 'open', { path: 'docs/setup.md' });
+  assert.equal((reopened.doc as { title: string }).title, 'Real Setup Guide');
 });

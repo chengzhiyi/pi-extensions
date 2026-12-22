@@ -49,6 +49,7 @@ import {
   assembleDocumentMarkdown,
   computeDocStats,
   extractDocumentParts,
+  findAnchorRangeInMarkdown,
   markdownToFeishuHtml,
   normalizeMarkdown,
   parseOutline,
@@ -286,6 +287,7 @@ export function App() {
   const [showSavingHint, setShowSavingHint] = useState(false);
   const [busy, setBusy] = useState(false);
   const [diskConflict, setDiskConflict] = useState(false);
+  const [diskSaveError, setDiskSaveError] = useState<string | null>(null);
   const [fallbackError, setFallbackError] = useState<string | null>(null);
   const [fallbackToast, setFallbackToast] = useState<string | null>(null);
 
@@ -457,14 +459,20 @@ export function App() {
         path: current.path,
       });
       setDiskConflict(false);
+      setDiskSaveError(null);
       applyServerPayload(res, { forceContent: false });
       await refreshDocList();
     } catch (err) {
       if (isConflictError(err)) {
         setDiskConflict(true);
+        setDiskSaveError(null);
+      } else {
+        const msg = err instanceof Error ? err.message : String(err);
+        setDiskSaveError(msg);
+        showNotice(msg, 'error');
       }
     }
-  }, [applyServerPayload, refreshDocList]);
+  }, [applyServerPayload, refreshDocList, showNotice]);
 
   const scheduleDiskAutoSave = useCallback(() => {
     if (diskAutoSaveTimerRef.current) clearTimeout(diskAutoSaveTimerRef.current);
@@ -554,9 +562,20 @@ export function App() {
     async (rawDocId: string) => {
       const docId = stripDocAliasPrefix(rawDocId);
       if (!docId) return;
+      if (syncTimerRef.current) {
+        clearTimeout(syncTimerRef.current);
+        syncTimerRef.current = null;
+      }
+      if (diskAutoSaveTimerRef.current) {
+        clearTimeout(diskAutoSaveTimerRef.current);
+        diskAutoSaveTimerRef.current = null;
+      }
       setLoading(true);
       setDiskConflict(false);
+      setDiskSaveError(null);
       setRemovedActiveDoc(false);
+      setActiveHeadingIndex(0);
+      setScrolledPastTitle(false);
       setSelectionAnchor(null);
       try {
         const payload = await invokeAction<DocReadPayload>('get', { docId });
@@ -728,6 +747,7 @@ export function App() {
         });
         setSavePathModal(false);
         setDiskConflict(false);
+        setDiskSaveError(null);
         applyServerPayload(res, { forceContent: false });
         await Promise.all([refreshDocList(), refreshWorkspaceFiles()]);
         showNotice(opts.force ? t.overwroteDisk : `${t.saved}: ${res.saved?.path ?? targetPath}`);
@@ -882,11 +902,10 @@ export function App() {
         });
         await refreshDocList();
         if (isHosted) {
-          // Strict 1-to-1 host tab ownership: open editor tab, keep Docs Home on Home
-          void openHostPanel('editor', payload.doc.docId, payload.doc.title).catch(() => undefined);
-          if (mount?.kind === 'editor' && removedActiveDoc) {
-            applyServerPayload(payload, { forceContent: true });
-          }
+          // Strict 1-to-1 host tab ownership: open a dedicated editor tab, never dual-load into stale tabs
+          void openHostPanel('editor', payload.doc.docId, payload.doc.title).catch((err) => {
+            showNotice(err instanceof Error ? err.message : String(err), 'error');
+          });
         } else {
           applyServerPayload(payload, { forceContent: true });
         }
@@ -896,7 +915,7 @@ export function App() {
         setBusy(false);
       }
     },
-    [applyServerPayload, flushSyncNow, locale, mount?.kind, refreshDocList, removedActiveDoc, showNotice],
+    [applyServerPayload, flushSyncNow, locale, refreshDocList, showNotice],
   );
 
   const handleOpenExistingDoc = useCallback(
@@ -944,14 +963,26 @@ export function App() {
   const handleDeleteDoc = useCallback(
     async (docId: string) => {
       setBusy(true);
+      if (docRef.current?.docId === docId) {
+        if (syncTimerRef.current) {
+          clearTimeout(syncTimerRef.current);
+          syncTimerRef.current = null;
+        }
+        if (diskAutoSaveTimerRef.current) {
+          clearTimeout(diskAutoSaveTimerRef.current);
+          diskAutoSaveTimerRef.current = null;
+        }
+        pendingMarkdownRef.current = null;
+        pendingTitleRef.current = null;
+      }
       try {
         const res = await invokeAction<{ deleted: boolean; docs: DocSummary[] }>('delete', { docId });
         setDocs(res.docs ?? []);
         if (docRef.current?.docId === docId) {
-          pendingMarkdownRef.current = null;
-          pendingTitleRef.current = null;
           setDoc(null);
           setRemovedActiveDoc(true);
+          setDiskConflict(false);
+          setDiskSaveError(null);
           setRightOpen(false);
           setHistoryOpen(false);
           setLeftOpen(false);
@@ -1265,12 +1296,12 @@ export function App() {
     return outline;
   }, [outline, doc?.markdown]);
 
-  // Track scrolled-past-title & active heading index
+  // Track scrolled-past-title & active heading index (query BlockNote's single heading container per heading)
   const handleCanvasScroll = useCallback(() => {
     const scroller = scrollContainerRef.current;
     if (!scroller) return;
     setScrolledPastTitle(scroller.scrollTop > 76);
-    const headings = scroller.querySelectorAll('.bn-editor h1, .bn-editor h2, .bn-editor h3, .bn-editor h4, .bn-editor [data-content-type="heading"]');
+    const headings = scroller.querySelectorAll('.bn-editor [data-content-type="heading"]');
     if (!headings.length) return;
     const topThreshold = scroller.getBoundingClientRect().top + 110;
     let active = 0;
@@ -1296,26 +1327,28 @@ export function App() {
   const openCommentCount = doc?.comments.filter((c) => c.status === 'open').length ?? 0;
   const hasUnboundContent = Boolean(doc && !doc.path && (stats.words > 0 || (titleDraft && titleDraft !== t.untitled)));
 
-  // Detect stale anchors for review panel clarity
+  // Cross-plugin production link detection & exact canonical Markdown stale-anchor detection
+  const activeMarkdown = sourceMode ? sourceDraft : (pendingMarkdownRef.current ?? doc?.markdown ?? '');
+
   const { staleSuggestionIds, staleCommentIds } = useMemo(() => {
     const staleSugs = new Set<string>();
     const staleCmts = new Set<string>();
-    if (!doc || !rightOpen || sourceMode) return { staleSuggestionIds: staleSugs, staleCommentIds: staleCmts };
+    if (!doc || !rightOpen) return { staleSuggestionIds: staleSugs, staleCommentIds: staleCmts };
     for (const s of doc.suggestions) {
-      if (s.status === 'pending' && s.op !== 'append' && editorRef.current && !editorRef.current.isAnchorPresent(s.anchor)) {
-        staleSugs.add(s.id);
+      if (s.status === 'pending' && s.op !== 'append') {
+        const res = findAnchorRangeInMarkdown(activeMarkdown, s.anchor);
+        if ('error' in res) staleSugs.add(s.id);
       }
     }
     for (const c of doc.comments) {
-      if (c.status === 'open' && editorRef.current && !editorRef.current.isAnchorPresent(c.anchor)) {
-        staleCmts.add(c.id);
+      if (c.status === 'open') {
+        const res = findAnchorRangeInMarkdown(activeMarkdown, c.anchor);
+        if ('error' in res) staleCmts.add(c.id);
       }
     }
     return { staleSuggestionIds: staleSugs, staleCommentIds: staleCmts };
-  }, [doc, rightOpen, sourceMode, stats.characters]);
+  }, [doc, rightOpen, activeMarkdown]);
 
-  // Cross-plugin production link detection
-  const activeMarkdown = sourceMode ? sourceDraft : (pendingMarkdownRef.current ?? doc?.markdown ?? '');
   const localProdLinks = useMemo(() => parseDocProductionLinks(activeMarkdown), [activeMarkdown]);
 
   useEffect(() => {
@@ -1500,6 +1533,18 @@ export function App() {
                 >
                   <AlertTriangle size={12} />
                   <span>{t.diskConflictShort}</span>
+                </button>
+              ) : diskSaveError ? (
+                <button
+                  type="button"
+                  className="pi-status-pill pi-status-warn"
+                  data-testid="save-status-pill"
+                  title={diskSaveError}
+                  disabled={busy}
+                  onClick={() => void handleSaveWorkspace()}
+                >
+                  <AlertTriangle size={12} />
+                  <span>{t.unsaved}</span>
                 </button>
               ) : doc.path ? (
                 <span className="pi-status-quiet" data-testid="save-status-pill" title={doc.path}>

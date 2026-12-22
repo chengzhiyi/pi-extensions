@@ -26,7 +26,7 @@ import type {
   WorkspaceFileEntry,
   WorkspaceFilesResult,
 } from '../contract/types.ts';
-import { computeDocStats, normalizeMarkdown, parseOutline, parseSections } from '../model/markdown.ts';
+import { computeDocStats, extractDocumentParts, normalizeMarkdown, parseOutline, parseSections } from '../model/markdown.ts';
 import { PatchAnchorError, applySuggestionToMarkdown, buildSuggestionsFromOps } from '../model/patch.ts';
 import { evaluateDocProductionImpact, parseDocProductionLinks } from '../model/production-links.ts';
 
@@ -470,8 +470,18 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
           diskFile && typeof diskText === 'string'
             ? (diskFile.hash ?? sha256(Buffer.from(diskText, 'utf8')))
             : null;
-      } catch {
-        expectedHash = null;
+      } catch (err) {
+        const e = err as { status?: unknown; code?: unknown; reason?: unknown; message?: unknown } | null;
+        const isNotFound =
+          e?.status === 404 ||
+          e?.code === 'ENOENT' ||
+          e?.reason === 'file_not_found' ||
+          /enoent|not.?found/i.test(String(e?.message ?? ''));
+        if (isNotFound) {
+          expectedHash = null;
+        } else {
+          throw err;
+        }
       }
     }
 
@@ -529,7 +539,15 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
         if (existing.diskHash !== diskHash) {
           const parsed = targetPath.toLowerCase().endsWith('.pidoc')
             ? parsePiDoc(text, titleFromPath(targetPath))
-            : { title: existing.title, markdown: normalizeMarkdown(text), comments: existing.comments };
+            : (() => {
+                const normalizedMd = normalizeMarkdown(text);
+                const h1 = extractDocumentParts(normalizedMd).leadingH1;
+                return {
+                  title: h1 || existing.title,
+                  markdown: normalizedMd,
+                  comments: existing.comments,
+                };
+              })();
           existing.markdown = parsed.markdown;
           existing.title = parsed.title;
           existing.rev += 1;
@@ -557,7 +575,7 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
     }
 
     const normalized = normalizeMarkdown(text);
-    const firstH1 = /^#\s+(.+)$/m.exec(normalized)?.[1]?.trim();
+    const firstH1 = extractDocumentParts(normalized).leadingH1;
     return createAndStoreRecord(firstH1 || fallbackTitle, normalized, {
       path: targetPath,
       diskHash,
@@ -900,7 +918,7 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
           record.comments = parsed.comments;
         } else {
           const normalized = normalizeMarkdown(text);
-          const firstH1 = /^#\s+(.+)$/m.exec(normalized)?.[1]?.trim();
+          const firstH1 = extractDocumentParts(normalized).leadingH1;
           record.markdown = normalized;
           if (firstH1) record.title = firstH1;
         }

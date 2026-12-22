@@ -1246,21 +1246,22 @@ body,
   outline: none;
 }
 
-/* BlockNote Host Palette Harmonization & Slash-Menu Safe Clearance */
+/* BlockNote 0.58 Host Palette Harmonization & Slash-Menu Safe Clearance */
 .pi-bn-host {
   min-height: 480px;
 }
 
-.pi-bn-host .bn-container {
-  --bn-font-family: var(--font-sans);
-  --bn-colors-editor-background: var(--bg);
-  --bn-colors-editor-text: var(--text);
-  --bn-colors-menu-background: var(--bg-elevated);
-  --bn-colors-menu-text: var(--text);
-  --bn-colors-hovered-background: var(--bg-hover);
-  --bn-colors-hovered-text: var(--text);
-  --bn-colors-border: var(--border);
-  --bn-colors-shadow: rgba(15, 23, 42, 0.14);
+.pi-bn-host .bn-root,
+.pi-bn-host .bn-root[data-color-scheme='dark'] {
+  --bn-font-family-default: var(--font-sans);
+  --bn-background-color-editor: var(--bg);
+  --bn-background-color-menu: var(--bg-elevated);
+  --bn-background-color-hovered: var(--bg-hover);
+  --bn-text-color-primary: var(--text);
+  --bn-text-color-menu: var(--text);
+  --bn-text-color-hovered: var(--text);
+  --bn-border-color: var(--border);
+  --bn-shadow-default: var(--shadow-md);
 }
 
 .pi-bn-host .bn-editor {

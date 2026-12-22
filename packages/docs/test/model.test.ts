@@ -6,6 +6,7 @@ import {
   decodeCalloutsFromBlockNote,
   encodeCalloutsForBlockNote,
   extractDocumentParts,
+  findAnchorRangeInMarkdown,
   markdownToEditorHtml,
   markdownToFeishuHtml,
   parseOutline,
@@ -410,4 +411,13 @@ test('UI copy in zh and en contains zero raw developer jargon and builds localiz
 
   assert.equal(formatRelativeTime(Date.now() - 10_000, 'zh'), '刚刚');
   assert.equal(formatRelativeTime(Date.now() - 10_000, 'en'), 'Just now');
+});
+
+test('findAnchorRangeInMarkdown matches leading H1, frontmatter, and multi-line passages without false stale positives', () => {
+  const md = '---\nauthor: alice\n---\n\n# Spec Title\n\nFirst paragraph.\n\nSecond paragraph.';
+  assert.ok('range' in findAnchorRangeInMarkdown(md, { quote: '# Spec Title' }));
+  assert.ok('range' in findAnchorRangeInMarkdown(md, { quote: 'author: alice' }));
+  assert.ok('range' in findAnchorRangeInMarkdown(md, { quote: 'First paragraph.\n\nSecond paragraph.' }));
+  const missing = findAnchorRangeInMarkdown(md, { quote: 'Deleted text' });
+  assert.ok('error' in missing && missing.error === 'not_found');
 });

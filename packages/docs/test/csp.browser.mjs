@@ -319,10 +319,45 @@ try {
   assert.equal(await frame.getByTestId('left-drawer').count(), 0, 'Editor left drawer must be closed by default');
   assert.equal(await frame.getByTestId('review-drawer').count(), 0, 'Editor review drawer must be closed by default');
 
+  // Verify BlockNote 0.58 actual theme variable is overridden on .bn-root
+  const bnBg = await page.evaluate(() => {
+    const d = document.getElementById('host-frame')?.contentDocument;
+    const root = d?.querySelector('.pi-bn-host .bn-root');
+    return root ? getComputedStyle(root).getPropertyValue('--bn-background-color-editor').trim() : '';
+  });
+  assert.equal(bnBg, '#ffffff', 'BlockNote 0.58 .bn-root must inherit host palette --bn-background-color-editor');
+
   // Verify Callout block rendered natively and no duplicate H1 inside body
   await frame.locator('[data-callout="note"]').first().waitFor({ state: 'visible' });
   const h1CountInBody = await frame.locator('.bn-editor h1').count();
   assert.equal(h1CountInBody, 0, 'Leading H1 must be unified with title input, not duplicated in body');
+
+  // Verify Critical #1 fix: editing body and toggling host locale (`zh` -> `en` -> `zh`) preserves unsaved edits & Callout roundtrip
+  const calloutContent = frame.locator('[data-callout="note"] .pi-callout-content').first();
+  await calloutContent.click();
+  await page.keyboard.type('LOCALESAFEEDIT ');
+  await page.evaluate(() => window.__rpcToFrame('update', { locale: 'en' }));
+  await frame.locator('[data-callout="note"]').first().waitFor({ state: 'visible' });
+  await page.waitForFunction(
+    () => {
+      const iframe = document.getElementById('host-frame');
+      return iframe?.contentDocument?.querySelector('[data-testid="docs-editor"]')?.textContent?.includes('LOCALESAFEEDIT');
+    },
+    null,
+    { timeout: 4000 },
+  );
+  await page.evaluate(() => window.__rpcToFrame('update', { locale: 'zh' }));
+  await frame.locator('[data-callout="note"]').first().waitFor({ state: 'visible' });
+  await page.evaluate(() => window.__rpcToFrame('flush'));
+  const afterCalloutEdit = await runtime.invoke({
+    requestId: 'read-callout-check',
+    generation: 1,
+    scope,
+    kind: 'action',
+    action: 'get',
+    input: { docId: activeDocId },
+  });
+  assert.match(afterCalloutEdit.doc.markdown, /> \[!NOTE\]\n> .*LOCALESAFEEDIT/, 'Callout edit must roundtrip cleanly to > [!NOTE]');
 
   // Verify floating margin outline rendered
   await frame.getByTestId('floating-outline').waitFor({ state: 'visible' });
@@ -353,6 +388,7 @@ try {
   await page.keyboard.press('Backspace');
 
   // 4. Select text -> AI preset chips + Inline Comment -> single-comment AI dispatch
+  await frame.locator('.bn-editor p').first().click();
   await frame.locator('.bn-editor p').first().evaluate((p) => {
     const range = document.createRange();
     range.selectNodeContents(p);
@@ -364,6 +400,14 @@ try {
   await frame.locator('.bn-editor p').first().dispatchEvent('mouseup');
 
   await frame.getByTestId('bubble-ai-btn').waitFor({ state: 'visible' });
+  // Verify selection reportContext reaches host π orb
+  for (let i = 0; i < 20 && !reportedContexts.some((c) => c?.reference?.includes('Selected passage:')); i += 1) {
+    await page.waitForTimeout(50);
+  }
+  assert.ok(
+    reportedContexts.some((c) => c?.reference?.includes('Selected passage:')),
+    'Expected reportContext to report selected passage to host π orb',
+  );
   await frame.getByTestId('bubble-ai-btn').click();
   await frame.getByTestId('ai-preset-tighten').waitFor({ state: 'visible' });
   await page.keyboard.press('Escape');
@@ -472,16 +516,32 @@ try {
   await frame.getByTestId('disk-conflict-bar').waitFor({ state: 'detached', timeout: 5000 });
   assert.match(workspaceFiles.get('docs/workspace-spec.md').text, /# Workspace Spec V3/);
 
-  // 7. Mod+J forwards toggleComposer and click forwards pointerActivity
-  await frame.getByTestId('doc-title-input').click();
-  await frame.getByTestId('doc-title-input').press('Control+j');
+  // 7. Deleting active doc from overflow menu renders removed state; clicking New Doc opens host tab without dual-loading into stale tab
+  const panelsBeforeDeleteNew = openedPanels.length;
+  await frame.getByTestId('more-menu-btn').click();
+  await frame.getByTestId('menu-delete-doc').click();
+  await frame.getByTestId('doc-removed-state').waitFor({ state: 'visible', timeout: 4000 });
+  await frame.locator('[data-testid="doc-removed-state"] button').click();
+  for (let i = 0; i < 30 && openedPanels.length === panelsBeforeDeleteNew; i += 1) {
+    await page.waitForTimeout(50);
+  }
+  assert.equal(openedPanels.length, panelsBeforeDeleteNew + 1, 'New Doc from removed state must open a new host tab');
+  assert.equal(
+    await frame.getByTestId('doc-removed-state').isVisible(),
+    true,
+    'Stale removed editor tab must stay on removed state instead of dual-loading the new doc',
+  );
+
+  // 8. Mod+J forwards toggleComposer and click forwards pointerActivity
+  await frame.getByTestId('doc-removed-state').click();
+  await page.keyboard.press('Control+j');
   for (let i = 0; i < 20 && (hostEvents.toggleComposer === 0 || hostEvents.pointerActivity === 0); i += 1) {
     await page.waitForTimeout(50);
   }
   assert.ok(hostEvents.toggleComposer >= 1, 'Expected Mod+J to forward toggleComposer');
   assert.ok(hostEvents.pointerActivity >= 1, 'Expected clicks to forward pointerActivity');
 
-  // 8. Flush & dispose cleanly
+  // 9. Flush & dispose cleanly
   const flushed = await page.evaluate(() => window.__rpcToFrame('flush'));
   assert.deepEqual(flushed, { dirty: false, busy: false });
   await page.evaluate(() => window.__rpcToFrame('dispose'));

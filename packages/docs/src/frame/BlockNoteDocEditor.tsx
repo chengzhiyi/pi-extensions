@@ -292,6 +292,8 @@ export const BlockNoteDocEditor = forwardRef<BlockNoteDocEditorHandle, BlockNote
     const t = getCopy(locale);
     const suppressChangeRef = useRef(false);
     const initializedKeyRef = useRef<string | null>(null);
+    const loadedDocKeyRef = useRef<string | null>(null);
+    const latestBodyMarkdownRef = useRef<string>(initialMarkdown);
     const isComposingRef = useRef(false);
     const lastSelectionAnchorRef = useRef<TextAnchor | null>(null);
     const [popover, setPopover] = useState<InlineActionPopover | null>(null);
@@ -398,6 +400,7 @@ export const BlockNoteDocEditor = forwardRef<BlockNoteDocEditorHandle, BlockNote
         suppressChangeRef.current = true;
         try {
           const normalized = normalizeMarkdown(markdown);
+          latestBodyMarkdownRef.current = normalized;
           const encoded = normalized ? encodeCalloutsForBlockNote(normalized) : '';
           const parsed = encoded ? editor.tryParseMarkdownToBlocks(encoded) : [];
           const blocks = upgradeSentinelQuotesToCallouts(parsed as unknown[]);
@@ -415,12 +418,14 @@ export const BlockNoteDocEditor = forwardRef<BlockNoteDocEditorHandle, BlockNote
       [editor],
     );
 
-    // Load initial Markdown whenever docKey or editor instance changes
+    // Load initial Markdown on docKey switch; preserve live edits across locale-only editor recreation
     useEffect(() => {
       const token = `${docKey}:${locale}`;
       if (initializedKeyRef.current === token) return;
+      const sameDoc = loadedDocKeyRef.current === docKey;
       initializedKeyRef.current = token;
-      loadMarkdownIntoEditor(initialMarkdown);
+      loadedDocKeyRef.current = docKey;
+      loadMarkdownIntoEditor(sameDoc ? latestBodyMarkdownRef.current : initialMarkdown);
     }, [docKey, locale, initialMarkdown, loadMarkdownIntoEditor]);
 
     // Track IME composition and emit debounced selection anchors for pi-webapp reportContext
@@ -500,7 +505,7 @@ export const BlockNoteDocEditor = forwardRef<BlockNoteDocEditorHandle, BlockNote
         scrollToHeading: (item: DocOutlineItem, occurrenceIndex = 0) => {
           const dom = editor._tiptapEditor?.view?.dom;
           if (!dom) return;
-          const headings = dom.querySelectorAll('h1, h2, h3, h4, [data-content-type="heading"]');
+          const headings = dom.querySelectorAll('[data-content-type="heading"]');
           const matches: Element[] = [];
           for (const el of headings) {
             if ((el.textContent ?? '').trim() === item.title.trim()) {
@@ -657,6 +662,7 @@ export const BlockNoteDocEditor = forwardRef<BlockNoteDocEditorHandle, BlockNote
       if (suppressChangeRef.current) return;
       const raw = normalizeMarkdown(editor.blocksToMarkdownLossy(editor.document));
       const md = decodeCalloutsFromBlockNote(raw);
+      latestBodyMarkdownRef.current = md;
       onMarkdownChange(md);
     }, [editor, onMarkdownChange]);
 

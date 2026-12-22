@@ -3,7 +3,7 @@
  * and deterministic ProseMirror JSON -> GFM Markdown serialization.
  */
 import { marked } from 'marked';
-import type { CalloutKind, DocOutlineItem, DocSection, DocStats } from '../contract/types.ts';
+import type { CalloutKind, DocOutlineItem, DocSection, DocStats, TextAnchor } from '../contract/types.ts';
 
 const CALLOUT_LABELS: Record<CalloutKind, { label: string; bg: string; border: string; accent: string }> = {
   note: { label: 'NOTE', bg: '#eff6ff', border: '#93c5fd', accent: '#1d4ed8' },
@@ -287,6 +287,82 @@ export function parseOutline(markdown: string): DocOutlineItem[] {
     startLine,
     endLine,
   }));
+}
+
+export interface MarkdownTextRange {
+  start: number;
+  end: number;
+}
+
+function getSectionBoundsInMarkdown(markdown: string, sectionId: string): MarkdownTextRange | null {
+  const sections = parseSections(markdown);
+  const sec = sections.find((s) => s.id === sectionId);
+  if (!sec) return null;
+  const lines = markdown.split('\n');
+  let offset = 0;
+  let start = 0;
+  let end = markdown.length;
+  for (let i = 0; i < lines.length; i += 1) {
+    if (i === sec.startLine) start = offset;
+    const lineEnd = offset + lines[i]!.length;
+    if (i === sec.endLine) {
+      end = lineEnd;
+      break;
+    }
+    offset = lineEnd + 1;
+  }
+  return { start, end };
+}
+
+/**
+ * Browser-safe canonical Markdown anchor locator shared by runtime patching and UI stale-anchor detection.
+ */
+export function findAnchorRangeInMarkdown(
+  source: string,
+  anchor: TextAnchor,
+): { range: MarkdownTextRange } | { error: 'not_found' | 'ambiguous' | 'section_not_found'; matches?: number } {
+  const normalized = normalizeMarkdown(source);
+  let scopeStart = 0;
+  let scopeEnd = normalized.length;
+
+  if (anchor.sectionId) {
+    const bounds = getSectionBoundsInMarkdown(normalized, anchor.sectionId);
+    if (!bounds) return { error: 'section_not_found' };
+    scopeStart = bounds.start;
+    scopeEnd = bounds.end;
+  }
+
+  const quote = normalizeMarkdown(anchor.quote ?? '');
+  if (!quote) {
+    return { range: { start: scopeEnd, end: scopeEnd } };
+  }
+
+  const slice = normalized.slice(scopeStart, scopeEnd);
+  const candidates: MarkdownTextRange[] = [];
+  let searchFrom = 0;
+  while (searchFrom <= slice.length) {
+    const idx = slice.indexOf(quote, searchFrom);
+    if (idx === -1) break;
+    candidates.push({ start: scopeStart + idx, end: scopeStart + idx + quote.length });
+    searchFrom = idx + 1;
+  }
+
+  if (candidates.length === 0) return { error: 'not_found' };
+  if (candidates.length === 1) return { range: candidates[0]! };
+
+  const before = anchor.before ?? '';
+  const after = anchor.after ?? '';
+  if (before || after) {
+    const filtered = candidates.filter((cand) => {
+      const beforeOk = !before || normalized.slice(Math.max(0, cand.start - before.length - 8), cand.start).includes(before);
+      const afterOk = !after || normalized.slice(cand.end, Math.min(normalized.length, cand.end + after.length + 8)).includes(after);
+      return beforeOk && afterOk;
+    });
+    if (filtered.length === 1) return { range: filtered[0]! };
+    if (filtered.length > 1) return { error: 'ambiguous', matches: filtered.length };
+  }
+
+  return { error: 'ambiguous', matches: candidates.length };
 }
 
 export function computeDocStats(markdown: string): DocStats {
