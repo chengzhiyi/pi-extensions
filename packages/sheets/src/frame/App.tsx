@@ -4,7 +4,7 @@
  * conflict review banner for Agent patch proposals, and the Univer Sheets canvas.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { HostedViewMount } from '@chengzhiyi/pi-web-protocol';
+import { parseHostedFileContentId, type HostedViewMount } from '@chengzhiyi/pi-web-protocol';
 import type {
   CellConflictDiff,
   HumanLockMap,
@@ -135,8 +135,15 @@ const COPY = {
   },
 } as const;
 
+function extractEditorFilePath(m: HostedViewMount | null | undefined): string | null {
+  if (!m || m.kind !== 'editor') return null;
+  if (typeof m.filePath === 'string' && m.filePath.trim()) return m.filePath.trim();
+  return parseHostedFileContentId(m.contentId);
+}
+
 function extractEditorDocId(m: HostedViewMount | null | undefined): string | null {
   if (!m || m.kind !== 'editor' || !m.contentId) return null;
+  if (extractEditorFilePath(m)) return null;
   const id = m.contentId.replace(/^sheet:/, '').trim();
   return id || null;
 }
@@ -325,9 +332,20 @@ export function App() {
     [],
   );
 
+  const openedMountFileRef = useRef<string | null>(null);
+
   const refreshWorkspace = useCallback(async () => {
     if (!isHosted || frozenRef.current) return;
     try {
+      const requestedFile = extractEditorFilePath(hostState.mount);
+      if (requestedFile && openedMountFileRef.current !== requestedFile) {
+        const opened = await invokeAction<{ docId: string }>('open', { path: requestedFile });
+        openedMountFileRef.current = requestedFile;
+        const list = await invokeAction<WorkbookSummary[]>('list', {});
+        setWorkbooks(list);
+        await loadDocument(opened.docId, true);
+        return;
+      }
       const list = await invokeAction<WorkbookSummary[]>('list', {});
       setWorkbooks(list);
       const requestedId = extractEditorDocId(hostState.mount);

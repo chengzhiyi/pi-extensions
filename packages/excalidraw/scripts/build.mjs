@@ -42,7 +42,21 @@ const fontCspPlugin = {name:'excalidraw-csp-full-fonts', setup(build) {
 }};
 await rm('dist', {recursive:true, force:true}); await mkdir('dist');
 await build({entryPoints:['src/server/runtime.ts'], outfile:'dist/runtime.js', bundle:true, platform:'node', format:'esm', target:'node22'});
-const browser = await build({plugins:[fontCspPlugin], entryPoints:['src/client/frame.tsx'], outdir:'dist', entryNames:'frame', chunkNames:'chunk-[hash]', assetNames:'asset-[hash]', bundle:true, splitting:true, conditions:['production'], platform:'browser', format:'esm', target:'es2022', jsx:'automatic', define:{'process.env.NODE_ENV':'"production"'}, loader:{'.woff2':'file','.woff':'file','.ttf':'file'}, metafile:true});
+// Pin React 18 from this package so workspace siblings using React 19 (e.g. BlockNote in pi-docs)
+// never leak a second React copy into @excalidraw/excalidraw's bundle.
+const reactAlias = {
+  react: require.resolve('react'),
+  'react/jsx-runtime': require.resolve('react/jsx-runtime'),
+  'react/jsx-dev-runtime': require.resolve('react/jsx-dev-runtime'),
+  'react-dom': require.resolve('react-dom'),
+  'react-dom/client': require.resolve('react-dom/client'),
+};
+const browser = await build({plugins:[fontCspPlugin], alias:reactAlias, entryPoints:['src/client/frame.tsx'], outdir:'dist', entryNames:'frame', chunkNames:'chunk-[hash]', assetNames:'asset-[hash]', bundle:true, splitting:true, conditions:['production'], platform:'browser', format:'esm', target:'es2022', jsx:'automatic', define:{'process.env.NODE_ENV':'"production"'}, loader:{'.woff2':'file','.woff':'file','.ttf':'file'}, metafile:true});
+const bundledReactVersions = new Set(Object.keys(browser.metafile.inputs).flatMap(p => {
+  const m = p.match(/\/react@(\d+\.\d+\.\d+)\//);
+  return m ? [m[1]] : [];
+}));
+if (bundledReactVersions.size > 1) throw new Error(`Multiple React versions bundled into pi-excalidraw: ${[...bundledReactVersions].join(', ')}`);
 if (process.env.PI_EXCALIDRAW_BUILD_META) await writeFile(process.env.PI_EXCALIDRAW_BUILD_META, JSON.stringify(browser.metafile));
 const excalidraw = join(dirname(require.resolve('@excalidraw/excalidraw')), '../..');
 await cp(join(excalidraw,'dist/prod/fonts'), 'dist/fonts', {recursive:true});

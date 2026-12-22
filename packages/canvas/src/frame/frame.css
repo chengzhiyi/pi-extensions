@@ -1284,3 +1284,137 @@ body,
   font-size: 10.5px;
   color: var(--pc-muted);
 }
+
+/* Workspace Asset Drawer (M2) */
+.pc-asset-drawer {
+  width: 268px;
+  flex-shrink: 0;
+  border-right: 1px solid var(--pc-border);
+  background: var(--pc-surface);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.pc-asset-controls {
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-bottom: 1px solid var(--pc-border);
+}
+
+.pc-asset-cats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.pc-asset-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pc-asset-item {
+  display: flex;
+  gap: 8px;
+  padding: 6px;
+  border: 1px solid var(--pc-border);
+  border-radius: 6px;
+  background: var(--pc-bg);
+  cursor: grab;
+}
+
+.pc-asset-thumb {
+  width: 56px;
+  height: 44px;
+  flex-shrink: 0;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--pc-hover);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  color: var(--pc-muted);
+}
+
+.pc-asset-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.pc-asset-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.pc-asset-title {
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pc-asset-sub {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  color: var(--pc-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.pc-asset-actions {
+  display: flex;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.pc-asset-snapshots {
+  border-top: 1px solid var(--pc-border);
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: var(--pc-surface);
+}
+
+.pc-asset-snap-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--pc-muted);
+}
+
+.pc-snap-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 110px;
+  overflow: auto;
+}
+
+.pc-snap-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+}
+
+.pc-snap-note {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

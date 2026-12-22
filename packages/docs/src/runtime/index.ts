@@ -400,6 +400,7 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
     stateRevision: number,
     record: DocRecord,
     requestedPath?: string,
+    poster?: { mime?: 'image/webp' | 'image/png'; dataBase64?: string; width?: number; height?: number },
   ): Promise<{ docId: string; path: string; bytes: number; hash: string; rev: number }> {
     const rawPath = requestedPath?.trim()
       ? normalizeWorkspacePath(requestedPath)
@@ -429,6 +430,16 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
     record.savedRev = record.rev;
     record.updatedAt = Date.now();
     await writeState(`doc.${record.docId}`, stateRevision, record);
+    if (poster?.dataBase64 && (poster.mime === 'image/webp' || poster.mime === 'image/png')) {
+      await broker.call('assets.reportPoster', {
+        path: targetPath,
+        sha256: record.diskHash,
+        mime: poster.mime,
+        dataBase64: poster.dataBase64,
+        width: poster.width ?? 640,
+        height: poster.height ?? 360,
+      }).catch(() => {});
+    }
 
     return {
       docId: record.docId,

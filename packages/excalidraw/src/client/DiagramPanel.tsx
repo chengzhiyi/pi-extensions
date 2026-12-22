@@ -34,6 +34,27 @@ export function DiagramWorkspace(p: WorkbenchPanelProps) {
   return draft ? <DiagramEditor {...p} contentId={draft.id} /> : <Placeholder error={error} locale={p.locale} retry={() => { setError(""); setAttempt(value => value + 1); }} />;
 }
 
+/** Opens a workspace `.excalidraw` file directly (reusing any open draft for that path). */
+export function DiagramFileEditor(p: WorkbenchPanelProps & { filePath: string }) {
+  return <DiagramFileEditorRoute key={JSON.stringify([p.session.sessionId, p.filePath])} {...p} />;
+}
+function DiagramFileEditorRoute(p: WorkbenchPanelProps & { filePath: string }) {
+  const pending = useRef<Promise<DiagramDraft> | null>(null);
+  const [draft, setDraft] = useState<DiagramDraft | null>(null), [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    if (!p.visible) return;
+    let alive = true;
+    pending.current ??= diagramAction<DiagramDraft>(p.session.sessionId, "open", { path: p.filePath });
+    void pending.current.then(value => { if (alive) setDraft(value); }).catch(e => {
+      pending.current = null;
+      if (alive) setError(errorText(e));
+    });
+    return () => { alive = false; };
+  }, [p.visible, p.session.sessionId, p.filePath, attempt]);
+  return draft ? <DiagramEditor {...p} contentId={draft.id} /> : <Placeholder error={error} locale={p.locale} retry={() => { setError(""); setAttempt(value => value + 1); }} />;
+}
+
 /** Key the route so an async fallback can never leak into another session or drawing. */
 export function DiagramEditor(p: WorkbenchPanelProps) {
   return <DiagramEditorRoute key={JSON.stringify([p.session.sessionId, p.contentId])} {...p} />;
@@ -83,11 +104,14 @@ function NativeDiagramEditor(p: WorkbenchPanelProps) {
     let active = true;
     import("./Canvas.tsx").then(module => { if (active) setCanvas(module); }).catch(e => { if (active) setError(errorText(e)); });
     const abort = new AbortController();
-    const refresh = async () => { await model.refresh(abort.signal); };
+    const refresh = async () => { await model.refresh(abort.signal, { checkDisk: true }); };
+    const onFocus = () => { if (document.visibilityState === "visible") void refresh(); };
     void refresh();
     void diagramAction(p.session.sessionId, "focus", { id: p.contentId }).catch(e => { if (active) setError(errorText(e)); });
     const timer = setInterval(() => void refresh(), 1200);
-    return () => { active = false; abort.abort(); clearInterval(timer); model.suspend(); };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onFocus);
+    return () => { active = false; abort.abort(); clearInterval(timer); window.removeEventListener("focus", onFocus); document.removeEventListener("visibilitychange", onFocus); model.suspend(); };
   }, [model, p.visible, p.contentId, p.session.sessionId, attempt]);
   const candidateId = state.draft?.candidate?.id;
   useEffect(() => {
@@ -118,6 +142,10 @@ function NativeDiagramEditor(p: WorkbenchPanelProps) {
     </form></div>}
     {state.recovered && <div className={css.recovery} role="status">{t("发现未保存的本地备份", "Unsaved local backup found")}
       <button onClick={() => model.restore()}>{t("恢复", "Restore")}</button><button onClick={() => model.dismissRecovery()}>{t("保留当前图稿", "Keep current")}</button>
+    </div>}
+    {state.diskChanged && !state.recovered && <div className={css.recovery} role="status">{t("磁盘文件已被外部更新", "File changed on disk")}
+      <button disabled={state.busy} onClick={() => void run(() => model.reloadFromDisk())}>{t("从磁盘重新加载", "Reload from disk")}</button>
+      <button disabled={state.busy} onClick={() => model.dismissDiskChange()}>{t("保留当前草稿", "Keep current")}</button>
     </div>}
     {ready && !dialog && (error || state.error) && <div className={css.error} role="alert">{error || state.error}<button onClick={() => void run(() => model.reload())}>{t("重新载入", "Reload")}</button><button onClick={() => void run(downloadSource)}>{t("下载草稿", "Download draft")}</button></div>}
   </section>;

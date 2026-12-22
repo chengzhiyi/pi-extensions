@@ -91,7 +91,7 @@ export const createRuntime: CreateHostedRuntime = (ctx) => {
 
         const resolvedInput = resolveUploadedInput(request.input);
         const io = createWorkspaceIO(ctx.broker);
-        const store = new CanvasStore(io);
+        const store = new CanvasStore(io, ctx.broker);
 
         if (request.kind === 'tool' && request.action === 'guide') {
           return store.invokeTool('guide', resolvedInput, guard);

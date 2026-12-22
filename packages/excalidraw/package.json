@@ -30,6 +30,7 @@
     "capabilities": [
       "state",
       "workspace",
+      "workspace.assets",
       "legacy",
       "panels",
       "messages"
@@ -72,14 +73,23 @@
         "prefix": "diagram:",
         "kind": "editor",
         "title": "Excalidraw"
-      }
+      },
+      "fileHandlers": [
+        {
+          "extensions": [
+            ".excalidraw"
+          ],
+          "mode": "default",
+          "panelKind": "editor"
+        }
+      ]
     },
     "workspace": {
       "files": [
         {
           "extension": ".excalidraw",
           "binary": false,
-          "maxBytes": 524288,
+          "maxBytes": 4194304,
           "createDirectory": "diagrams"
         }
       ]

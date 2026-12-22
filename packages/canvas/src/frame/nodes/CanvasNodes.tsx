@@ -27,6 +27,8 @@ export interface CanvasNodeCallbacks {
   onEditingChange: (editing: boolean) => void;
   onToggleSafeZone: (nodeId: string) => void;
   onOpenPanel?: (kind: 'workspace' | 'editor', contentId: string, title: string) => void;
+  onOpenResource?: (node: CanvasFileNode) => void;
+  onTogglePinMode?: (nodeId: string) => void;
 }
 
 export interface CanvasFlowNodeData extends Record<string, unknown> {
@@ -537,17 +539,20 @@ function CardHeader({
   locale,
   safeZoneActive,
   onToggleSafeZone,
+  onTogglePinMode,
 }: {
   node: CanvasNode;
   locale: 'zh' | 'en';
   safeZoneActive?: boolean;
   onToggleSafeZone?: () => void;
+  onTogglePinMode?: () => void;
 }) {
   const zh = locale === 'zh';
   const meta = node['x-pi'];
   const accent = accentOf(node.color);
   const gate = inferNodeGate(node);
   const showSafeZoneBtn = supportsSafeZone(node) && !!onToggleSafeZone;
+  const pluginTag = meta?.pluginHint ? meta.pluginHint.split('/').at(-1)?.replace(/^pi-/, '') : null;
 
   return (
     <div className="pc-card-header">
@@ -556,6 +561,25 @@ function CardHeader({
         <span className="pc-card-title">{nodeDisplayName(node)}</span>
       </div>
       <div className="pc-card-badges">
+        {pluginTag && <span className="pc-pill" title={meta?.pluginHint}>{pluginTag}</span>}
+        {meta?.role === 'asset-ref' && onTogglePinMode && (
+          <button
+            type="button"
+            className={`pc-pill pc-pill-btn nodrag ${meta.pinMode === 'pinned' ? 'is-active' : ''}`}
+            data-testid={`pin-mode-btn-${node.id}`}
+            title={meta.pinMode === 'pinned' ? (zh ? '已锁定到指定 sha256（点击切回跟随最新）' : 'Pinned sha256 (click for latest)') : (zh ? '跟随最新版（点击锁定当前 sha256）' : 'Following latest (click to pin)')}
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              onTogglePinMode();
+            }}
+          >
+            {meta.pinMode === 'pinned' ? '📌' : '↻'}
+          </button>
+        )}
+        {meta?.targetNode && meta.targetNode !== 'local' && (
+          <span className="pc-pill" title={meta.targetNode}>{meta.targetNode}</span>
+        )}
         {gate && (
           <span className="pc-pill pc-pill-gate" title={`Gate ${gate}`}>
             G{gate}
@@ -576,9 +600,17 @@ function CardHeader({
             9:16
           </button>
         )}
+        {meta?.runState === 'running' && (
+          <span className="pc-pill pc-pill-proposal">{zh ? '运行中…' : 'Running…'}</span>
+        )}
         {meta?.runState === 'stale' && (
           <span className="pc-pill pc-pill-stale" title={zh ? '上游依赖已变更，建议重跑' : 'Upstream changed; rerun suggested'}>
             {zh ? '待更新' : 'Stale'}
+          </span>
+        )}
+        {meta?.upstreamChangedWhileLocked && meta.locked && (
+          <span className="pc-pill pc-pill-stale" title={zh ? '上游已变（已锁定跳过）' : 'Upstream changed (locked, skipped)'}>
+            {zh ? '上游已变(锁)' : 'Changed(locked)'}
           </span>
         )}
         {meta?.proposal?.kind === 'create' && (
@@ -683,8 +715,18 @@ export const FileCardNode: React.FC<NodeProps<CanvasFlowNode>> = ({ data, select
     data.workspaceAssetBase,
   );
 
+  const posterUrl = node['x-pi']?.poster ? buildWorkspaceAssetUrl(data.workspaceAssetBase, node['x-pi'].poster) : null;
+
   return (
-    <div className={cardClassName(node, selected)} data-node-id={node.id}>
+    <div
+      className={cardClassName(node, selected)}
+      data-node-id={node.id}
+      onDoubleClick={(e) => {
+        if (!node.file || !data.callbacks.onOpenResource) return;
+        e.stopPropagation();
+        data.callbacks.onOpenResource(node);
+      }}
+    >
       <NodeResizer isVisible={selected} minWidth={200} minHeight={120} color="var(--pc-accent)" />
       <FourSideHandles />
       <CardHeader
@@ -692,9 +734,13 @@ export const FileCardNode: React.FC<NodeProps<CanvasFlowNode>> = ({ data, select
         locale={data.locale}
         safeZoneActive={data.safeZoneActive}
         onToggleSafeZone={() => data.callbacks.onToggleSafeZone(node.id)}
+        onTogglePinMode={data.callbacks.onTogglePinMode ? () => data.callbacks.onTogglePinMode!(node.id) : undefined}
       />
       <div className="pc-media-wrap nowheel">
         <div className="pc-media-stage">
+          {mediaKind === 'file' && posterUrl && (
+            <img src={posterUrl} alt={nodeDisplayName(node)} className="pc-media-img" draggable={false} />
+          )}
           {mediaKind === 'image' && asset?.url && (
             <img
               src={asset.url}

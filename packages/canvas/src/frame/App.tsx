@@ -3,6 +3,15 @@
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  parseHostedFileContentId,
+  type AssetsListResult,
+  type HostedViewMount,
+  type PeerAdapterPeer,
+  type WorkflowJobView,
+  type WorkspaceAssetSnapshot,
+  type WorkspaceAssetView,
+} from '@chengzhiyi/pi-web-protocol';
+import {
   Background,
   BackgroundVariant,
   ConnectionMode,
@@ -44,6 +53,7 @@ import {
 } from '../contract/types.ts';
 import type { WorkspaceCanvasEntry, WorkspaceCanvasListResult } from '../runtime/files.ts';
 import { AnimaticPlayer } from './AnimaticPlayer.tsx';
+import { ASSET_DRAG_MIME, AssetDrawer } from './AssetDrawer.tsx';
 import {
   applyThemeTokens,
   downloadBlob,
@@ -54,6 +64,7 @@ import {
   lifecycle,
   notifyHost,
   openHostPanel,
+  openHostResource,
   reportHostContext,
   reportHostPointerActivity,
   sendHostMessage,
@@ -161,8 +172,15 @@ function fileToBase64(file: File): Promise<string> {
   });
 }
 
+function resolveMountFilePath(mount?: HostedViewMount | null): string | null {
+  if (!mount || mount.kind !== 'editor') return null;
+  if (typeof mount.filePath === 'string' && mount.filePath.trim()) return mount.filePath.trim();
+  return parseHostedFileContentId(mount.contentId);
+}
+
 function resolveMountCanvasId(contentId?: string): string | undefined {
   if (!contentId || contentId === 'workspace') return undefined;
+  if (parseHostedFileContentId(contentId)) return undefined;
   const stripped = stripCanvasAliasPrefix(contentId);
   return stripped && stripped !== 'workspace' ? stripped : undefined;
 }
@@ -195,6 +213,12 @@ function CanvasInner() {
   const [selectedEdgeIds, setSelectedEdgeIds] = useState<string[]>([]);
   const [safeZoneNodeIds, setSafeZoneNodeIds] = useState<Set<string>>(() => new Set());
   const [showJson, setShowJson] = useState(false);
+  const [showAssetDrawer, setShowAssetDrawer] = useState(false);
+  const [workspaceAssets, setWorkspaceAssets] = useState<WorkspaceAssetView[]>([]);
+  const [assetSnapshots, setAssetSnapshots] = useState<WorkspaceAssetSnapshot[]>([]);
+  const [assetsLoading, setAssetsLoading] = useState(false);
+  const [peers, setPeers] = useState<PeerAdapterPeer[]>([{ nodeId: 'local', name: 'Local', online: true, local: true, tags: ['local'], linkType: 'local', rttMs: 0 }]);
+  const [activeJobProgress, setActiveJobProgress] = useState<Record<string, WorkflowJobView>>({});
   const [showNewMenu, setShowNewMenu] = useState(false);
   const [showFourGateBar, setShowFourGateBar] = useState<boolean | null>(null);
   const [showAnimatic, setShowAnimatic] = useState(false);
@@ -227,8 +251,54 @@ function CanvasInner() {
   const locale = hostState.mount?.locale ?? 'zh';
   const zh = locale === 'zh';
   const workspaceAssetBase = hostState.mount?.workspaceAssetBase;
+  const mountFocusNodeId = hostState.mount?.focusNodeId;
 
   useEffect(() => subscribeHost(() => setHostTick((v) => v + 1)), []);
+
+  // Restore focus to target node when returning via host "Return to Canvas" breadcrumb
+  useEffect(() => {
+    if (!mountFocusNodeId || !draft) return;
+    const node = draft.document.nodes.find((n) => n.id === mountFocusNodeId);
+    if (!node) return;
+    setSelectedNodeIds([node.id]);
+    try {
+      void rf.setCenter(node.x + node.width / 2, node.y + node.height / 2, { zoom: 1, duration: 240 });
+    } catch {
+      /* ignore if viewport not ready */
+    }
+  }, [mountFocusNodeId, draft?.id, rf]);
+
+  // Refresh workspace asset index & peers when hosted canvas becomes active
+  const refreshWorkspaceAssets = useCallback(async (syncStale = false) => {
+    if (!isHosted) return;
+    setAssetsLoading(true);
+    try {
+      if (syncStale && draftRef.current) {
+        const res = await invokeAction<{ canvas: ClientDraft; manifest: AssetsListResult }>('assets_sync_stale', { canvasId: draftRef.current.id });
+        if (res.canvas) setDraft(res.canvas);
+        if (res.manifest) {
+          setWorkspaceAssets(res.manifest.assets ?? []);
+          setAssetSnapshots(res.manifest.snapshots ?? []);
+        }
+      } else {
+        const res = await invokeAction<AssetsListResult>('assets_list', {});
+        setWorkspaceAssets(res.assets ?? []);
+        setAssetSnapshots(res.snapshots ?? []);
+      }
+    } catch {
+      /* Host without workspace.assets degrades silently */
+    } finally {
+      setAssetsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isHosted || !draft?.id) return;
+    void refreshWorkspaceAssets(true);
+    void invokeAction<{ peers: PeerAdapterPeer[] }>('workflow_list_peers', {})
+      .then((res) => { if (Array.isArray(res.peers) && res.peers.length) setPeers(res.peers); })
+      .catch(() => {});
+  }, [draft?.id, refreshWorkspaceAssets]);
 
   // Forward Mod+J to host composer toggle and canvas clicks to pointerActivity
   useEffect(() => {
@@ -334,6 +404,19 @@ function CanvasInner() {
     [rf],
   );
 
+  const openMountedFile = useCallback(
+    async (filePath: string) => {
+      if (!isHosted) return;
+      const res = await invokeAction<{ canvas: ClientDraft; canvases: DraftSummary[] }>('open_file', { path: filePath });
+      dirtyDocRef.current = null;
+      setDraft(res.canvas);
+      setCanvases(res.canvases);
+      setSelectedNodeIds([]);
+      requestAnimationFrame(() => rf.fitView({ padding: 0.16, duration: 220 }));
+    },
+    [rf],
+  );
+
   // Register hosted lifecycle hooks & initial load
   useEffect(() => {
     lifecycle.flush = flushSync;
@@ -344,6 +427,16 @@ function CanvasInner() {
     lifecycle.onMountChange = (mount) => {
       applyThemeTokens(mount);
       if (mount.kind === 'controller' || mount.visible === false) return;
+      const explicitFile = resolveMountFilePath(mount);
+      if (explicitFile) {
+        if (draftRef.current?.workspacePath !== explicitFile) {
+          void flushSync()
+            .catch(() => undefined)
+            .then(() => openMountedFile(explicitFile))
+            .catch((err) => notifyHost(String(err), 'error'));
+        }
+        return;
+      }
       const explicitId = resolveMountCanvasId(mount.contentId);
       if (explicitId) {
         void flushSync()
@@ -358,10 +451,15 @@ function CanvasInner() {
     };
     if (!initialLoadedRef.current && isHosted && hostState.connected && hostState.mount?.kind !== 'controller') {
       initialLoadedRef.current = true;
-      const targetId = resolveMountCanvasId(hostState.mount?.contentId);
-      void loadCanvas(targetId).catch((err) => notifyHost(String(err), 'error'));
+      const targetFile = resolveMountFilePath(hostState.mount);
+      if (targetFile) {
+        void openMountedFile(targetFile).catch((err) => notifyHost(String(err), 'error'));
+      } else {
+        const targetId = resolveMountCanvasId(hostState.mount?.contentId);
+        void loadCanvas(targetId).catch((err) => notifyHost(String(err), 'error'));
+      }
     }
-  }, [flushSync, loadCanvas]);
+  }, [flushSync, loadCanvas, openMountedFile]);
 
   // Gentle background refresh to reflect Agent `canvas_patch` updates while idle
   useEffect(() => {
@@ -491,8 +589,49 @@ function CanvasInner() {
       onOpenPanel: (kind, contentId, title) => {
         void handleOpenPanel(kind, contentId, title);
       },
+      onOpenResource: (node) => {
+        if (!draftRef.current || !node.file) return;
+        const d = draftRef.current;
+        const returnContentId = d.workspacePath ? `file:${d.workspacePath}` : d.id;
+        const matchedAsset = workspaceAssets.find((a) => a.path === node.file || (node['x-pi']?.assetId && a.assetId === node['x-pi'].assetId));
+        void openHostResource({
+          path: node.file,
+          ...(node.subpath ? { subpath: node.subpath } : {}),
+          ...(node['x-pi']?.pluginHint ? { pluginHint: node['x-pi'].pluginHint } : {}),
+          ...(matchedAsset?.origin.kind === 'remote' ? { ownerNode: matchedAsset.origin.ownerNode } : {}),
+          returnTo: {
+            kind: 'editor',
+            contentId: returnContentId,
+            title: d.title || 'Canvas',
+            focusNodeId: node.id,
+          },
+        });
+      },
+      onTogglePinMode: (nodeId) => {
+        mutateDocument((doc) => ({
+          ...doc,
+          nodes: doc.nodes.map((n) => {
+            if (n.id !== nodeId) return n;
+            const meta = n['x-pi'] ?? {};
+            const nextPin = meta.pinMode === 'pinned' ? 'latest' : 'pinned';
+            const pinnedSha256 = nextPin === 'pinned'
+              ? (meta.observedSha256 && /^[a-f0-9]{64}$/.test(meta.observedSha256)
+                ? meta.observedSha256
+                : workspaceAssets.find((a) => a.assetId === meta.assetId || (n.type === 'file' && a.path === n.file))?.sha256)
+              : undefined;
+            return {
+              ...n,
+              'x-pi': {
+                ...meta,
+                pinMode: nextPin,
+                ...(pinnedSha256 ? { pinnedSha256 } : { pinnedSha256: undefined }),
+              },
+            };
+          }),
+        }));
+      },
     }),
-    [handleOpenPanel, handleResolveProposal, handleToggleSafeZone, mutateDocument],
+    [handleOpenPanel, handleResolveProposal, handleToggleSafeZone, mutateDocument, workspaceAssets],
   );
 
   const selectedNodeSet = useMemo(() => new Set(selectedNodeIds), [selectedNodeIds]);
@@ -857,12 +996,106 @@ function CanvasInner() {
     }));
   };
 
+  const handleInsertAssetRef = useCallback((asset: WorkspaceAssetView, pinMode: 'latest' | 'pinned', coords?: { x: number; y: number }) => {
+    const pos = coords ?? { x: 120 + Math.round(Math.random() * 80), y: 120 + Math.round(Math.random() * 80) };
+    const id = `ref-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    mutateDocument((doc) => ({
+      ...doc,
+      nodes: [
+        ...doc.nodes,
+        {
+          id,
+          type: 'file',
+          file: asset.path,
+          x: Math.round(pos.x),
+          y: Math.round(pos.y),
+          width: 280,
+          height: 185,
+          color: '3',
+          'x-pi': {
+            title: asset.title,
+            role: 'asset-ref',
+            assetId: asset.assetId,
+            pinMode,
+            ...(pinMode === 'pinned' ? { pinnedSha256: asset.sha256 } : {}),
+            observedSha256: asset.sha256,
+            ...(asset.proxyPosterUrl ? { poster: asset.proxyPosterUrl } : {}),
+            locked: true,
+          },
+        },
+      ],
+    }));
+    setSelectedNodeIds([id]);
+  }, [mutateDocument]);
+
+  const handleDispatchNodeJob = useCallback(async (node: CanvasNode) => {
+    if (!draft || !isHosted) return;
+    await flushSync();
+    try {
+      const res = await invokeAction<{ job: WorkflowJobView; canvas?: ClientDraft }>('workflow_dispatch_job', {
+        canvasId: draft.id,
+        nodeId: node.id,
+        targetNode: node['x-pi']?.targetNode ?? 'local',
+      });
+      if (res.canvas) setDraft(res.canvas);
+      setActiveJobProgress((prev) => ({ ...prev, [node.id]: res.job }));
+      void notifyHost(zh ? `已派发后台任务 (${res.job.targetNode})` : `Dispatched job on ${res.job.targetNode}`);
+      const jobId = res.job.jobId;
+      const poll = async () => {
+        for (let i = 0; i < 120; i += 1) {
+          await new Promise((r) => setTimeout(r, 1500));
+          const st = await invokeAction<{ job: WorkflowJobView; canvas?: ClientDraft }>('workflow_job_status', {
+            canvasId: draft.id,
+            nodeId: node.id,
+            jobId,
+          });
+          setActiveJobProgress((prev) => ({ ...prev, [node.id]: st.job }));
+          if (st.canvas) setDraft(st.canvas);
+          if (st.job.state === 'done' || st.job.state === 'failed' || st.job.state === 'cancelled') {
+            void refreshWorkspaceAssets(true);
+            break;
+          }
+        }
+      };
+      void poll().catch(() => {});
+    } catch (error) {
+      void notifyHost(error instanceof Error ? error.message : String(error), 'error');
+    }
+  }, [draft, flushSync, refreshWorkspaceAssets, zh]);
+
+  const handleCreateSnapshot = useCallback(async (note: string) => {
+    try {
+      await invokeAction('assets_snapshot', { note });
+      await refreshWorkspaceAssets(false);
+      void notifyHost(zh ? `已创建工作区快照：${note}` : `Created snapshot: ${note}`);
+    } catch (error) {
+      void notifyHost(error instanceof Error ? error.message : String(error), 'error');
+    }
+  }, [refreshWorkspaceAssets, zh]);
+
+  const handleRollbackSnapshot = useCallback(async (snapshotId: string) => {
+    try {
+      const lockedPaths = (draft?.document.nodes ?? [])
+        .filter((n): n is Extract<CanvasNode, { type: 'file' }> => n.type === 'file' && Boolean(n['x-pi']?.locked) && Boolean(n.file))
+        .map((n) => n.file);
+      await invokeAction('assets_rollback', { snapshotId, preservePaths: lockedPaths });
+      await refreshWorkspaceAssets(true);
+      void notifyHost(zh ? '已从本地 CAS 回滚快照（已锁定节点受保护）' : 'Rolled back snapshot from local CAS (locked nodes preserved)');
+    } catch (error) {
+      void notifyHost(error instanceof Error ? error.message : String(error), 'error');
+    }
+  }, [draft, refreshWorkspaceAssets, zh]);
+
   const handleAgentRerunSelected = async () => {
     if (!draft || selectedNodeIds.length === 0) return;
     await flushSync();
     const targetId = selectedNodeIds[0]!;
     const target = draft.document.nodes.find((n) => n.id === targetId);
     if (!target) return;
+    if (target['x-pi']?.runMode === 'job' && target['x-pi']?.jobSpec) {
+      await handleDispatchNodeJob(target);
+      return;
+    }
     const upstream = getUpstreamContext(draft.document, targetId);
     const upstreamDesc =
       upstream.length > 0
@@ -1035,6 +1268,22 @@ function CanvasInner() {
                 <button
                   type="button"
                   className="pc-menu-item"
+                  data-testid="new-tpl-generic"
+                  onClick={() => void handleNewCanvas('generic-pipeline')}
+                >
+                  {zh ? '通用多插件工作流模板' : 'Generic Workflow Pipeline'}
+                </button>
+                <button
+                  type="button"
+                  className="pc-menu-item"
+                  data-testid="new-tpl-story-video"
+                  onClick={() => void handleNewCanvas('story-excalidraw-3d-video')}
+                >
+                  {zh ? '故事 → 分镜 → 3D → 视频模板' : 'Story → Excalidraw → 3D → Video'}
+                </button>
+                <button
+                  type="button"
+                  className="pc-menu-item"
                   data-testid="new-tpl-research"
                   onClick={() => void handleNewCanvas('research')}
                 >
@@ -1064,6 +1313,19 @@ function CanvasInner() {
         </div>
 
         <div className="pc-topbar-right">
+          <button
+            type="button"
+            className={`pc-btn ${showAssetDrawer ? 'pc-btn-subtle is-active-btn' : ''}`}
+            data-testid="toggle-asset-drawer-btn"
+            onClick={() => {
+              const next = !showAssetDrawer;
+              setShowAssetDrawer(next);
+              if (next) void refreshWorkspaceAssets(true);
+            }}
+            title={zh ? '打开左侧工作区资产库与无 Git 快照' : 'Toggle Workspace Assets & Snapshots drawer'}
+          >
+            {zh ? '资产库' : 'Assets'}
+          </button>
           <button
             type="button"
             className={`pc-btn ${gateBarVisible ? 'pc-btn-subtle is-active-btn' : ''}`}
@@ -1237,10 +1499,24 @@ function CanvasInner() {
       )}
 
       <div className="pc-main">
+        {showAssetDrawer && (
+          <AssetDrawer
+            assets={workspaceAssets}
+            snapshots={assetSnapshots}
+            loading={assetsLoading}
+            locale={locale}
+            workspaceAssetBase={workspaceAssetBase}
+            onRefresh={() => void refreshWorkspaceAssets(true)}
+            onInsertAssetRef={(asset, pinMode) => handleInsertAssetRef(asset, pinMode)}
+            onCreateSnapshot={(note) => void handleCreateSnapshot(note)}
+            onRollbackSnapshot={(snapshotId) => void handleRollbackSnapshot(snapshotId)}
+            onClose={() => setShowAssetDrawer(false)}
+          />
+        )}
         <div
           className={`pc-canvas-wrap ${dragOver ? 'is-dragover' : ''}`}
           onDragOver={(e) => {
-            if (e.dataTransfer.types.includes('Files')) {
+            if (e.dataTransfer.types.includes('Files') || e.dataTransfer.types.includes(ASSET_DRAG_MIME)) {
               e.preventDefault();
               setDragOver(true);
             }
@@ -1249,6 +1525,17 @@ function CanvasInner() {
           onDrop={(e) => {
             e.preventDefault();
             setDragOver(false);
+            const rawAsset = e.dataTransfer.getData(ASSET_DRAG_MIME);
+            if (rawAsset) {
+              try {
+                const parsed = JSON.parse(rawAsset) as WorkspaceAssetView;
+                const pos = rf.screenToFlowPosition({ x: e.clientX, y: e.clientY });
+                handleInsertAssetRef(parsed, 'latest', pos);
+              } catch {
+                /* ignore malformed drag payload */
+              }
+              return;
+            }
             if (e.dataTransfer.files?.length) {
               void importFilesAt(e.dataTransfer.files, e.clientX, e.clientY);
             }
@@ -1308,8 +1595,43 @@ function CanvasInner() {
                   <button type="button" className="pc-btn" onClick={() => void handleToggleLock()}>
                     {allLocked ? (zh ? '🔓 解锁' : 'Unlock') : (zh ? '🔒 锁定防覆盖' : 'Lock')}
                   </button>
+                  {selectedNodes.length === 1 && selectedNodes[0]?.type === 'file' && selectedNodes[0].file && (
+                    <button
+                      type="button"
+                      className="pc-btn"
+                      data-testid="open-node-editor-btn"
+                      onClick={() => callbacks.onOpenResource?.(selectedNodes[0] as Extract<CanvasNode, { type: 'file' }>)}
+                    >
+                      {zh ? '进入编辑 ↗' : 'Edit ↗'}
+                    </button>
+                  )}
+                  {selectedNodes.length === 1 && peers.length > 1 && selectedNodes[0]?.['x-pi']?.runMode === 'job' && (
+                    <select
+                      className="pc-select"
+                      data-testid="target-node-select"
+                      value={selectedNodes[0]['x-pi']?.targetNode ?? 'local'}
+                      onChange={(e) => {
+                        const nextTarget = e.target.value;
+                        const id = selectedNodes[0]!.id;
+                        mutateDocument((doc) => ({
+                          ...doc,
+                          nodes: doc.nodes.map((n) => (n.id === id ? { ...n, 'x-pi': { ...(n['x-pi'] ?? {}), targetNode: nextTarget } } : n)),
+                        }));
+                      }}
+                    >
+                      {peers.map((p) => (
+                        <option key={p.nodeId} value={p.nodeId}>
+                          {p.name}{p.linkType && p.linkType !== 'local' ? ` (${p.linkType}${p.rttMs != null ? ` ${p.rttMs}ms` : ''})` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  )}
                   <button type="button" className="pc-btn pc-btn-primary" onClick={() => void handleAgentRerunSelected()}>
-                    {zh ? '▶ 让 Agent 生成 / 重跑' : '▶ Agent Generate'}
+                    {selectedNodes.length === 1 && selectedNodes[0]?.['x-pi']?.runMode === 'job'
+                      ? (activeJobProgress[selectedNodes[0].id]?.state === 'running'
+                        ? (zh ? '⏳ 后台运行中…' : '⏳ Running…')
+                        : (zh ? '⚡ 运行后台 Job' : '⚡ Run Job'))
+                      : (zh ? '▶ 让 Agent 生成 / 重跑' : '▶ Agent Generate')}
                   </button>
                   <button type="button" className="pc-btn" onClick={() => void handleAskInComposer()}>
                     {zh ? '带入对话 ↗' : 'Ask in Chat ↗'}

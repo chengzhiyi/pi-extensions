@@ -9,9 +9,17 @@ export const MAX_EDGES = 1200;
 export type CanvasSide = 'top' | 'right' | 'bottom' | 'left';
 export type CanvasEndStyle = 'none' | 'arrow';
 export type CanvasNodeType = 'text' | 'file' | 'link' | 'group';
-export type PiCanvasNodeRole = 'note' | 'script' | 'asset-ref' | 'shot' | 'code' | 'output';
+export type PiCanvasNodeRole = 'step' | 'note' | 'script' | 'asset-ref' | 'shot' | 'code' | 'output';
 export type PiCanvasRunState = 'idle' | 'queued' | 'running' | 'stale';
+export type PiCanvasRunMode = 'agent' | 'job';
+export type PiCanvasPinMode = 'latest' | 'pinned';
 export type PiCanvasEdgeSemantic = 'reference' | 'flow' | 'derived';
+
+export interface PiCanvasJobSpec {
+  pluginId: string;
+  action: string;
+  params?: Record<string, unknown>;
+}
 export type MediaKind = 'image' | 'video' | 'audio' | 'markdown' | 'file';
 export type PiCanvasGate = 1 | 2 | 3 | 4;
 export type PiCanvasGateReviewStatus = 'pending' | 'pass' | 'revise';
@@ -50,6 +58,19 @@ export interface PiCanvasNodeMeta {
   runState?: PiCanvasRunState;
   poster?: string;
   proposal?: PiCanvasProposal;
+  /** Generic workflow & asset orchestration fields (v2). */
+  pluginHint?: string;
+  runMode?: PiCanvasRunMode;
+  jobSpec?: PiCanvasJobSpec;
+  targetNode?: string;
+  activeJobId?: string;
+  assetId?: string;
+  pinMode?: PiCanvasPinMode;
+  pinnedSha256?: string;
+  observedSha256?: string;
+  upstreamDigest?: string;
+  upstreamChangedWhileLocked?: boolean;
+  templateMeta?: Record<string, unknown>;
   gate?: PiCanvasGate;
   gateReview?: PiCanvasGateReview;
   /** Unified 4-plugin production link fields (pi-docs <-> pi-canvas <-> pi-3d <-> pi-video). */
@@ -114,14 +135,22 @@ export interface CanvasEdge {
   'x-pi'?: PiCanvasEdgeMeta;
 }
 
+export type PiCanvasTemplateName =
+  | 'blank'
+  | 'generic-pipeline'
+  | 'story-excalidraw-3d-video'
+  | 'research'
+  | 'storyboard';
+
 export interface CanvasDocument {
   nodes: CanvasNode[];
   edges: CanvasEdge[];
   'x-pi'?: {
-    version: 1;
+    version: 1 | 2;
     title?: string;
-    template?: 'blank' | 'research' | 'storyboard';
+    template?: PiCanvasTemplateName;
     requireConfirmNew?: boolean;
+    assetManifestPath?: string;
     productionManifestPath?: string;
   };
 }
@@ -173,8 +202,11 @@ export function finiteNumber(value: unknown, fallback: number, min = -100_000, m
 
 const VALID_SIDES = new Set<CanvasSide>(['top', 'right', 'bottom', 'left']);
 const VALID_ENDS = new Set<CanvasEndStyle>(['none', 'arrow']);
-const VALID_ROLES = new Set<PiCanvasNodeRole>(['note', 'script', 'asset-ref', 'shot', 'code', 'output']);
+const VALID_ROLES = new Set<PiCanvasNodeRole>(['step', 'note', 'script', 'asset-ref', 'shot', 'code', 'output']);
 const VALID_RUN_STATES = new Set<PiCanvasRunState>(['idle', 'queued', 'running', 'stale']);
+const VALID_RUN_MODES = new Set<PiCanvasRunMode>(['agent', 'job']);
+const VALID_PIN_MODES = new Set<PiCanvasPinMode>(['latest', 'pinned']);
+const VALID_TEMPLATES = new Set<PiCanvasTemplateName>(['blank', 'generic-pipeline', 'story-excalidraw-3d-video', 'research', 'storyboard']);
 const VALID_SEMANTICS = new Set<PiCanvasEdgeSemantic>(['reference', 'flow', 'derived']);
 const VALID_GATES = new Set<PiCanvasGate>([1, 2, 3, 4]);
 const VALID_GATE_STATUSES = new Set<PiCanvasGateReviewStatus>(['pending', 'pass', 'revise']);
@@ -286,6 +318,24 @@ export function normalizeNodeMeta(raw: unknown): PiCanvasNodeMeta | undefined {
   if (typeof raw.prompt === 'string' && raw.prompt.trim()) meta.prompt = raw.prompt.slice(0, 4000);
   if (typeof raw.runState === 'string' && VALID_RUN_STATES.has(raw.runState as PiCanvasRunState)) meta.runState = raw.runState as PiCanvasRunState;
   if (typeof raw.poster === 'string' && raw.poster.trim()) meta.poster = raw.poster.trim().slice(0, 1024);
+  if (typeof raw.pluginHint === 'string' && raw.pluginHint.trim()) meta.pluginHint = raw.pluginHint.trim().slice(0, 160);
+  if (typeof raw.runMode === 'string' && VALID_RUN_MODES.has(raw.runMode as PiCanvasRunMode)) meta.runMode = raw.runMode as PiCanvasRunMode;
+  if (isRecord(raw.jobSpec) && typeof raw.jobSpec.pluginId === 'string' && raw.jobSpec.pluginId.trim() && typeof raw.jobSpec.action === 'string' && raw.jobSpec.action.trim()) {
+    meta.jobSpec = {
+      pluginId: raw.jobSpec.pluginId.trim().slice(0, 160),
+      action: raw.jobSpec.action.trim().slice(0, 80),
+      ...(isRecord(raw.jobSpec.params) ? { params: raw.jobSpec.params } : {}),
+    };
+  }
+  if (typeof raw.targetNode === 'string' && raw.targetNode.trim()) meta.targetNode = raw.targetNode.trim().slice(0, 128);
+  if (typeof raw.activeJobId === 'string' && raw.activeJobId.trim()) meta.activeJobId = raw.activeJobId.trim().slice(0, 128);
+  if (typeof raw.assetId === 'string' && raw.assetId.trim()) meta.assetId = raw.assetId.trim().slice(0, 160);
+  if (typeof raw.pinMode === 'string' && VALID_PIN_MODES.has(raw.pinMode as PiCanvasPinMode)) meta.pinMode = raw.pinMode as PiCanvasPinMode;
+  if (typeof raw.pinnedSha256 === 'string' && /^[a-f0-9]{64}$/.test(raw.pinnedSha256.trim())) meta.pinnedSha256 = raw.pinnedSha256.trim();
+  if (typeof raw.observedSha256 === 'string' && raw.observedSha256.trim()) meta.observedSha256 = raw.observedSha256.trim().slice(0, 128);
+  if (typeof raw.upstreamDigest === 'string' && raw.upstreamDigest.trim()) meta.upstreamDigest = raw.upstreamDigest.trim().slice(0, 128);
+  if (typeof raw.upstreamChangedWhileLocked === 'boolean') meta.upstreamChangedWhileLocked = raw.upstreamChangedWhileLocked;
+  if (isRecord(raw.templateMeta)) meta.templateMeta = raw.templateMeta;
   const proposal = normalizeProposal(raw.proposal);
   if (proposal) meta.proposal = proposal;
   if (typeof raw.gate === 'number' && VALID_GATES.has(raw.gate as PiCanvasGate)) meta.gate = raw.gate as PiCanvasGate;
@@ -397,15 +447,18 @@ export function normalizeCanvas(raw: unknown): CanvasDocument {
   }
   const doc: CanvasDocument = { nodes, edges };
   if (isRecord(raw['x-pi'])) {
-    const template = raw['x-pi'].template === 'blank' || raw['x-pi'].template === 'research' || raw['x-pi'].template === 'storyboard'
-      ? raw['x-pi'].template
+    const rawTpl = typeof raw['x-pi'].template === 'string' && VALID_TEMPLATES.has(raw['x-pi'].template as PiCanvasTemplateName)
+      ? (raw['x-pi'].template as PiCanvasTemplateName)
       : undefined;
+    const version = raw['x-pi'].version === 2 ? 2 : 1;
+    const assetManifestPath = normalizeRelativeLinkPath(raw['x-pi'].assetManifestPath);
     const productionManifestPath = normalizeRelativeLinkPath(raw['x-pi'].productionManifestPath);
     doc['x-pi'] = {
-      version: 1,
+      version,
       ...(typeof raw['x-pi'].title === 'string' && raw['x-pi'].title.trim() ? { title: raw['x-pi'].title.trim().slice(0, 160) } : {}),
-      ...(template ? { template } : {}),
+      ...(rawTpl ? { template: rawTpl } : {}),
       ...(typeof raw['x-pi'].requireConfirmNew === 'boolean' ? { requireConfirmNew: raw['x-pi'].requireConfirmNew } : {}),
+      ...(assetManifestPath ? { assetManifestPath } : {}),
       ...(productionManifestPath ? { productionManifestPath } : {}),
     };
   }

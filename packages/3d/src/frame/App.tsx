@@ -6,6 +6,7 @@
  * - Interactive 3D Axis Gizmo, collapsible Outliner/Inspector/Timeline, HD PNG & deterministic `pi-video` export
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { parseHostedFileContentId } from '@chengzhiyi/pi-web-protocol';
 import { setCameraLock, setObjectLock } from '../contract/merge.ts';
 import type { WorkspaceAssetCategory, WorkspaceAssetEntry } from '../contract/paths.ts';
 import {
@@ -622,8 +623,15 @@ const PRIMITIVE_DEFAULTS: Record<
   },
 };
 
+function extractEditorFilePath(m: ExtendedHostedViewMount | null | undefined): string | null {
+  if (!m || m.kind !== 'editor') return null;
+  if (typeof m.filePath === 'string' && m.filePath.trim()) return m.filePath.trim();
+  return parseHostedFileContentId(m.contentId);
+}
+
 function extractEditorSceneId(m: ExtendedHostedViewMount | null | undefined): string | null {
   if (!m || m.kind !== 'editor' || !m.contentId) return null;
+  if (extractEditorFilePath(m)) return null;
   const id = m.contentId.replace(/^scene3d:/, '').trim();
   return id || null;
 }
@@ -1071,14 +1079,40 @@ export function App() {
     [showToast],
   );
 
+  const openedMountFileRef = useRef<string | null>(null);
+
+  const openMountedFile = useCallback(
+    async (filePath: string) => {
+      if (!isHosted) return;
+      try {
+        const loaded = await invokeAction<Scene3DRecord>('open_file', { path: filePath });
+        openedMountFileRef.current = filePath;
+        setRecord(loaded);
+        recordRef.current = loaded;
+        engineRef.current?.setSceneWorkspacePath(loaded.workspacePath ?? filePath);
+        engineRef.current?.applyDocument(loaded.scene, false);
+        const after = await invokeAction<{ focusedId: string | null; scenes: Scene3DSummary[] }>('list', {});
+        setSummaries(after.scenes);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), true);
+      }
+    },
+    [showToast],
+  );
+
   const refreshList = useCallback(
     async (createBlankIfEmpty = false) => {
       if (!isHosted) return;
       try {
+        const requestedFile = extractEditorFilePath(hostState.mount);
+        if (requestedFile && openedMountFileRef.current !== requestedFile) {
+          await openMountedFile(requestedFile);
+          return;
+        }
         const res = await invokeAction<{ focusedId: string | null; scenes: Scene3DSummary[] }>('list', {});
         setSummaries(res.scenes);
         const requestedId = extractEditorSceneId(hostState.mount);
-        const targetId = requestedId || res.focusedId || res.scenes[0]?.sceneId || null;
+        const targetId = requestedId || (requestedFile ? recordRef.current?.sceneId : null) || res.focusedId || res.scenes[0]?.sceneId || null;
 
         if (!targetId && createBlankIfEmpty) {
           const created = await invokeAction<Scene3DRecord>('new', { preset: 'blank' });
@@ -1106,7 +1140,7 @@ export function App() {
         showToast(err instanceof Error ? err.message : String(err), true);
       }
     },
-    [loadScene, showToast],
+    [loadScene, openMountedFile, showToast],
   );
 
   // Subscribe to hosted mount lifecycle
@@ -1116,6 +1150,11 @@ export function App() {
     });
     lifecycle.onMountChange = (nextMount) => {
       setMount({ ...nextMount });
+      const targetFile = extractEditorFilePath(nextMount);
+      if (targetFile && openedMountFileRef.current !== targetFile) {
+        void openMountedFile(targetFile);
+        return;
+      }
       const targetId = extractEditorSceneId(nextMount);
       if (targetId && targetId !== recordRef.current?.sceneId) {
         void loadScene(targetId, true);
@@ -1136,7 +1175,7 @@ export function App() {
     return () => {
       unsub();
     };
-  }, [loadScene, refreshList]);
+  }, [loadScene, openMountedFile, refreshList]);
 
   // Poll for Agent-driven scene updates (scene3d_create / scene3d_patch) while visible
   useEffect(() => {

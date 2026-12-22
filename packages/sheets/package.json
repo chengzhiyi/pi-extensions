@@ -39,6 +39,7 @@
       "state",
       "workspace",
       "workspace.binary",
+      "workspace.assets",
       "panels",
       "messages"
     ],
@@ -77,7 +78,24 @@
         "prefix": "sheet:",
         "kind": "editor",
         "title": "Sheets"
-      }
+      },
+      "fileHandlers": [
+        {
+          "extensions": [
+            ".pisheet",
+            ".xlsx"
+          ],
+          "mode": "default",
+          "panelKind": "editor"
+        },
+        {
+          "extensions": [
+            ".csv"
+          ],
+          "mode": "option",
+          "panelKind": "editor"
+        }
+      ]
     },
     "browser": {
       "allow": [

@@ -4,7 +4,7 @@
  * Supports relative-to-scene `.pi3d` resolution (strictly inside workspace root) with
  * workspace-root fallback. All path checks fail closed before broker IPC.
  */
-import type { HostedBroker } from '@chengzhiyi/pi-web-protocol';
+import { reportPosterBestEffort, type HostedBroker } from '@chengzhiyi/pi-web-protocol';
 import {
   classifyWorkspaceAssetCategory,
   resolveSceneAssetCandidates,
@@ -128,6 +128,13 @@ export interface ListWorkspaceAssetsResult {
   entries: WorkspaceAssetEntry[];
 }
 
+export interface ScenePosterInput {
+  mime: 'image/webp' | 'image/png';
+  dataBase64: string;
+  width: number;
+  height: number;
+}
+
 export interface SceneWorkspaceIO {
   readScene(path: unknown): Promise<{
     scene: Scene3DDocument;
@@ -136,7 +143,7 @@ export interface SceneWorkspaceIO {
     hash: string;
     path: string;
   }>;
-  saveScene(path: unknown, scene: Scene3DDocument, expectedHash: string | null, guard: () => void): Promise<{ hash: string; path: string }>;
+  saveScene(path: unknown, scene: Scene3DDocument, expectedHash: string | null, guard: () => void, poster?: ScenePosterInput): Promise<{ hash: string; path: string }>;
   readBinary(path: unknown, scenePath?: string | null): Promise<{ base64: string; bytes: number; hash: string; path: string }>;
   readAsset(path: unknown, scenePath?: string | null): Promise<{ base64: string; bytes: number; hash: string; path: string; mime: string }>;
   assetExists(path: unknown, scenePath?: string | null): Promise<boolean>;
@@ -235,7 +242,7 @@ export function createWorkspaceIO(broker: HostedBroker): SceneWorkspaceIO {
       return { hash: result.hash, path };
     },
 
-    async saveScene(rawPath, scene, expectedHash, guard) {
+    async saveScene(rawPath, scene, expectedHash, guard, poster) {
       const path = assertRelativePath(rawPath, new Set(['.pi3d']));
       const normalized = normalizeScene(scene, { basePath: path });
       const text = `${JSON.stringify(normalized, null, 2)}\n`;
@@ -248,6 +255,9 @@ export function createWorkspaceIO(broker: HostedBroker): SceneWorkspaceIO {
         text,
         expectedHash,
       })) as { hash: string };
+      if (poster && typeof poster.dataBase64 === 'string') {
+        await reportPosterBestEffort(broker, { path, sha256: result.hash, ...poster });
+      }
       return { hash: result.hash, path };
     },
 

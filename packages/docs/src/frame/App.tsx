@@ -5,6 +5,7 @@
  *  - Center Paper: Borderless Title + BlockNote Block Editor (drag handles, `/` menu, interactive tables, Shiki code blocks, image paste)
  *  - Right Review Panel: AI Red/Green Suggestions + Inline Comments with batch dispatch to Agent
  */
+import { parseHostedFileContentId } from '@chengzhiyi/pi-web-protocol';
 import {
   Blocks,
   BookOpen,
@@ -479,6 +480,24 @@ export function App() {
       setLoading(true);
       await Promise.all([refreshDocList(), refreshWorkspaceFiles()]);
       if (cancelled) return;
+      const targetFilePath = mount.kind === 'editor'
+        ? (typeof mount.filePath === 'string' && mount.filePath.trim()
+          ? mount.filePath.trim()
+          : parseHostedFileContentId(mount.contentId))
+        : null;
+      if (targetFilePath) {
+        try {
+          const payload = await invokeAction<DocReadPayload>('open', { path: targetFilePath });
+          if (cancelled) return;
+          applyServerPayload(payload, { forceContent: true });
+          await refreshDocList();
+        } catch (err) {
+          if (!cancelled) showNotice(err instanceof Error ? err.message : String(err), 'error');
+        } finally {
+          if (!cancelled) setLoading(false);
+        }
+        return;
+      }
       const targetDocId = mount.kind === 'editor' && mount.contentId ? stripDocAliasPrefix(mount.contentId) : '';
       if (targetDocId) {
         await loadDocument(targetDocId);
@@ -490,7 +509,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [mount?.kind, mount?.contentId, loadDocument, refreshDocList, refreshWorkspaceFiles]);
+  }, [mount?.kind, mount?.contentId, mount?.filePath, applyServerPayload, loadDocument, refreshDocList, refreshWorkspaceFiles, showNotice]);
 
   // Live polling so Agent doc_patch & doc_comment_reply pop in smoothly
   useEffect(() => {

@@ -1,6 +1,6 @@
 import { createRoot } from "react-dom/client";
-import type { HostedViewMount, HostedViewContribution } from "@chengzhiyi/pi-web-protocol";
-import { DiagramEditor, DiagramWorkspace, clearDownloads } from "./DiagramPanel.tsx";
+import { parseHostedFileContentId, type HostedViewMount, type HostedViewContribution } from "@chengzhiyi/pi-web-protocol";
+import { DiagramEditor, DiagramFileEditor, DiagramWorkspace, clearDownloads } from "./DiagramPanel.tsx";
 import { setGenericDownload } from "./download.ts";
 import { DiagramToolView } from "./DiagramPreview.tsx";
 import { disposeModels, flushDiagramModels, modelStatus } from "./model.ts";
@@ -20,13 +20,15 @@ const contribution: HostedViewContribution = {
   entry: {label: "Excalidraw", description: {zh: "手绘图稿", en: "Editable drawings"}, kind: "workspace"},
   panels: ["workspace", "editor"], artifactTools: ["excalidraw_create_view", "diagram_create", "diagram_patch"],
   toolViews: ["excalidraw_create_view", "diagram_create", "diagram_patch"], panelAlias: {prefix: "diagram:", kind: "editor", title: "Excalidraw"},
+  fileHandlers: [{extensions: [".excalidraw"], mode: "default", panelKind: "editor"}],
 };
 function render() {
   if (!mount || disposed) return;
   document.body.toggleAttribute("data-ds-dark-theme", mount.theme === "dark");
   document.getElementById("root")!.inert = frozen;
   const p = {session: {sessionId: mount.sessionId}, contentId: mount.contentId ?? "", locale: mount.locale, visible: mount.visible !== false};
-  root.render(mount.kind === "controller" ? null : mount.kind === "tool" ? <DiagramToolView {...p} hostToolCard={!!mount.hostUi?.toolCard} call={tool.call ?? {text: ""}} result={tool.result} running={tool.running ?? false} openPanel={alias => { void hostCall("openPanel", {kind: "editor", contentId: alias.replace(/^diagram:/, ""), title: "Excalidraw"}); }} /> : mount.kind === "workspace" ? <DiagramWorkspace {...p} /> : <DiagramEditor {...p} />);
+  const filePath = mount.kind === "editor" ? (mount.filePath ?? parseHostedFileContentId(mount.contentId)) : null;
+  root.render(mount.kind === "controller" ? null : mount.kind === "tool" ? <DiagramToolView {...p} hostToolCard={!!mount.hostUi?.toolCard} call={tool.call ?? {text: ""}} result={tool.result} running={tool.running ?? false} openPanel={alias => { void hostCall("openPanel", {kind: "editor", contentId: alias.replace(/^diagram:/, ""), title: "Excalidraw"}); }} /> : mount.kind === "workspace" ? <DiagramWorkspace {...p} /> : filePath ? <DiagramFileEditor {...p} filePath={filePath} /> : <DiagramEditor {...p} />);
 }
 function observeToolSize() {
   document.body.dataset.mountKind = "tool";

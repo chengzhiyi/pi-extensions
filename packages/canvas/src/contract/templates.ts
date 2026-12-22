@@ -4,11 +4,141 @@
  * - `research`: Spatial thinking & technical architecture research board
  * - `storyboard`: Four-Gate storyboard review studio (Gate 1 Beat -> Gate 2 Shots -> Gate 3 Animatic -> Gate 4 Render)
  */
-import type { CanvasDocument } from './types.ts';
+import type { CanvasDocument, PiCanvasTemplateName } from './types.ts';
 
-export type CanvasTemplateId = 'blank' | 'research' | 'storyboard';
+export type CanvasTemplateId = PiCanvasTemplateName;
 
 export function createTemplateDocument(template: CanvasTemplateId = 'blank', title?: string): CanvasDocument {
+  if (template === 'generic-pipeline') {
+    return {
+      'x-pi': { version: 2, title: title || 'Generic Workflow Pipeline', template: 'generic-pipeline', assetManifestPath: 'assets/manifest.json' },
+      nodes: [
+        {
+          id: 'step-brief',
+          type: 'file',
+          file: 'docs/brief.md',
+          x: 60, y: 100, width: 300, height: 190, color: '1',
+          'x-pi': { title: 'Step 1 · Brief & Specs', role: 'step', pluginHint: '@chengzhiyi/pi-docs', runMode: 'agent', locked: false, runState: 'idle' },
+        },
+        {
+          id: 'step-draft',
+          type: 'file',
+          file: 'diagrams/draft.excalidraw',
+          x: 430, y: 100, width: 300, height: 190, color: '2',
+          'x-pi': { title: 'Step 2 · Visual Draft', role: 'step', pluginHint: '@chengzhiyi/pi-excalidraw', runMode: 'agent', locked: false, runState: 'idle' },
+        },
+        {
+          id: 'step-output',
+          type: 'file',
+          file: 'outputs/final.md',
+          x: 800, y: 100, width: 300, height: 190, color: '4',
+          'x-pi': { title: 'Step 3 · Final Deliverable', role: 'output', pluginHint: '@chengzhiyi/pi-docs', runMode: 'agent', locked: false, runState: 'idle' },
+        },
+      ],
+      edges: [
+        { id: 'e-gp1', fromNode: 'step-brief', fromSide: 'right', toNode: 'step-draft', toSide: 'left', label: 'flow', 'x-pi': { semantic: 'flow' } },
+        { id: 'e-gp2', fromNode: 'step-draft', fromSide: 'right', toNode: 'step-output', toSide: 'left', label: 'flow', 'x-pi': { semantic: 'flow' } },
+      ],
+    };
+  }
+
+  if (template === 'story-excalidraw-3d-video') {
+    return {
+      'x-pi': { version: 2, title: title || 'Story → Excalidraw → 3D → Video', template: 'story-excalidraw-3d-video', assetManifestPath: 'assets/manifest.json' },
+      nodes: [
+        {
+          id: 'node-script',
+          type: 'file',
+          file: 'episodes/ep01/01-beat.md',
+          x: 60, y: 100, width: 310, height: 200, color: '1',
+          'x-pi': {
+            title: '第 1 步：故事骨架 (Docs)',
+            role: 'step',
+            pluginHint: '@chengzhiyi/pi-docs',
+            runMode: 'agent',
+            locked: false,
+            runState: 'idle',
+            gate: 1,
+            templateMeta: { gate: 1, reviewStatus: 'pending' },
+          },
+        },
+        {
+          id: 'node-protagonist-ref',
+          type: 'file',
+          file: 'assets/characters/protagonist/rig.glb',
+          x: 60, y: 360, width: 310, height: 170, color: '3',
+          'x-pi': {
+            title: '共享角色资产（可锁定版本）',
+            role: 'asset-ref',
+            pinMode: 'latest',
+            pluginHint: '@chengzhiyi/pi-3d',
+            locked: true,
+          },
+        },
+        {
+          id: 'node-storyboard',
+          type: 'file',
+          file: 'episodes/ep01/02-storyboard.excalidraw',
+          x: 440, y: 100, width: 310, height: 200, color: '2',
+          'x-pi': {
+            title: '第 2 步：手绘分镜验题 (Excalidraw)',
+            role: 'step',
+            pluginHint: '@chengzhiyi/pi-excalidraw',
+            runMode: 'agent',
+            locked: false,
+            runState: 'idle',
+            gate: 2,
+            templateMeta: { gate: 2, reviewStatus: 'pending' },
+          },
+        },
+        {
+          id: 'node-stage-3d',
+          type: 'file',
+          file: 'episodes/ep01/main.pi3d',
+          x: 820, y: 100, width: 310, height: 200, color: '4',
+          'x-pi': {
+            title: '第 3 步：3D 舞台与表演 (3D Stage)',
+            role: 'step',
+            pluginHint: '@chengzhiyi/pi-3d',
+            runMode: 'agent',
+            locked: false,
+            runState: 'idle',
+            gate: 3,
+            templateMeta: { gate: 3, reviewStatus: 'pending' },
+          },
+        },
+        {
+          id: 'node-render-video',
+          type: 'file',
+          file: 'renders/ep01/scene-main.mp4',
+          x: 1200, y: 100, width: 320, height: 210, color: '5',
+          'x-pi': {
+            title: '第 4 步：无头渲染与成片 (Video Job)',
+            role: 'step',
+            pluginHint: '@chengzhiyi/pi-video',
+            runMode: 'job',
+            jobSpec: {
+              pluginId: '@chengzhiyi/pi-video',
+              action: 'video_render_scene3d',
+              params: { scenePath: 'episodes/ep01/main.pi3d', fps: 30 },
+            },
+            targetNode: 'local',
+            locked: false,
+            runState: 'idle',
+            gate: 4,
+            templateMeta: { gate: 4, reviewStatus: 'pending' },
+          },
+        },
+      ],
+      edges: [
+        { id: 'e-sv1', fromNode: 'node-script', fromSide: 'right', toNode: 'node-storyboard', toSide: 'left', label: 'beat', 'x-pi': { semantic: 'flow' } },
+        { id: 'e-sv2', fromNode: 'node-storyboard', fromSide: 'right', toNode: 'node-stage-3d', toSide: 'left', label: 'storyboard', 'x-pi': { semantic: 'flow' } },
+        { id: 'e-sv3', fromNode: 'node-protagonist-ref', fromSide: 'right', toNode: 'node-stage-3d', toSide: 'left', label: 'character ref', 'x-pi': { semantic: 'reference' } },
+        { id: 'e-sv4', fromNode: 'node-stage-3d', fromSide: 'right', toNode: 'node-render-video', toSide: 'left', label: 'render', 'x-pi': { semantic: 'flow' } },
+      ],
+    };
+  }
+
   if (template === 'research') {
     return {
       'x-pi': { version: 1, title: title || 'Research & Architecture', template: 'research' },

@@ -285,10 +285,23 @@ async function bootHosted() {
   const mount = await Promise.race([mounted, new Promise((_, reject) => setTimeout(() => reject(new Error('host handshake did not arrive within 15 s')), 15_000))]);
   ui.status = `loading designs… (${mount.kind})`;
   ui.docs = await action('list', {});
-  // Only an editor mount names a design (its panel alias `pencil:<docId>`); the workspace entry's
+  const requestedFile = mount.kind === 'editor'
+    ? (typeof mount.filePath === 'string' && mount.filePath.trim()
+      ? mount.filePath.trim()
+      : (typeof mount.contentId === 'string' && mount.contentId.startsWith('file:') ? mount.contentId.slice(5).trim() : null))
+    : null;
+  // Only an editor mount names a design (its panel alias `pencil:<docId>` or workspace file path); the workspace entry's
   // contentId is the workbench's own panel id, so the workspace shows the latest design.
-  const wanted = mount.kind === 'editor' ? mount.contentId : null;
-  const docId = wanted && ui.docs.some((d) => d.docId === wanted) ? wanted : ui.docs.at(-1)?.docId;
+  let docId = null;
+  let wanted = null;
+  if (requestedFile) {
+    const opened = await action('open', { path: requestedFile });
+    ui.docs = await action('list', {});
+    docId = opened.docId;
+  } else {
+    wanted = mount.kind === 'editor' ? mount.contentId : null;
+    docId = wanted && ui.docs.some((d) => d.docId === wanted) ? wanted : ui.docs.at(-1)?.docId;
+  }
   if (docId) await openDoc(docId);
   if (!docId) bindEdits(editor.graph); // the first human edit creates a design (see flush)
   ui.status = wanted && docId !== wanted ? `Design ${wanted} no longer exists${docId ? '; showing the latest one' : ''}.`

@@ -16,6 +16,9 @@
     "paths": {
       "@chengzhiyi/pi-web-protocol": [
         "../protocol/src/index.ts"
+      ],
+      "react": [
+        "./node_modules/@types/react/index.d.ts"
       ]
     }
   },
