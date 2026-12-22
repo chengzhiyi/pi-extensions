@@ -62,6 +62,24 @@ await viteBuild({
   plugins: [collectModulesPlugin],
 });
 
+// 1b. Build lightweight headless controller iframe (host handshake only, no Tiptap/React bundle)
+await esbuild({
+  entryPoints: { controller: join(root, 'src/frame/controller.ts') },
+  outdir: dist,
+  bundle: true,
+  splitting: false,
+  format: 'esm',
+  platform: 'browser',
+  target: 'es2022',
+  minify: true,
+  logLevel: 'warning',
+  legalComments: 'none',
+});
+await writeFile(
+  join(dist, 'controller.html'),
+  '<!doctype html><html><head><meta charset="utf-8"><title>pi-docs controller</title></head><body><script type="module" src="./controller.js"></script></body></html>\n',
+);
+
 // 2. Build self-contained Node ESM backend runtime via esbuild
 const backend = await esbuild({
   entryPoints: { runtime: join(root, 'src/runtime/index.ts') },

@@ -53,6 +53,22 @@ await writeFile(
   '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>3D Stage</title><link rel="stylesheet" href="./frame.css"></head><body><div id="root"></div><script type="module" src="./frame.js"></script></body></html>\n',
 );
 
+// 4. Lightweight headless controller iframe (host handshake only, no Three.js/React bundle)
+await build({
+  entryPoints: ['src/frame/controller.ts'],
+  outfile: 'dist/controller.js',
+  bundle: true,
+  conditions: ['production'],
+  platform: 'browser',
+  format: 'esm',
+  target: 'es2022',
+  minify: true,
+});
+await writeFile(
+  'dist/controller.html',
+  '<!doctype html><html><head><meta charset="utf-8"><title>3D Stage controller</title></head><body><script type="module" src="./controller.js"></script></body></html>\n',
+);
+
 const MIME = {
   '.js': 'text/javascript',
   '.css': 'text/css',
