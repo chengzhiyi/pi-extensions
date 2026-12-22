@@ -850,6 +850,11 @@ test('bundled Light in the Palm and EV Showroom presets load cleanly with offlin
 
   const ev = await loadBundledPresetScene('ev-showroom');
   assert.equal(ev.schema, 'pi3d/v1');
-  assert.ok(ev.objects.length >= 50);
+  assert.ok(ev.objects.length >= 6);
+  const evGlbs = ev.objects.filter((o) => o.type === 'glb');
+  assert.equal(evGlbs.length, 1);
+  assert.equal(evGlbs[0]?.geometry?.assetPath, 'builtin:ev-showroom/supercar.glb');
+  const evBin = await readBundledGlbAsset(evGlbs[0]!.geometry!.assetPath!);
+  assert.ok(evBin.bytes > 500_000, `Expected binary GLB payload for supercar.glb, got ${evBin.bytes}`);
   assert.ok(ev.interactions.length >= 3);
 });

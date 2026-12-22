@@ -65,13 +65,14 @@ export async function loadBundledPresetScene(preset: BundledPresetId, title?: st
 export async function readBundledGlbAsset(
   assetPath: string,
 ): Promise<{ path: string; base64: string; bytes: number }> {
-  const match = /^builtin:palm-light\/([\w.-]+\.glb)$/.exec(assetPath);
+  const match = /^builtin:(palm-light|ev-showroom)\/([\w.-]+\.glb)$/.exec(assetPath);
   if (!match) {
     throw new Scene3DError(`不支持的内置 3D 资源路径：${assetPath}`, 404, 'asset_not_found');
   }
+  const [, presetDir, fileName] = match;
   const cached = glbCache.get(assetPath);
   if (cached) return cached;
-  const raw = await readPresetJson(`palm-light/${match[1]}.json`);
+  const raw = await readPresetJson(`${presetDir}/${fileName}.json`);
   const parsed = JSON.parse(raw) as { base64?: unknown; parts?: unknown };
   let base64 = typeof parsed.base64 === 'string' ? parsed.base64 : '';
   if (!base64 && Array.isArray(parsed.parts) && parsed.parts.length > 0) {
@@ -80,7 +81,7 @@ export async function readBundledGlbAsset(
       if (typeof partName !== 'string' || !/^[\w.-]+\.json$/.test(partName)) {
         throw new Scene3DError(`内置 3D 模型分片名无效：${assetPath}`, 500, 'asset_invalid');
       }
-      const partRaw = await readPresetJson(`palm-light/${partName}`);
+      const partRaw = await readPresetJson(`${presetDir}/${partName}`);
       const partParsed = JSON.parse(partRaw) as { part?: unknown };
       if (typeof partParsed.part !== 'string') {
         throw new Scene3DError(`内置 3D 模型分片无效：${partName}`, 500, 'asset_invalid');

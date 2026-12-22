@@ -1,1 +1,386 @@
-{"schema":"pi3d/v1","title":"EV Concept Showroom · 概念超跑展厅","background":"#09111f","environment":{"preset":"night","envIntensity":1.55,"grid":true,"floor":{"enabled":true,"color":"#0f1a2e","roughness":0.28,"y":-0.22},"fog":{"color":"#09111f","near":16,"far":38}},"camera":{"position":[7.142,3.154,1.034],"target":[0,0.48,0],"fov":38,"locked":true},"cameras":{},"lights":[{"id":"ambient-fill","type":"ambient","color":"#cbd5e1","intensity":0.55,"castShadow":false,"locked":false},{"id":"key-light","type":"directional","color":"#ffffff","intensity":2.1,"position":[6,10,7],"castShadow":true,"locked":false},{"id":"rim-light","type":"point","color":"#38bdf8","intensity":1.4,"position":[-5,4.5,-5],"castShadow":false,"locked":false},{"id":"hemi-main","type":"hemisphere","color":"#ffffff","groundColor":"#dbeafe","intensity":1.35,"position":[6,9,6],"castShadow":false,"locked":false},{"id":"key-dir","type":"directional","color":"#e0f2fe","intensity":2.1,"position":[5,7,5.2],"castShadow":true,"locked":false},{"id":"rim-cool","type":"directional","color":"#38bdf8","intensity":1.65,"position":[-5.2,3.8,-4.4],"castShadow":false,"locked":false}],"objects":[{"id":"turntable_lathe","name":"阶梯金属圆台","type":"lathe","geometry":{"segments":72,"points":[[0.01,-0.22],[2.76,-0.22],[2.72,-0.13],[2.56,-0.1],[2.34,-0.09],[2.26,0.015],[2.18,0.02],[0.01,0.02]]},"position":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1],"material":{"color":"#1e293b","metalness":0.82,"roughness":0.22,"clearcoat":0.65},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"plinth-accent-ring","name":"展台导光环","type":"torus","geometry":{"radius":2.31,"tube":0.022,"segments":72},"position":[0,-0.04,0],"rotation":[1.5707963267948966,0,0],"scale":[1,1,1],"material":{"color":"#38bdf8","metalness":0.2,"roughness":0.2,"emissive":"#0ea5e9","emissiveIntensity":1.2},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"badge-power","name":"800V 碳化硅","type":"badge","geometry":{"width":1.48,"height":0.58,"text":"800V 碳化硅","subtext":"双电机四驱","accentColor":"#2563eb","bgColor":"#ffffff","textColor":"#0f172a"},"position":[-2.25,2.05,-2.55],"rotation":[0.06,0.36,0],"scale":[1,1,1],"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"badge-aero","name":"2.7s 零百加速","type":"badge","geometry":{"width":1.48,"height":0.58,"text":"2.7s 零百加速","subtext":"主动空气动力学","accentColor":"#0ea5e9","bgColor":"#ffffff","textColor":"#0f172a"},"position":[1.65,2.08,-2.75],"rotation":[0.06,-0.32,0],"scale":[1,1,1],"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"badge-local","name":"Agent 直出 3D","type":"badge","geometry":{"width":1.48,"height":0.58,"text":"Agent 直出 3D","subtext":"本地优先 · MIT","accentColor":"#10b981","bgColor":"#ffffff","textColor":"#0f172a"},"position":[-0.3,2.24,-2.95],"rotation":[0.06,0.02,0],"scale":[1,1,1],"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"gt_car","name":"概念超跑 GT","type":"group","position":[0,0.02,0],"rotation":[0,0.18,0],"scale":[1,1,1],"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"car_splitter","name":"碳纤维前铲底板","type":"roundedBox","parentId":"gt_car","geometry":{"width":1.82,"height":0.065,"depth":4.18,"radius":0.025,"segments":3},"position":[0,0.13,0.02],"rotation":[0,0,0],"scale":[1,1,1],"material":{"color":"#111827","metalness":0.45,"roughness":0.42},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"car_body","name":"流线主车身","type":"extrude","parentId":"gt_car","geometry":{"depth":0.98,"segments":32,"bevelSize":0.08,"bevelThickness":0.09,"bevelSegments":5,"points":[[2.08,0.18],[1.82,0.34],[1.22,0.5],[0.64,0.58],[0.05,0.96],[-0.68,0.94],[-1.45,0.68],[-2.02,0.5],[-2.06,0.24],[-1.72,0.15],[1.82,0.15]],"smoothCurve":true},"position":[0,0,0],"rotation":[0,-1.5707963267948966,0],"scale":[1,1,1],"material":{"color":"#c81e2b","metalness":0.82,"roughness":0.16,"clearcoat":1,"clearcoatRoughness":0.06},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"fender_fl","name":"Front Left Fender","type":"extrude","parentId":"gt_car","geometry":{"depth":0.32,"segments":32,"bevelSize":0.045,"bevelThickness":0.055,"bevelSegments":4,"points":[[2.02,0.2],[1.8,0.52],[1.46,0.74],[1.2,0.78],[0.9,0.72],[0.52,0.54],[0.54,0.18],[0.8,0.18],[0.88,0.56],[1.22,0.74],[1.56,0.56],[1.64,0.18]],"smoothCurve":true},"position":[-0.7,0,0],"rotation":[0,-1.5707963267948966,0],"scale":[1,1,1],"material":{"color":"#c81e2b","metalness":0.82,"roughness":0.16,"clearcoat":1,"clearcoatRoughness":0.06},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"fender_fr","name":"Front Right Fender","type":"extrude","parentId":"gt_car","geometry":{"depth":0.32,"segments":32,"bevelSize":0.045,"bevelThickness":0.055,"bevelSegments":4,"points":[[2.02,0.2],[1.8,0.52],[1.46,0.74],[1.2,0.78],[0.9,0.72],[0.52,0.54],[0.54,0.18],[0.8,0.18],[0.88,0.56],[1.22,0.74],[1.56,0.56],[1.64,0.18]],"smoothCurve":true},"position":[0.7,0,0],"rotation":[0,-1.5707963267948966,0],"scale":[1,1,1],"material":{"color":"#c81e2b","metalness":0.82,"roughness":0.16,"clearcoat":1,"clearcoatRoughness":0.06},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"fender_rl","name":"Rear Left Haunch","type":"extrude","parentId":"gt_car","geometry":{"depth":0.36,"segments":32,"bevelSize":0.05,"bevelThickness":0.055,"bevelSegments":4,"points":[[-0.36,0.52],[-0.64,0.66],[-0.94,0.78],[-1.32,0.8],[-1.76,0.62],[-1.98,0.36],[-1.96,0.18],[-1.6,0.18],[-1.5,0.56],[-1.18,0.74],[-0.86,0.56],[-0.76,0.18],[-0.5,0.18]],"smoothCurve":true},"position":[-0.71,0,0],"rotation":[0,-1.5707963267948966,0],"scale":[1,1,1],"material":{"color":"#c81e2b","metalness":0.82,"roughness":0.16,"clearcoat":1,"clearcoatRoughness":0.06},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"fender_rr","name":"Rear Right Haunch","type":"extrude","parentId":"gt_car","geometry":{"depth":0.36,"segments":32,"bevelSize":0.05,"bevelThickness":0.055,"bevelSegments":4,"points":[[-0.36,0.52],[-0.64,0.66],[-0.94,0.78],[-1.32,0.8],[-1.76,0.62],[-1.98,0.36],[-1.96,0.18],[-1.6,0.18],[-1.5,0.56],[-1.18,0.74],[-0.86,0.56],[-0.76,0.18],[-0.5,0.18]],"smoothCurve":true},"position":[0.71,0,0],"rotation":[0,-1.5707963267948966,0],"scale":[1,1,1],"material":{"color":"#c81e2b","metalness":0.82,"roughness":0.16,"clearcoat":1,"clearcoatRoughness":0.06},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"skirt_l","name":"Carbon Sill L","type":"roundedBox","parentId":"gt_car","geometry":{"width":0.28,"height":0.11,"depth":1.24,"radius":0.03,"segments":3},"position":[-0.72,0.2,0],"rotation":[0,0,0],"scale":[1,1,1],"material":{"color":"#111827","metalness":0.5,"roughness":0.38},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"skirt_r","name":"Carbon Sill R","type":"roundedBox","parentId":"gt_car","geometry":{"width":0.28,"height":0.11,"depth":1.24,"radius":0.03,"segments":3},"position":[0.72,0.2,0],"rotation":[0,0,0],"scale":[1,1,1],"material":{"color":"#111827","metalness":0.5,"roughness":0.38},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"canopy_glass","name":"全景玻璃座舱","type":"extrude","parentId":"gt_car","geometry":{"depth":1.02,"segments":32,"bevelSize":0.05,"bevelThickness":0.08,"bevelSegments":5,"points":[[0.72,0.54],[0.16,0.99],[-0.58,0.98],[-1.22,0.72],[-1.15,0.54],[0.65,0.52]],"smoothCurve":true},"position":[0,0.015,0],"rotation":[0,-1.5707963267948966,0],"scale":[1,1,1],"material":{"color":"#0b1322","metalness":0.9,"roughness":0.05,"clearcoat":1,"clearcoatRoughness":0.04,"opacity":0.46},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"roof_scoop","name":"Carbon Roof Scoop","type":"roundedBox","parentId":"gt_car","geometry":{"width":0.28,"height":0.07,"depth":0.92,"radius":0.025,"segments":3},"position":[0,1.03,-0.34],"rotation":[-0.08,0,0],"scale":[1,1,1],"material":{"color":"#111827","metalness":0.68,"roughness":0.24},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"seat_driver","name":"Driver Bucket Seat","type":"roundedBox","parentId":"gt_car","geometry":{"width":0.38,"height":0.42,"depth":0.22,"radius":0.05,"segments":3},"position":[0.27,0.58,-0.24],"rotation":[-0.26,0,0],"scale":[1,1,1],"material":{"color":"#991b1b","metalness":0.2,"roughness":0.55},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"seat_passenger","name":"Passenger Bucket Seat","type":"roundedBox","parentId":"gt_car","geometry":{"width":0.38,"height":0.42,"depth":0.22,"radius":0.05,"segments":3},"position":[-0.27,0.58,-0.24],"rotation":[-0.26,0,0],"scale":[1,1,1],"material":{"color":"#991b1b","metalness":0.2,"roughness":0.55},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"steering_wheel","name":"Alloy Steering Wheel","type":"torus","parentId":"gt_car","geometry":{"radius":0.135,"tube":0.022,"segments":32},"position":[0.27,0.64,0.32],"rotation":[-0.36,0,0],"scale":[1,1,1],"material":{"color":"#e2e8f0","metalness":0.92,"roughness":0.16},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"wing_pylon_l","name":"Swan Pylon L","type":"extrude","parentId":"gt_car","geometry":{"depth":0.04,"bevelSize":0.01,"bevelThickness":0.01,"bevelSegments":2,"points":[[-1.58,0.62],[-1.72,0.96],[-1.92,0.98],[-1.78,0.62]],"smoothCurve":true},"position":[-0.42,0,0],"rotation":[0,-1.5707963267948966,0],"scale":[1,1,1],"material":{"color":"#111827","metalness":0.72,"roughness":0.24},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"wing_pylon_r","name":"Swan Pylon R","type":"extrude","parentId":"gt_car","geometry":{"depth":0.04,"bevelSize":0.01,"bevelThickness":0.01,"bevelSegments":2,"points":[[-1.58,0.62],[-1.72,0.96],[-1.92,0.98],[-1.78,0.62]],"smoothCurve":true},"position":[0.42,0,0],"rotation":[0,-1.5707963267948966,0],"scale":[1,1,1],"material":{"color":"#111827","metalness":0.72,"roughness":0.24},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"rear_wing","name":"碳纤维大尾翼","type":"roundedBox","parentId":"gt_car","geometry":{"width":1.82,"height":0.048,"depth":0.34,"radius":0.02,"segments":3},"position":[0,0.99,-1.85],"rotation":[-0.14,0,0],"scale":[1,1,1],"material":{"color":"#111827","metalness":0.75,"roughness":0.2,"clearcoat":0.9},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"frunk_core","name":"800V SiC Power Unit","type":"roundedBox","parentId":"gt_car","geometry":{"width":0.68,"height":0.09,"depth":0.56,"radius":0.03,"segments":3},"position":[0,0.36,1.18],"rotation":[0.1,0,0],"scale":[1,1,1],"material":{"color":"#0f172a","metalness":0.85,"roughness":0.2,"emissive":"#0284c7","emissiveIntensity":0.9},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"hood_hinge","name":"前引擎盖铰链","type":"group","parentId":"gt_car","position":[0,0.58,0.68],"rotation":[0,0,0],"scale":[1,1,1],"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"hood_panel","name":"流线前舱盖","type":"roundedBox","parentId":"hood_hinge","geometry":{"width":0.98,"height":0.055,"depth":1.02,"radius":0.024,"segments":4},"position":[0,-0.075,0.51],"rotation":[0.16,0,0],"scale":[1,1,1],"material":{"color":"#c81e2b","metalness":0.82,"roughness":0.16,"clearcoat":1,"clearcoatRoughness":0.06},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"door_l_hinge","name":"左前车门铰链","type":"group","parentId":"gt_car","position":[-0.82,0.42,0.52],"rotation":[0,0,0],"scale":[1,1,1],"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"door_l_panel","name":"左前鸥翼门","type":"roundedBox","parentId":"door_l_hinge","geometry":{"width":0.09,"height":0.33,"depth":1.02,"radius":0.036,"segments":4},"position":[0,0,-0.51],"rotation":[0,0,0],"scale":[1,1,1],"material":{"color":"#c81e2b","metalness":0.82,"roughness":0.16,"clearcoat":1,"clearcoatRoughness":0.06},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"door_l_mirror","name":"Left Aero Mirror","type":"roundedBox","parentId":"door_l_hinge","geometry":{"width":0.16,"height":0.052,"depth":0.085,"radius":0.02,"segments":3},"position":[-0.09,0.2,-0.14],"rotation":[0,0.18,0],"scale":[1,1,1],"material":{"color":"#111827","metalness":0.72,"roughness":0.22},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"door_r_hinge","name":"右前车门铰链","type":"group","parentId":"gt_car","position":[0.82,0.42,0.52],"rotation":[0,-0.85,0],"scale":[1,1,1],"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"door_r_panel","name":"右前鸥翼门","type":"roundedBox","parentId":"door_r_hinge","geometry":{"width":0.09,"height":0.33,"depth":1.02,"radius":0.036,"segments":4},"position":[0,0,-0.51],"rotation":[0,0,0],"scale":[1,1,1],"material":{"color":"#c81e2b","metalness":0.82,"roughness":0.16,"clearcoat":1,"clearcoatRoughness":0.06},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"door_r_mirror","name":"Right Aero Mirror","type":"roundedBox","parentId":"door_r_hinge","geometry":{"width":0.16,"height":0.052,"depth":0.085,"radius":0.02,"segments":3},"position":[0.09,0.2,-0.14],"rotation":[0,-0.18,0],"scale":[1,1,1],"material":{"color":"#111827","metalness":0.72,"roughness":0.22},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"headlight_l","name":"左激光日行灯带","type":"tube","parentId":"gt_car","geometry":{"radius":0.022,"segments":24,"path":[[-0.84,0.36,1.84],[-0.72,0.32,2.02],[-0.44,0.29,2.08]],"closed":false},"position":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1],"material":{"color":"#0c4a6e","metalness":0.2,"roughness":0.15,"emissive":"#0284c7","emissiveIntensity":0.55},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"headlight_r","name":"右激光日行灯带","type":"tube","parentId":"gt_car","geometry":{"radius":0.022,"segments":24,"path":[[0.84,0.36,1.84],[0.72,0.32,2.02],[0.44,0.29,2.08]],"closed":false},"position":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1],"material":{"color":"#0c4a6e","metalness":0.2,"roughness":0.15,"emissive":"#0284c7","emissiveIntensity":0.55},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"taillight_bar","name":"贯穿式曲线 OLED 尾灯","type":"tube","parentId":"gt_car","geometry":{"radius":0.024,"segments":36,"path":[[-0.82,0.44,-1.98],[-0.45,0.47,-2.06],[0,0.48,-2.08],[0.45,0.47,-2.06],[0.82,0.44,-1.98]],"closed":false},"position":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1],"material":{"color":"#fda4af","metalness":0.1,"roughness":0.2,"emissive":"#ef4444","emissiveIntensity":2.2},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"wheel_fl_grp","name":"WHEEL_FL","type":"group","parentId":"gt_car","position":[-0.85,0.355,1.22],"rotation":[0,0,0],"scale":[1,1,1],"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"wheel_fl_tire","name":"wheel_fl_tire","type":"lathe","parentId":"wheel_fl_grp","geometry":{"segments":56,"points":[[0.24,-0.14],[0.325,-0.13],[0.355,-0.08],[0.358,0],[0.355,0.08],[0.325,0.13],[0.24,0.14],[0.23,0],[0.24,-0.14]]},"position":[0,0,0],"rotation":[0,0,1.5707963267948966],"scale":[1,1,1],"material":{"color":"#111318","metalness":0.12,"roughness":0.78},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"wheel_fl_dish","name":"wheel_fl_dish","type":"lathe","parentId":"wheel_fl_grp","geometry":{"segments":48,"points":[[0.01,-0.02],[0.14,-0.01],[0.22,0.06],[0.245,0.115],[0.235,0.125],[0.01,-0.02]]},"position":[0,0,0],"rotation":[0,0,1.5707963267948966],"scale":[1,1,1],"material":{"color":"#1f2937","metalness":0.92,"roughness":0.22},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"wheel_fl_spoke_0","name":"wheel_fl_spoke_0","type":"roundedBox","parentId":"wheel_fl_grp","geometry":{"width":0.032,"height":0.45,"depth":0.028,"radius":0.01,"segments":2},"position":[-0.063,0,0],"rotation":[0,0,0],"scale":[1,1,1],"material":{"color":"#f1f5f9","metalness":0.96,"roughness":0.12,"clearcoat":0.5},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"wheel_fl_spoke_1","name":"wheel_fl_spoke_1","type":"roundedBox","parentId":"wheel_fl_grp","geometry":{"width":0.032,"height":0.45,"depth":0.028,"radius":0.01,"segments":2},"position":[-0.063,0,0],"rotation":[0.6283185307179586,0,0],"scale":[1,1,1],"material":{"color":"#f1f5f9","metalness":0.96,"roughness":0.12,"clearcoat":0.5},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"wheel_fl_spoke_2","name":"wheel_fl_spoke_2","type":"roundedBox","parentId":"wheel_fl_grp","geometry":{"width":0.032,"height":0.45,"depth":0.028,"radius":0.01,"segments":2},"position":[-0.063,0,0],"rotation":[1.2566370614359172,0,0],"scale":[1,1,1],"material":{"color":"#f1f5f9","metalness":0.96,"roughness":0.12,"clearcoat":0.5},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"wheel_fl_spoke_3","name":"wheel_fl_spoke_3","type":"roundedBox","parentId":"wheel_fl_grp","geometry":{"width":0.032,"height":0.45,"depth":0.028,"radius":0.01,"segments":2},"position":[-0.063,0,0],"rotation":[1.8849555921538759,0,0],"scale":[1,1,1],"material":{"color":"#f1f5f9","metalness":0.96,"roughness":0.12,"clearcoat":0.5},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"wheel_fl_spoke_4","name":"wheel_fl_spoke_4","type":"roundedBox","parentId":"wheel_fl_grp","geometry":{"width":0.032,"height":0.45,"depth":0.028,"radius":0.01,"segments":2},"position":[-0.063,0,0],"rotation":[2.5132741228718345,0,0],"scale":[1,1,1],"material":{"color":"#f1f5f9","metalness":0.96,"roughness":0.12,"clearcoat":0.5},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"wheel_fl_cap","name":"wheel_fl_cap","type":"cylinder","parentId":"wheel_fl_grp","geometry":{"height":0.18,"radiusTop":0.058,"radiusBottom":0.068,"segments":28},"position":[-0.02475,0,0],"rotation":[0,0,1.5707963267948966],"scale":[1,1,1],"material":{"color":"#e11d48","metalness":0.88,"roughness":0.18,"clearcoat":0.8},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"wheel_fr_grp","name":"WHEEL_FR","type":"group","parentId":"gt_car","position":[0.85,0.355,1.22],"rotation":[0,0,0],"scale":[1,1,1],"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"wheel_fr_tire","name":"wheel_fr_tire","type":"lathe","parentId":"wheel_fr_grp","geometry":{"segments":56,"points":[[0.24,-0.14],[0.325,-0.13],[0.355,-0.08],[0.358,0],[0.355,0.08],[0.325,0.13],[0.24,0.14],[0.23,0],[0.24,-0.14]]},"position":[0,0,0],"rotation":[0,0,-1.5707963267948966],"scale":[1,1,1],"material":{"color":"#111318","metalness":0.12,"roughness":0.78},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"wheel_fr_dish","name":"wheel_fr_dish","type":"lathe","parentId":"wheel_fr_grp","geometry":{"segments":48,"points":[[0.01,-0.02],[0.14,-0.01],[0.22,0.06],[0.245,0.115],[0.235,0.125],[0.01,-0.02]]},"position":[0,0,0],"rotation":[0,0,-1.5707963267948966],"scale":[1,1,1],"material":{"color":"#1f2937","metalness":0.92,"roughness":0.22},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"wheel_fr_spoke_0","name":"wheel_fr_spoke_0","type":"roundedBox","parentId":"wheel_fr_grp","geometry":{"width":0.032,"height":0.45,"depth":0.028,"radius":0.01,"segments":2},"position":[0.063,0,0],"rotation":[0,0,0],"scale":[1,1,1],"material":{"color":"#f1f5f9","metalness":0.96,"roughness":0.12,"clearcoat":0.5},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"wheel_fr_spoke_1","name":"wheel_fr_spoke_1","type":"roundedBox","parentId":"wheel_fr_grp","geometry":{"width":0.032,"height":0.45,"depth":0.028,"radius":0.01,"segments":2},"position":[0.063,0,0],"rotation":[0.6283185307179586,0,0],"scale":[1,1,1],"material":{"color":"#f1f5f9","metalness":0.96,"roughness":0.12,"clearcoat":0.5},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"wheel_fr_spoke_2","name":"wheel_fr_spoke_2","type":"roundedBox","parentId":"wheel_fr_grp","geometry":{"width":0.032,"height":0.45,"depth":0.028,"radius":0.01,"segments":2},"position":[0.063,0,0],"rotation":[1.2566370614359172,0,0],"scale":[1,1,1],"material":{"color":"#f1f5f9","metalness":0.96,"roughness":0.12,"clearcoat":0.5},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"wheel_fr_spoke_3","name":"wheel_fr_spoke_3","type":"roundedBox","parentId":"wheel_fr_grp","geometry":{"width":0.032,"height":0.45,"depth":0.028,"radius":0.01,"segments":2},"position":[0.063,0,0],"rotation":[1.8849555921538759,0,0],"scale":[1,1,1],"material":{"color":"#f1f5f9","metalness":0.96,"roughness":0.12,"clearcoat":0.5},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"wheel_fr_spoke_4","name":"wheel_fr_spoke_4","type":"roundedBox","parentId":"wheel_fr_grp","geometry":{"width":0.032,"height":0.45,"depth":0.028,"radius":0.01,"segments":2},"position":[0.063,0,0],"rotation":[2.5132741228718345,0,0],"scale":[1,1,1],"material":{"color":"#f1f5f9","metalness":0.96,"roughness":0.12,"clearcoat":0.5},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"wheel_fr_cap","name":"wheel_fr_cap","type":"cylinder","parentId":"wheel_fr_grp","geometry":{"height":0.18,"radiusTop":0.058,"radiusBottom":0.068,"segments":28},"position":[0.02475,0,0],"rotation":[0,0,1.5707963267948966],"scale":[1,1,1],"material":{"color":"#e11d48","metalness":0.88,"roughness":0.18,"clearcoat":0.8},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"wheel_rl_grp","name":"WHEEL_RL","type":"group","parentId":"gt_car","position":[-0.87,0.355,-1.18],"rotation":[0,0,0],"scale":[1,1,1],"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"wheel_rl_tire","name":"wheel_rl_tire","type":"lathe","parentId":"wheel_rl_grp","geometry":{"segments":56,"points":[[0.24,-0.14],[0.325,-0.13],[0.355,-0.08],[0.358,0],[0.355,0.08],[0.325,0.13],[0.24,0.14],[0.23,0],[0.24,-0.14]]},"position":[0,0,0],"rotation":[0,0,1.5707963267948966],"scale":[1,1,1],"material":{"color":"#111318","metalness":0.12,"roughness":0.78},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"wheel_rl_dish","name":"wheel_rl_dish","type":"lathe","parentId":"wheel_rl_grp","geometry":{"segments":48,"points":[[0.01,-0.02],[0.14,-0.01],[0.22,0.06],[0.245,0.115],[0.235,0.125],[0.01,-0.02]]},"position":[0,0,0],"rotation":[0,0,1.5707963267948966],"scale":[1,1,1],"material":{"color":"#1f2937","metalness":0.92,"roughness":0.22},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"wheel_rl_spoke_0","name":"wheel_rl_spoke_0","type":"roundedBox","parentId":"wheel_rl_grp","geometry":{"width":0.032,"height":0.45,"depth":0.028,"radius":0.01,"segments":2},"position":[-0.063,0,0],"rotation":[0,0,0],"scale":[1,1,1],"material":{"color":"#f1f5f9","metalness":0.96,"roughness":0.12,"clearcoat":0.5},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"wheel_rl_spoke_1","name":"wheel_rl_spoke_1","type":"roundedBox","parentId":"wheel_rl_grp","geometry":{"width":0.032,"height":0.45,"depth":0.028,"radius":0.01,"segments":2},"position":[-0.063,0,0],"rotation":[0.6283185307179586,0,0],"scale":[1,1,1],"material":{"color":"#f1f5f9","metalness":0.96,"roughness":0.12,"clearcoat":0.5},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"wheel_rl_spoke_2","name":"wheel_rl_spoke_2","type":"roundedBox","parentId":"wheel_rl_grp","geometry":{"width":0.032,"height":0.45,"depth":0.028,"radius":0.01,"segments":2},"position":[-0.063,0,0],"rotation":[1.2566370614359172,0,0],"scale":[1,1,1],"material":{"color":"#f1f5f9","metalness":0.96,"roughness":0.12,"clearcoat":0.5},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"wheel_rl_spoke_3","name":"wheel_rl_spoke_3","type":"roundedBox","parentId":"wheel_rl_grp","geometry":{"width":0.032,"height":0.45,"depth":0.028,"radius":0.01,"segments":2},"position":[-0.063,0,0],"rotation":[1.8849555921538759,0,0],"scale":[1,1,1],"material":{"color":"#f1f5f9","metalness":0.96,"roughness":0.12,"clearcoat":0.5},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"wheel_rl_spoke_4","name":"wheel_rl_spoke_4","type":"roundedBox","parentId":"wheel_rl_grp","geometry":{"width":0.032,"height":0.45,"depth":0.028,"radius":0.01,"segments":2},"position":[-0.063,0,0],"rotation":[2.5132741228718345,0,0],"scale":[1,1,1],"material":{"color":"#f1f5f9","metalness":0.96,"roughness":0.12,"clearcoat":0.5},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"wheel_rl_cap","name":"wheel_rl_cap","type":"cylinder","parentId":"wheel_rl_grp","geometry":{"height":0.18,"radiusTop":0.058,"radiusBottom":0.068,"segments":28},"position":[-0.02475,0,0],"rotation":[0,0,1.5707963267948966],"scale":[1,1,1],"material":{"color":"#e11d48","metalness":0.88,"roughness":0.18,"clearcoat":0.8},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"wheel_rr_grp","name":"WHEEL_RR","type":"group","parentId":"gt_car","position":[0.87,0.355,-1.18],"rotation":[0,0,0],"scale":[1,1,1],"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"wheel_rr_tire","name":"wheel_rr_tire","type":"lathe","parentId":"wheel_rr_grp","geometry":{"segments":56,"points":[[0.24,-0.14],[0.325,-0.13],[0.355,-0.08],[0.358,0],[0.355,0.08],[0.325,0.13],[0.24,0.14],[0.23,0],[0.24,-0.14]]},"position":[0,0,0],"rotation":[0,0,-1.5707963267948966],"scale":[1,1,1],"material":{"color":"#111318","metalness":0.12,"roughness":0.78},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"wheel_rr_dish","name":"wheel_rr_dish","type":"lathe","parentId":"wheel_rr_grp","geometry":{"segments":48,"points":[[0.01,-0.02],[0.14,-0.01],[0.22,0.06],[0.245,0.115],[0.235,0.125],[0.01,-0.02]]},"position":[0,0,0],"rotation":[0,0,-1.5707963267948966],"scale":[1,1,1],"material":{"color":"#1f2937","metalness":0.92,"roughness":0.22},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"wheel_rr_spoke_0","name":"wheel_rr_spoke_0","type":"roundedBox","parentId":"wheel_rr_grp","geometry":{"width":0.032,"height":0.45,"depth":0.028,"radius":0.01,"segments":2},"position":[0.063,0,0],"rotation":[0,0,0],"scale":[1,1,1],"material":{"color":"#f1f5f9","metalness":0.96,"roughness":0.12,"clearcoat":0.5},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"wheel_rr_spoke_1","name":"wheel_rr_spoke_1","type":"roundedBox","parentId":"wheel_rr_grp","geometry":{"width":0.032,"height":0.45,"depth":0.028,"radius":0.01,"segments":2},"position":[0.063,0,0],"rotation":[0.6283185307179586,0,0],"scale":[1,1,1],"material":{"color":"#f1f5f9","metalness":0.96,"roughness":0.12,"clearcoat":0.5},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"wheel_rr_spoke_2","name":"wheel_rr_spoke_2","type":"roundedBox","parentId":"wheel_rr_grp","geometry":{"width":0.032,"height":0.45,"depth":0.028,"radius":0.01,"segments":2},"position":[0.063,0,0],"rotation":[1.2566370614359172,0,0],"scale":[1,1,1],"material":{"color":"#f1f5f9","metalness":0.96,"roughness":0.12,"clearcoat":0.5},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"wheel_rr_spoke_3","name":"wheel_rr_spoke_3","type":"roundedBox","parentId":"wheel_rr_grp","geometry":{"width":0.032,"height":0.45,"depth":0.028,"radius":0.01,"segments":2},"position":[0.063,0,0],"rotation":[1.8849555921538759,0,0],"scale":[1,1,1],"material":{"color":"#f1f5f9","metalness":0.96,"roughness":0.12,"clearcoat":0.5},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"wheel_rr_spoke_4","name":"wheel_rr_spoke_4","type":"roundedBox","parentId":"wheel_rr_grp","geometry":{"width":0.032,"height":0.45,"depth":0.028,"radius":0.01,"segments":2},"position":[0.063,0,0],"rotation":[2.5132741228718345,0,0],"scale":[1,1,1],"material":{"color":"#f1f5f9","metalness":0.96,"roughness":0.12,"clearcoat":0.5},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false},{"id":"wheel_rr_cap","name":"wheel_rr_cap","type":"cylinder","parentId":"wheel_rr_grp","geometry":{"height":0.18,"radiusTop":0.058,"radiusBottom":0.068,"segments":28},"position":[0.02475,0,0],"rotation":[0,0,1.5707963267948966],"scale":[1,1,1],"material":{"color":"#e11d48","metalness":0.88,"roughness":0.18,"clearcoat":0.8},"castShadow":true,"receiveShadow":true,"visible":true,"locked":false}],"timeline":{"duration":6,"fps":30,"loop":true,"tracks":[{"id":"cam-orbit","targetId":"__camera__","property":"cameraPosition","easing":"easeInOut","keyframes":[{"time":0,"value":[5,2.22,5.65]},{"time":3,"value":[5.75,2.42,4.05]},{"time":6,"value":[5,2.22,5.65]}]}],"ambientMotions":[{"id":"float-b1","targetId":"badge-power","kind":"float","speed":1.1,"amplitude":0.06,"axis":"y"},{"id":"float-b2","targetId":"badge-aero","kind":"float","speed":1.25,"amplitude":0.06,"axis":"y"},{"id":"float-b3","targetId":"badge-local","kind":"float","speed":0.95,"amplitude":0.05,"axis":"y"},{"id":"spin-fl","targetId":"wheel_fl_grp","kind":"spin","speed":1.4,"amplitude":0.25,"axis":"x"},{"id":"spin-fr","targetId":"wheel_fr_grp","kind":"spin","speed":1.4,"amplitude":0.25,"axis":"x"},{"id":"spin-rl","targetId":"wheel_rl_grp","kind":"spin","speed":1.4,"amplitude":0.25,"axis":"x"},{"id":"spin-rr","targetId":"wheel_rr_grp","kind":"spin","speed":1.4,"amplitude":0.25,"axis":"x"}]},"interactions":[{"id":"toggle-hood","label":"掀开前舱盖","triggerId":"hood_panel","duration":0.6,"easing":"easeInOut","active":true,"actions":[{"targetId":"hood_hinge","rotationDelta":[-0.55,0,0]}]},{"id":"toggle-door-l","label":"打开左前门","triggerId":"door_l_panel","duration":0.6,"easing":"easeInOut","active":true,"actions":[{"targetId":"door_l_hinge","rotationDelta":[0,0.85,0]}]},{"id":"toggle-lights","label":"点亮高能车灯","triggerId":"headlight_r","duration":0.4,"easing":"easeOut","active":true,"actions":[{"targetId":"headlight_l","color":"#e0f2fe","emissive":"#38bdf8","emissiveIntensity":3.8},{"targetId":"headlight_r","color":"#e0f2fe","emissive":"#38bdf8","emissiveIntensity":3.8},{"targetId":"frunk_core","color":"#0ea5e9","emissive":"#38bdf8","emissiveIntensity":3},{"targetId":"plinth-accent-ring","color":"#7dd3fc","emissive":"#38bdf8","emissiveIntensity":3.4},{"targetId":"taillight_bar","color":"#fda4af","emissive":"#f43f5e","emissiveIntensity":3.6}]}],"humanEdits":{"cameraLocked":false,"modifiedCamera":false,"lockedObjectIds":[],"modifiedObjectIds":[]}}
+{
+  "schema": "pi3d/v1",
+  "title": "Supercar Studio",
+  "background": "#050810",
+  "environment": {
+    "preset": "night",
+    "toneMapping": "agx",
+    "envIntensity": 1.35,
+    "grid": false,
+    "floor": {
+      "enabled": true,
+      "color": "#080d18",
+      "roughness": 0.34,
+      "y": -0.18
+    },
+    "fog": {
+      "color": "#050810",
+      "near": 12,
+      "far": 30
+    }
+  },
+  "camera": {
+    "position": [3.85, 1.24, 4.15],
+    "target": [0.05, 0.54, 0.05],
+    "fov": 32,
+    "locked": false
+  },
+  "cameras": {
+    "hero": {
+      "position": [3.85, 1.24, 4.15],
+      "target": [0.05, 0.54, 0.05],
+      "fov": 32
+    },
+    "wheel-closeup": {
+      "position": [2.45, 0.68, 2.35],
+      "target": [0.55, 0.42, 0.95],
+      "fov": 30
+    }
+  },
+  "lights": [
+    {
+      "id": "ambient-studio",
+      "type": "ambient",
+      "color": "#94a3b8",
+      "intensity": 0.16,
+      "castShadow": false,
+      "locked": false
+    },
+    {
+      "id": "hemi-studio",
+      "type": "hemisphere",
+      "color": "#e2e8f0",
+      "groundColor": "#050810",
+      "intensity": 0.48,
+      "position": [0, 8, 0],
+      "castShadow": false,
+      "locked": false
+    },
+    {
+      "id": "key-softbox",
+      "type": "directional",
+      "color": "#fff7ed",
+      "intensity": 2.4,
+      "position": [5.5, 7.8, 5.8],
+      "castShadow": true,
+      "locked": false
+    },
+    {
+      "id": "rim-cool",
+      "type": "directional",
+      "color": "#38bdf8",
+      "intensity": 2.1,
+      "position": [-6.2, 3.6, -4.8],
+      "castShadow": false,
+      "locked": false
+    },
+    {
+      "id": "fill-side",
+      "type": "directional",
+      "color": "#bae6fd",
+      "intensity": 0.85,
+      "position": [4.2, 2.8, 1.2],
+      "castShadow": false,
+      "locked": false
+    },
+    {
+      "id": "rim-warm",
+      "type": "point",
+      "color": "#fb923c",
+      "intensity": 0.95,
+      "position": [-4.0, 2.2, 3.0],
+      "castShadow": false,
+      "locked": false
+    }
+  ],
+  "objects": [
+    {
+      "id": "turntable_lathe",
+      "name": "曜黑金属展台",
+      "type": "lathe",
+      "geometry": {
+        "segments": 96,
+        "points": [
+          [0.01, -0.18],
+          [3.08, -0.18],
+          [3.02, -0.11],
+          [2.88, -0.08],
+          [2.78, 0.015],
+          [2.68, 0.02],
+          [0.01, 0.02]
+        ]
+      },
+      "position": [0, 0, 0],
+      "rotation": [0, 0, 0],
+      "scale": [1, 1, 1],
+      "material": {
+        "color": "#0d1320",
+        "metalness": 0.78,
+        "roughness": 0.28,
+        "clearcoat": 0.55
+      },
+      "castShadow": true,
+      "receiveShadow": true,
+      "visible": true,
+      "locked": false
+    },
+    {
+      "id": "plinth-accent-ring",
+      "name": "展台光环",
+      "type": "torus",
+      "geometry": {
+        "radius": 2.83,
+        "tube": 0.02,
+        "segments": 96
+      },
+      "position": [0, -0.02, 0],
+      "rotation": [1.5707963267948966, 0, 0],
+      "scale": [1, 1, 1],
+      "material": {
+        "color": "#7dd3fc",
+        "metalness": 0.2,
+        "roughness": 0.15,
+        "emissive": "#38bdf8",
+        "emissiveIntensity": 1.6
+      },
+      "castShadow": false,
+      "receiveShadow": false,
+      "visible": true,
+      "locked": false
+    },
+    {
+      "id": "studio-ring-outer",
+      "name": "地面氛围光圈",
+      "type": "torus",
+      "geometry": {
+        "radius": 3.55,
+        "tube": 0.012,
+        "segments": 96
+      },
+      "position": [0, -0.17, 0],
+      "rotation": [1.5707963267948966, 0, 0],
+      "scale": [1, 1, 1],
+      "material": {
+        "color": "#1e293b",
+        "metalness": 0.6,
+        "roughness": 0.3,
+        "emissive": "#1d4ed8",
+        "emissiveIntensity": 0.7
+      },
+      "castShadow": false,
+      "receiveShadow": false,
+      "visible": true,
+      "locked": false
+    },
+    {
+      "id": "softbox-center",
+      "name": "顶部柔光灯带",
+      "type": "roundedBox",
+      "geometry": {
+        "width": 1.35,
+        "height": 0.05,
+        "depth": 5.4,
+        "radius": 0.02,
+        "segments": 2
+      },
+      "position": [0, 3.65, 0],
+      "rotation": [0, 0, 0],
+      "scale": [1, 1, 1],
+      "material": {
+        "color": "#ffffff",
+        "metalness": 0.1,
+        "roughness": 0.2,
+        "emissive": "#f8fafc",
+        "emissiveIntensity": 2.4
+      },
+      "castShadow": false,
+      "receiveShadow": false,
+      "visible": true,
+      "locked": false
+    },
+    {
+      "id": "softbox-left",
+      "name": "左侧冷光灯带",
+      "type": "roundedBox",
+      "geometry": {
+        "width": 0.42,
+        "height": 0.04,
+        "depth": 4.8,
+        "radius": 0.02,
+        "segments": 2
+      },
+      "position": [-2.35, 3.15, 0],
+      "rotation": [0, 0, -0.35],
+      "scale": [1, 1, 1],
+      "material": {
+        "color": "#e0f2fe",
+        "metalness": 0.1,
+        "roughness": 0.2,
+        "emissive": "#38bdf8",
+        "emissiveIntensity": 2.0
+      },
+      "castShadow": false,
+      "receiveShadow": false,
+      "visible": true,
+      "locked": false
+    },
+    {
+      "id": "softbox-right",
+      "name": "右侧暖光灯带",
+      "type": "roundedBox",
+      "geometry": {
+        "width": 0.42,
+        "height": 0.04,
+        "depth": 4.8,
+        "radius": 0.02,
+        "segments": 2
+      },
+      "position": [2.35, 3.15, 0],
+      "rotation": [0, 0, 0.35],
+      "scale": [1, 1, 1],
+      "material": {
+        "color": "#ffedd5",
+        "metalness": 0.1,
+        "roughness": 0.2,
+        "emissive": "#fb923c",
+        "emissiveIntensity": 1.6
+      },
+      "castShadow": false,
+      "receiveShadow": false,
+      "visible": true,
+      "locked": false
+    },
+    {
+      "id": "chassis_shadow_core",
+      "name": "底盘暗舱内衬",
+      "type": "roundedBox",
+      "geometry": {
+        "width": 1.56,
+        "height": 0.42,
+        "depth": 3.55,
+        "radius": 0.08,
+        "segments": 3
+      },
+      "position": [0, 0.42, 0.12],
+      "rotation": [0, 0, 0],
+      "scale": [1, 1, 1],
+      "material": {
+        "color": "#05070c",
+        "metalness": 0.1,
+        "roughness": 0.92
+      },
+      "castShadow": true,
+      "receiveShadow": false,
+      "visible": true,
+      "locked": false
+    },
+    {
+      "id": "supercar",
+      "name": "Ferrari 458 Italia",
+      "type": "glb",
+      "geometry": {
+        "assetPath": "builtin:ev-showroom/supercar.glb"
+      },
+      "position": [0, 0.02, 0],
+      "rotation": [0, 3.141592653589793, 0],
+      "scale": [1, 1, 1],
+      "castShadow": true,
+      "receiveShadow": true,
+      "visible": true,
+      "locked": false
+    }
+  ],
+  "timeline": {
+    "duration": 8,
+    "fps": 30,
+    "loop": true,
+    "tracks": [
+      {
+        "id": "cam-orbit",
+        "targetId": "__camera__",
+        "property": "cameraPosition",
+        "easing": "easeInOut",
+        "keyframes": [
+          { "time": 0, "value": [3.85, 1.24, 4.15] },
+          { "time": 4, "value": [4.45, 1.42, 3.25] },
+          { "time": 8, "value": [3.85, 1.24, 4.15] }
+        ]
+      }
+    ],
+    "ambientMotions": []
+  },
+  "interactions": [
+    {
+      "id": "toggle-steer",
+      "label": "前轮转向展示轮毂",
+      "triggerId": "supercar::wheel_fl",
+      "duration": 0.55,
+      "easing": "easeInOut",
+      "active": false,
+      "actions": [
+        {
+          "targetId": "supercar::wheel_fl",
+          "rotationDelta": [0, 0.38, 0]
+        },
+        {
+          "targetId": "supercar::wheel_fr",
+          "rotationDelta": [0, 0.38, 0]
+        }
+      ]
+    },
+    {
+      "id": "toggle-lights",
+      "label": "点亮矩阵大灯与展台",
+      "triggerId": "supercar::lights",
+      "duration": 0.4,
+      "easing": "easeOut",
+      "active": false,
+      "actions": [
+        {
+          "targetId": "supercar::lights",
+          "color": "#f8fafc",
+          "emissive": "#e0f2fe",
+          "emissiveIntensity": 4.2
+        },
+        {
+          "targetId": "supercar::leds",
+          "color": "#f8fafc",
+          "emissive": "#bae6fd",
+          "emissiveIntensity": 4.0
+        },
+        {
+          "targetId": "supercar::lights_red",
+          "color": "#fecaca",
+          "emissive": "#ef4444",
+          "emissiveIntensity": 3.4
+        },
+        {
+          "targetId": "plinth-accent-ring",
+          "color": "#bae6fd",
+          "emissive": "#38bdf8",
+          "emissiveIntensity": 3.4
+        }
+      ]
+    },
+    {
+      "id": "toggle-paint",
+      "label": "切换电光蓝金属漆",
+      "triggerId": "supercar::body",
+      "duration": 0.5,
+      "easing": "easeInOut",
+      "active": false,
+      "actions": [
+        {
+          "targetId": "supercar::body",
+          "color": "#0d2f8a"
+        }
+      ]
+    }
+  ],
+  "humanEdits": {
+    "cameraLocked": false,
+    "modifiedCamera": false,
+    "lockedObjectIds": [],
+    "modifiedObjectIds": []
+  }
+}
