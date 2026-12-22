@@ -1,6 +1,7 @@
 {
   "name": "@chengzhiyi/pi-canvas",
   "version": "0.1.0",
+  "private": true,
   "description": "Self-contained hosted v2 infinite canvas & Four-Gate storyboard studio plugin for pi-webapp (JSON Canvas compatible, built on React Flow)",
   "type": "module",
   "license": "MIT",
