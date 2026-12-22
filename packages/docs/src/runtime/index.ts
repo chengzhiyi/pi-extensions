@@ -26,7 +26,7 @@ import type {
   WorkspaceFileEntry,
   WorkspaceFilesResult,
 } from '../contract/types.ts';
-import { computeDocStats, normalizeMarkdown, parseOutline, parseSections } from '../model/markdown.ts';
+import { computeDocStats, extractDocumentParts, normalizeMarkdown, parseOutline, parseSections } from '../model/markdown.ts';
 import { PatchAnchorError, applySuggestionToMarkdown, buildSuggestionsFromOps } from '../model/patch.ts';
 import { evaluateDocProductionImpact, parseDocProductionLinks } from '../model/production-links.ts';
 
@@ -39,6 +39,8 @@ const MAX_UPLOAD_CHARS = 18 * 1024 * 1024;
 const MAX_UPLOAD_CHUNKS = 40;
 const MAX_UPLOADS = 4;
 const UPLOAD_TTL_MS = 5 * 60_000;
+const STALE_BLANK_TTL_MS = 15 * 60_000;
+const DEFAULT_UNTITLED_TITLES = new Set(['Untitled Document', '无标题文档']);
 
 const HUMAN_ONLY = new Set([
   'create',
@@ -46,6 +48,8 @@ const HUMAN_ONLY = new Set([
   'sync',
   'rename',
   'save',
+  'delete',
+  'reload_disk',
   'add_comment',
   'reply_comment',
   'resolve_comment',
@@ -164,6 +168,16 @@ export function migrateRecord(raw: unknown): DocRecord | null {
   };
 }
 
+function isUntouchedBlank(rec: DocRecord): boolean {
+  return (
+    DEFAULT_UNTITLED_TITLES.has(rec.title) &&
+    rec.markdown.trim() === '' &&
+    rec.path === null &&
+    rec.comments.length === 0 &&
+    rec.suggestions.length === 0
+  );
+}
+
 function summarizeRecord(rec: DocRecord): DocSummary {
   const openCommentCount = rec.comments.filter((c) => c.status === 'open').length;
   const pendingSuggestionCount = rec.suggestions.filter((s) => s.status === 'pending').length;
@@ -176,6 +190,7 @@ function summarizeRecord(rec: DocRecord): DocSummary {
     unsaved: rec.savedRev === null || rec.savedRev !== rec.rev,
     openCommentCount,
     pendingSuggestionCount,
+    isBlankDraft: isUntouchedBlank(rec),
     stats: computeDocStats(rec.markdown),
     updatedAt: rec.updatedAt,
   };
@@ -335,6 +350,43 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
     }
   }
 
+  async function removeFromIndex(docIds: Set<string>): Promise<void> {
+    if (docIds.size === 0) return;
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const idx = await readIndex();
+      const next = idx.docs.filter((id) => !docIds.has(id));
+      if (next.length === idx.docs.length) return;
+      try {
+        await writeState('index', idx.revision, { docs: next });
+        return;
+      } catch (err) {
+        if ((err as { status?: number })?.status !== 409 || attempt === 3) throw err;
+      }
+    }
+  }
+
+  async function pruneStaleBlanks(excludeDocId?: string): Promise<void> {
+    const idx = await readIndex();
+    const now = Date.now();
+    const expired = new Set<string>();
+    for (const id of idx.docs) {
+      if (id === excludeDocId) continue;
+      const state = await readState(`doc.${id}`);
+      const rec = migrateRecord(state.value);
+      if (!rec) {
+        expired.add(id);
+        continue;
+      }
+      if (isUntouchedBlank(rec) && now - rec.updatedAt > STALE_BLANK_TTL_MS) {
+        expired.add(id);
+        await writeState(`doc.${id}`, state.revision, null).catch(() => undefined);
+      }
+    }
+    if (expired.size > 0) {
+      await removeFromIndex(expired);
+    }
+  }
+
   async function loadRecord(docIdRaw: unknown): Promise<{ revision: number; record: DocRecord }> {
     const docId = validateDocId(docIdRaw);
     const state = await readState(`doc.${docId}`);
@@ -400,13 +452,41 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
     stateRevision: number,
     record: DocRecord,
     requestedPath?: string,
-    poster?: { mime?: 'image/webp' | 'image/png'; dataBase64?: string; width?: number; height?: number },
+    opts: {
+      force?: boolean;
+      poster?: { mime?: 'image/webp' | 'image/png'; dataBase64?: string; width?: number; height?: number };
+    } = {},
   ): Promise<{ docId: string; path: string; bytes: number; hash: string; rev: number }> {
     const rawPath = requestedPath?.trim()
       ? normalizeWorkspacePath(requestedPath)
       : record.path ?? `docs/${sanitizeFileStem(record.title, record.docId)}.md`;
     const targetPath = ensureDocExtension(rawPath);
-    const expectedHash = targetPath === record.path ? record.diskHash : null;
+    let expectedHash: string | null = targetPath === record.path ? record.diskHash : null;
+    if (opts.force === true) {
+      try {
+        const diskFile = (await broker.call('workspace.read', {
+          path: targetPath,
+          encoding: 'utf-8',
+        })) as { content?: string; text?: string; hash?: string } | null;
+        const diskText = diskFile?.content ?? diskFile?.text;
+        expectedHash =
+          diskFile && typeof diskText === 'string'
+            ? (diskFile.hash ?? sha256(Buffer.from(diskText, 'utf8')))
+            : null;
+      } catch (err) {
+        const e = err as { status?: unknown; code?: unknown; reason?: unknown; message?: unknown } | null;
+        const isNotFound =
+          e?.status === 404 ||
+          e?.code === 'ENOENT' ||
+          e?.reason === 'file_not_found' ||
+          /enoent|not.?found/i.test(String(e?.message ?? ''));
+        if (isNotFound) {
+          expectedHash = null;
+        } else {
+          throw err;
+        }
+      }
+    }
 
     const text = targetPath.toLowerCase().endsWith('.pidoc')
       ? serializePiDoc(record)
@@ -430,6 +510,7 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
     record.savedRev = record.rev;
     record.updatedAt = Date.now();
     await writeState(`doc.${record.docId}`, stateRevision, record);
+    const poster = opts.poster;
     if (poster?.dataBase64 && (poster.mime === 'image/webp' || poster.mime === 'image/png')) {
       await broker.call('assets.reportPoster', {
         path: targetPath,
@@ -472,7 +553,15 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
         if (existing.diskHash !== diskHash) {
           const parsed = targetPath.toLowerCase().endsWith('.pidoc')
             ? parsePiDoc(text, titleFromPath(targetPath))
-            : { title: existing.title, markdown: normalizeMarkdown(text), comments: existing.comments };
+            : (() => {
+                const normalizedMd = normalizeMarkdown(text);
+                const h1 = extractDocumentParts(normalizedMd).leadingH1;
+                return {
+                  title: h1 || existing.title,
+                  markdown: normalizedMd,
+                  comments: existing.comments,
+                };
+              })();
           existing.markdown = parsed.markdown;
           existing.title = parsed.title;
           existing.rev += 1;
@@ -500,7 +589,7 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
     }
 
     const normalized = normalizeMarkdown(text);
-    const firstH1 = /^#\s+(.+)$/m.exec(normalized)?.[1]?.trim();
+    const firstH1 = extractDocumentParts(normalized).leadingH1;
     return createAndStoreRecord(firstH1 || fallbackTitle, normalized, {
       path: targetPath,
       diskHash,
@@ -541,6 +630,7 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
       }
 
       case 'list': {
+        await pruneStaleBlanks();
         const idx = await readIndex();
         const docs: DocSummary[] = [];
         for (const id of idx.docs) {
@@ -693,6 +783,7 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
 
       case 'create':
       case 'create_tool': {
+        await pruneStaleBlanks();
         const hasPath = typeof input.path === 'string' && input.path.trim().length > 0;
         const hasMarkdown = typeof input.markdown === 'string';
 
@@ -791,12 +882,71 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
       case 'save_tool': {
         const { revision, record } = await loadRecord(input.docId);
         const requestedPath = typeof input.path === 'string' && input.path.trim() ? input.path.trim() : undefined;
-        const result = await saveToWorkspace(revision, record, requestedPath);
+        const allowForce = request.action === 'save' && request.kind === 'action' && input.force === true;
+        const poster =
+          input.poster && typeof input.poster === 'object'
+            ? (input.poster as { mime?: 'image/webp' | 'image/png'; dataBase64?: string; width?: number; height?: number })
+            : undefined;
+        const result = await saveToWorkspace(revision, record, requestedPath, { force: allowForce, poster });
         if (request.action === 'save') {
           const refreshed = await loadRecord(record.docId);
           return { ...payloadForUi(refreshed.record), saved: result };
         }
         return { ...result, link: `doc:${record.docId}` };
+      }
+
+      case 'delete': {
+        const docId = validateDocId(input.docId);
+        const state = await readState(`doc.${docId}`);
+        const existing = migrateRecord(state.value);
+        if (!existing) fail(`Document ${docId} not found`, 404, 'doc_unavailable');
+        await writeState(`doc.${docId}`, state.revision, null);
+        await removeFromIndex(new Set([docId]));
+        const idx = await readIndex();
+        const docs: DocSummary[] = [];
+        for (const id of idx.docs) {
+          const s = await readState(`doc.${id}`);
+          const rec = migrateRecord(s.value);
+          if (rec) docs.push(summarizeRecord(rec));
+        }
+        return { deleted: true, docId, docs };
+      }
+
+      case 'reload_disk': {
+        const { revision, record } = await loadRecord(input.docId);
+        if (!record.path) fail('Document is not bound to a workspace file', 400, 'no_path');
+        const targetPath = record.path;
+        const file = (await broker.call('workspace.read', {
+          path: targetPath,
+          encoding: 'utf-8',
+        })) as { content?: string; text?: string; hash?: string } | null;
+        const text = file?.content ?? file?.text;
+        if (!file || typeof text !== 'string') {
+          fail(`${targetPath} not found in workspace`, 404, 'file_not_found');
+        }
+        const diskHash = file.hash ?? sha256(Buffer.from(text, 'utf8'));
+        const lastSnap = record.history[record.history.length - 1];
+        if (!lastSnap || lastSnap.markdown !== record.markdown) {
+          pushSnapshot(record, 'human', 'Backup before reloading from disk');
+        }
+        if (targetPath.toLowerCase().endsWith('.pidoc')) {
+          const parsed = parsePiDoc(text, titleFromPath(targetPath));
+          record.title = parsed.title;
+          record.markdown = parsed.markdown;
+          record.comments = parsed.comments;
+        } else {
+          const normalized = normalizeMarkdown(text);
+          const firstH1 = extractDocumentParts(normalized).leadingH1;
+          record.markdown = normalized;
+          if (firstH1) record.title = firstH1;
+        }
+        record.rev += 1;
+        record.diskHash = diskHash;
+        record.savedRev = record.rev;
+        record.updatedAt = Date.now();
+        pushSnapshot(record, 'import', `Reloaded from ${targetPath}`);
+        await writeState(`doc.${record.docId}`, revision, record);
+        return payloadForUi(record);
       }
 
       case 'patch': {
@@ -877,6 +1027,13 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
             currentMd = res.markdown;
             s.status = 'accepted';
             s.resolvedAt = now;
+            if (s.commentId) {
+              const linked = record.comments.find((c) => c.id === s.commentId);
+              if (linked && linked.status === 'open') {
+                linked.status = 'resolved';
+                linked.updatedAt = now;
+              }
+            }
             appliedCount += 1;
           } else {
             failed.push({ id: s.id, reason: res.reason, message: res.message });

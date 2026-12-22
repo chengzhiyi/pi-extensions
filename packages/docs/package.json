@@ -1,7 +1,7 @@
 {
   "name": "@chengzhiyi/pi-docs",
   "version": "0.1.0",
-  "description": "Self-contained hosted v2 collaborative Markdown document plugin for pi-webapp, built on Tiptap/ProseMirror",
+  "description": "Self-contained hosted v2 collaborative Markdown document workbench for pi-webapp, built on BlockNote with distraction-free editing, auto-save, live π orb context, and reviewable AI red/green suggestions",
   "type": "module",
   "license": "MIT",
   "repository": {
@@ -45,8 +45,8 @@
     "display": {
       "name": "Docs",
       "description": {
-        "zh": "类飞书协作文档工作台：块级 Markdown 编辑、大纲目录、划词批注一键召唤 AI，AI 局部修改以红绿修订呈现并支持逐条采纳，绝不静默覆盖你的手改，原生同步工作区 .md 文件。",
-        "en": "Feishu-style collaborative docs workbench: block Markdown editing, outline TOC, inline comments that dispatch directly to the agent, red/green AI suggestions with accept/reject that never silently overwrite hand edits, and native workspace .md sync."
+        "zh": "为 pi-webapp 打造的纯净协作文档工作台：沉浸宽纸面块级编辑、静默自动保存、实时上下文直连悬浮 π 球、划词 AI 改写与批注，以及红绿审阅修订，原生无损同步工作区 .md 文件。",
+        "en": "Distraction-free collaborative docs workbench native to pi-webapp: focused block Markdown editing, silent workspace .md auto-save, live π orb context, inline AI rewrites and comments, and reviewable red/green suggestions."
       },
       "icon": "./dist/icon.svg",
       "iconMode": "mask",
@@ -56,8 +56,8 @@
       "entry": {
         "label": "Docs",
         "description": {
-          "zh": "类飞书协作文档、划词批注与 AI 红绿修订",
-          "en": "Feishu-style collaborative docs, inline comments & AI suggestions"
+          "zh": "纯净协作文档、划词 AI 改写与红绿修订",
+          "en": "Focused collaborative docs, AI rewrites & red/green suggestions"
         },
         "kind": "workspace",
         "category": "workspace"

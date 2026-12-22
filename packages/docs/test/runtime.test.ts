@@ -9,6 +9,7 @@ import { createRuntime } from '../src/runtime/index.ts';
 
 function makeHarness(options: {
   workspaceList?: (input: Record<string, unknown>) => Promise<{ entries: unknown[]; truncated: boolean }> | { entries: unknown[]; truncated: boolean };
+  workspaceReadOverride?: (path: string) => Promise<unknown> | unknown;
 } = {}) {
   const stateStore = new Map<string, { revision: number; schema: number; value: unknown }>();
   const workspaceFiles = new Map<string, { path: string; text: string; hash: string }>();
@@ -32,6 +33,9 @@ function makeHarness(options: {
         return structuredClone(next);
       }
       if (method === 'workspace.read') {
+        if (options.workspaceReadOverride) {
+          return await options.workspaceReadOverride(String(arg.path));
+        }
         const file = workspaceFiles.get(String(arg.path));
         return file ? { content: file.text, text: file.text, hash: file.hash } : null;
       }
@@ -39,8 +43,15 @@ function makeHarness(options: {
         const path = String(arg.path);
         const text = String(arg.text ?? '');
         const existing = workspaceFiles.get(path);
-        if (arg.expectedHash !== undefined && arg.expectedHash !== null && existing && existing.hash !== arg.expectedHash) {
-          throw Object.assign(new Error('External disk edit conflict'), { status: 409 });
+        if (!('expectedHash' in arg) || arg.expectedHash === undefined) {
+          throw Object.assign(new Error('expectedHash is required'), { status: 400, reason: 'invalid_input' });
+        }
+        if (arg.expectedHash === null) {
+          if (existing) {
+            throw Object.assign(new Error('File already exists on disk'), { status: 409, reason: 'file_conflict' });
+          }
+        } else if (!existing || existing.hash !== arg.expectedHash) {
+          throw Object.assign(new Error('External disk edit conflict'), { status: 409, reason: 'file_conflict' });
         }
         const hash = createHash('sha256').update(Buffer.from(text, 'utf8')).digest('hex');
         workspaceFiles.set(path, { path, text, hash });
@@ -73,7 +84,7 @@ function makeHarness(options: {
     return (await runtime).invoke(req) as Promise<Record<string, unknown>>;
   };
 
-  return { runtime, invoke, workspaceFiles };
+  return { runtime, invoke, workspaceFiles, stateStore };
 }
 
 test('full collaborative workflow: create -> outline/section read -> comment -> agent patch suggestion -> accept -> save -> revert', async () => {
@@ -297,4 +308,168 @@ test('production_links action reads workspace production.json and computes incre
   assert.deepEqual(impactRes.changedLineIds, ['L01']);
   assert.deepEqual((impactRes.impact as { affectedShotIds: string[] }).affectedShotIds, ['shot-01']);
   assert.deepEqual((impactRes.impact as { affectedAudioIds: string[] }).affectedAudioIds, ['aud-1']);
+});
+
+test('delete removes document from plugin list without deleting bound workspace .md and is human-only', async () => {
+  const { invoke, workspaceFiles } = makeHarness();
+  const created = await invoke('action', 'create', { title: 'Keep Disk File', markdown: '# Keep Disk File\n\nBody.' });
+  const docId = String((created.doc as { docId: string }).docId);
+  await invoke('action', 'save', { docId, path: 'docs/keep.md' });
+  assert.ok(workspaceFiles.has('docs/keep.md'));
+
+  // Agent tool cannot delete
+  await assert.rejects(
+    () => invoke('tool', 'delete', { docId }),
+    (err: unknown) => (err as { status?: number; reason?: string }).status === 403 && (err as { reason?: string }).reason === 'human_only',
+  );
+
+  // Human delete removes from index & state, preserves disk file
+  const deleted = await invoke('action', 'delete', { docId });
+  assert.equal(deleted.deleted, true);
+  assert.equal((deleted.docs as unknown[]).length, 0);
+  assert.ok(workspaceFiles.has('docs/keep.md'));
+
+  await assert.rejects(
+    () => invoke('action', 'get', { docId }),
+    (err: unknown) => (err as { status?: number }).status === 404,
+  );
+});
+
+test('external disk conflict supports reload_disk (with history backup) and read-then-CAS force overwrite (human-only)', async () => {
+  const { invoke, workspaceFiles } = makeHarness();
+  const created = await invoke('action', 'create', { title: 'Spec', markdown: '# Spec\n\nInitial text.' });
+  const docId = String((created.doc as { docId: string }).docId);
+  await invoke('action', 'save', { docId, path: 'docs/spec.md' });
+
+  // Local edit in pi-docs
+  await invoke('action', 'sync', { docId, markdown: '# Spec\n\nLocal edit in Docs.' });
+
+  // Simulate external edit on disk
+  const extText = '# Spec\n\nExternal edit from IDE.\n';
+  workspaceFiles.set('docs/spec.md', {
+    path: 'docs/spec.md',
+    text: extText,
+    hash: createHash('sha256').update(Buffer.from(extText, 'utf8')).digest('hex'),
+  });
+
+  // Normal save fails with 409
+  await assert.rejects(
+    () => invoke('action', 'save', { docId }),
+    (err: unknown) => (err as { status?: number }).status === 409,
+  );
+
+  // Agent save_tool cannot force-overwrite external disk edits
+  await assert.rejects(
+    () => invoke('tool', 'save_tool', { docId, force: true }),
+    (err: unknown) => (err as { status?: number }).status === 409,
+  );
+
+  // Human force overwrite succeeds via read-then-CAS
+  const forced = await invoke('action', 'save', { docId, force: true });
+  assert.equal((forced.saved as { path: string }).path, 'docs/spec.md');
+  assert.match(workspaceFiles.get('docs/spec.md')!.text, /Local edit in Docs/);
+
+  // Simulate a second external edit and verify reload_disk backs up local draft in history
+  await invoke('action', 'sync', { docId, markdown: '# Spec\n\nUnsaved local draft.' });
+  const extText2 = '# Spec\n\nSecond external edit.\n';
+  workspaceFiles.set('docs/spec.md', {
+    path: 'docs/spec.md',
+    text: extText2,
+    hash: createHash('sha256').update(Buffer.from(extText2, 'utf8')).digest('hex'),
+  });
+
+  const reloaded = await invoke('action', 'reload_disk', { docId });
+  const reloadedDoc = reloaded.doc as { markdown: string; history: Array<{ markdown: string; kind: string }> };
+  assert.match(reloadedDoc.markdown, /Second external edit/);
+  assert.ok(reloadedDoc.history.some((h) => h.markdown.includes('Unsaved local draft')));
+});
+
+test('accepting a suggestion linked to a commentId automatically resolves that open comment', async () => {
+  const { invoke } = makeHarness();
+  const created = await invoke('action', 'create', { title: 'Review', markdown: 'Old wording here.' });
+  const docId = String((created.doc as { docId: string }).docId);
+
+  const commented = await invoke('action', 'add_comment', {
+    docId,
+    anchor: { quote: 'Old wording here.' },
+    text: 'Make it sharper.',
+  });
+  const commentId = (commented.comment as { id: string }).id;
+
+  const patched = await invoke('tool', 'patch', {
+    docId,
+    ops: [{ op: 'replace', target: 'Old wording here.', content: 'Sharp new wording.', commentId }],
+  });
+  const suggestionId = (patched.suggestionIds as string[])[0]!;
+
+  const accepted = await invoke('action', 'resolve_suggestion', { docId, suggestionId, decision: 'accept' });
+  const doc = accepted.doc as { comments: Array<{ id: string; status: string }> };
+  assert.equal(doc.comments.find((c) => c.id === commentId)?.status, 'resolved');
+});
+
+test('isBlankDraft flags untouched empty drafts and stale blanks older than 15 minutes are garbage-collected', async () => {
+  const { invoke, stateStore } = makeHarness();
+  const blank = await invoke('action', 'create', { title: '无标题文档', markdown: '' });
+  const blankId = String((blank.doc as { docId: string }).docId);
+
+  const nonBlank = await invoke('action', 'create', { title: 'Real Doc', markdown: 'Content.' });
+  const nonBlankId = String((nonBlank.doc as { docId: string }).docId);
+
+  const listed1 = await invoke('action', 'list');
+  const docs1 = listed1.docs as Array<{ docId: string; isBlankDraft?: boolean }>;
+  assert.equal(docs1.find((d) => d.docId === blankId)?.isBlankDraft, true);
+  assert.equal(docs1.find((d) => d.docId === nonBlankId)?.isBlankDraft, false);
+
+  // Backdate the untouched blank stub by 20 minutes
+  const blankState = stateStore.get(`doc.${blankId}`)!;
+  (blankState.value as { updatedAt: number }).updatedAt = Date.now() - 20 * 60_000;
+
+  const listed2 = await invoke('action', 'list');
+  const docs2 = listed2.docs as Array<{ docId: string }>;
+  assert.equal(docs2.some((d) => d.docId === blankId), false);
+  assert.equal(docs2.some((d) => d.docId === nonBlankId), true);
+});
+
+test('save({ force: true }) rethrows non-404 workspace.read errors instead of masking them as 409', async () => {
+  let failRead = false;
+  const { invoke, workspaceFiles } = makeHarness({
+    workspaceReadOverride: (path) => {
+      if (failRead) {
+        throw Object.assign(new Error('Permission denied reading file'), { status: 403, reason: 'forbidden' });
+      }
+      const file = workspaceFiles.get(path);
+      return file ? { content: file.text, text: file.text, hash: file.hash } : null;
+    },
+  });
+  const created = await invoke('action', 'create', { title: 'Protected', markdown: '# Protected\n\nBody.' });
+  const docId = String((created.doc as { docId: string }).docId);
+  await invoke('action', 'save', { docId, path: 'docs/protected.md' });
+
+  failRead = true;
+  await assert.rejects(
+    () => invoke('action', 'save', { docId, force: true }),
+    (err: unknown) => (err as { status?: number }).status === 403,
+  );
+});
+
+test('openFromWorkspace ignores # comments inside fenced code blocks and refreshes title when leading H1 changes', async () => {
+  const { invoke, workspaceFiles } = makeHarness();
+  const h1LessWithCode = '## Setup\n\n```bash\n# install deps\npnpm install\n```\n';
+  workspaceFiles.set('docs/setup.md', {
+    path: 'docs/setup.md',
+    text: h1LessWithCode,
+    hash: createHash('sha256').update(Buffer.from(h1LessWithCode, 'utf8')).digest('hex'),
+  });
+  const opened = await invoke('action', 'open', { path: 'docs/setup.md' });
+  assert.equal((opened.doc as { title: string }).title, 'setup');
+
+  // Now update disk file with a leading H1 and re-open
+  const updatedWithH1 = '# Real Setup Guide\n\n## Setup\n\nUpdated.\n';
+  workspaceFiles.set('docs/setup.md', {
+    path: 'docs/setup.md',
+    text: updatedWithH1,
+    hash: createHash('sha256').update(Buffer.from(updatedWithH1, 'utf8')).digest('hex'),
+  });
+  const reopened = await invoke('action', 'open', { path: 'docs/setup.md' });
+  assert.equal((reopened.doc as { title: string }).title, 'Real Setup Guide');
 });

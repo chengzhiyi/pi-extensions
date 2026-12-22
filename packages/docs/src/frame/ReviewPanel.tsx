@@ -1,13 +1,12 @@
 /**
- * Right-hand Feishu-style Review Panel with Lucide SVG icons:
- * - Tab 1: Red/Green AI Suggestions (word-level diff, jump-to-anchor, Accept/Reject, Accept All/Reject All)
- * - Tab 2: Inline Comment threads (one-click "Send All Comments to AI", replies, resolve/reopen, delete)
+ * Progressive-disclosure right Review Drawer for @chengzhiyi/pi-docs:
+ * - Tab 1: Red/Green AI Suggestions (word-level diff, linked comment badge, stale-anchor clarity, Accept/Reject)
+ * - Tab 2: Inline Comment threads (per-comment "Send to AI", batch "Send All to AI", replies, resolve/reopen, delete)
  */
-import { Check, GitPullRequest, MessageSquare, Sparkles, X } from 'lucide-react';
-import { useState } from 'react';
+import { AlertCircle, Check, GitPullRequest, Link2, MessageSquare, Sparkles, X } from 'lucide-react';
+import { useMemo, useState } from 'react';
 import type { DocComment, DocPatchOpKind, DocSuggestion, TextAnchor } from '../contract/types.ts';
-import type { Locale } from './i18n.ts';
-import { getCopy } from './i18n.ts';
+import { type Locale, formatRelativeTime, getCopy } from './i18n.ts';
 
 export type ReviewTab = 'suggestions' | 'comments';
 
@@ -19,13 +18,18 @@ interface ReviewPanelProps {
   comments: DocComment[];
   activeSuggestionId: string | null;
   activeCommentId: string | null;
+  staleSuggestionIds?: Set<string>;
+  staleCommentIds?: Set<string>;
   busy: boolean;
+  onClose?: () => void;
   onSelectSuggestion: (id: string, anchor: TextAnchor) => void;
   onResolveSuggestion: (decision: 'accept' | 'reject' | 'accept_all' | 'reject_all', id?: string) => Promise<void>;
+  onReproposeSuggestion?: (sug: DocSuggestion) => Promise<void>;
   onSelectComment: (id: string, anchor: TextAnchor) => void;
   onReplyComment: (commentId: string, text: string) => Promise<void>;
   onToggleResolveComment: (commentId: string) => Promise<void>;
   onDeleteComment: (commentId: string) => Promise<void>;
+  onDispatchSingleCommentToAi?: (comment: DocComment) => Promise<void>;
   onDispatchAllCommentsToAi: () => Promise<void>;
 }
 
@@ -52,13 +56,18 @@ export function ReviewPanel({
   comments,
   activeSuggestionId,
   activeCommentId,
+  staleSuggestionIds,
+  staleCommentIds,
   busy,
+  onClose,
   onSelectSuggestion,
   onResolveSuggestion,
+  onReproposeSuggestion,
   onSelectComment,
   onReplyComment,
   onToggleResolveComment,
   onDeleteComment,
+  onDispatchSingleCommentToAi,
   onDispatchAllCommentsToAi,
 }: ReviewPanelProps) {
   const t = getCopy(locale);
@@ -68,6 +77,7 @@ export function ReviewPanel({
   const pendingSuggestions = suggestions.filter((s) => s.status === 'pending');
   const openComments = comments.filter((c) => c.status === 'open');
   const visibleComments = showResolved ? comments : openComments;
+  const commentById = useMemo(() => new Map(comments.map((c) => [c.id, c])), [comments]);
 
   const submitReply = async (commentId: string) => {
     const text = (replyDrafts[commentId] ?? '').trim();
@@ -77,7 +87,7 @@ export function ReviewPanel({
   };
 
   return (
-    <aside className="pi-review-panel" aria-label="Review panel">
+    <aside className="pi-review-panel" aria-label="Review panel" data-testid="review-drawer">
       <div className="pi-review-tabs">
         <button
           type="button"
@@ -99,6 +109,16 @@ export function ReviewPanel({
           <span>{t.comments}</span>
           {openComments.length > 0 && <span className="pi-badge pi-badge-amber">{openComments.length}</span>}
         </button>
+        {onClose && (
+          <button
+            type="button"
+            className="pi-icon-btn pi-icon-btn-xs pi-review-close"
+            title={t.cancel}
+            onClick={onClose}
+          >
+            <X size={14} />
+          </button>
+        )}
       </div>
 
       {tab === 'suggestions' ? (
@@ -142,6 +162,8 @@ export function ReviewPanel({
             <div className="pi-review-list">
               {pendingSuggestions.map((sug) => {
                 const isActive = sug.id === activeSuggestionId;
+                const isStale = staleSuggestionIds?.has(sug.id) ?? false;
+                const linkedComment = sug.commentId ? commentById.get(sug.commentId) : undefined;
                 return (
                   <div
                     key={sug.id}
@@ -150,9 +172,23 @@ export function ReviewPanel({
                     onClick={() => onSelectSuggestion(sug.id, sug.anchor)}
                   >
                     <div className="pi-sug-card-head">
-                      <span className="pi-op-tag">{opLabel(sug.op, t)}</span>
-                      <span className="pi-sug-rev">r{sug.baseRev}</span>
+                      <div className="pi-sug-head-left">
+                        <span className="pi-op-tag">{opLabel(sug.op, t)}</span>
+                        {linkedComment && (
+                          <span className="pi-linked-tag" title={linkedComment.text}>
+                            <Link2 size={10} />
+                            <span>{t.linkedCommentTag}</span>
+                          </span>
+                        )}
+                      </div>
+                      <span className="pi-sug-time">{formatRelativeTime(sug.createdAt, locale)}</span>
                     </div>
+                    {isStale && (
+                      <div className="pi-stale-badge" data-testid={`stale-sug-${sug.id}`}>
+                        <AlertCircle size={12} />
+                        <span>{t.staleAnchorBadge}</span>
+                      </div>
+                    )}
                     {sug.reason && <div className="pi-sug-reason">{sug.reason}</div>}
                     <div className="pi-diff-box">
                       {sug.segments.map((seg, idx) => (
@@ -171,32 +207,63 @@ export function ReviewPanel({
                       ))}
                     </div>
                     <div className="pi-sug-card-actions">
-                      <button
-                        type="button"
-                        className="pi-btn pi-btn-accept pi-btn-sm"
-                        data-testid={`accept-sug-${sug.id}`}
-                        disabled={busy}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void onResolveSuggestion('accept', sug.id);
-                        }}
-                      >
-                        <Check size={13} />
-                        <span>{t.accept}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="pi-btn pi-btn-ghost pi-btn-sm"
-                        data-testid={`reject-sug-${sug.id}`}
-                        disabled={busy}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void onResolveSuggestion('reject', sug.id);
-                        }}
-                      >
-                        <X size={13} />
-                        <span>{t.reject}</span>
-                      </button>
+                      {isStale && onReproposeSuggestion ? (
+                        <>
+                          <button
+                            type="button"
+                            className="pi-btn pi-btn-primary pi-btn-sm"
+                            disabled={busy}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void onReproposeSuggestion(sug);
+                            }}
+                          >
+                            <Sparkles size={12} />
+                            <span>{t.staleAnchorRepropose}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="pi-btn pi-btn-ghost pi-btn-sm"
+                            data-testid={`reject-sug-${sug.id}`}
+                            disabled={busy}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void onResolveSuggestion('reject', sug.id);
+                            }}
+                          >
+                            <span>{t.staleAnchorDismiss}</span>
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            className="pi-btn pi-btn-accept pi-btn-sm"
+                            data-testid={`accept-sug-${sug.id}`}
+                            disabled={busy}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void onResolveSuggestion('accept', sug.id);
+                            }}
+                          >
+                            <Check size={13} />
+                            <span>{t.accept}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="pi-btn pi-btn-ghost pi-btn-sm"
+                            data-testid={`reject-sug-${sug.id}`}
+                            disabled={busy}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void onResolveSuggestion('reject', sug.id);
+                            }}
+                          >
+                            <X size={13} />
+                            <span>{t.reject}</span>
+                          </button>
+                        </>
+                      )}
                     </div>
                   </div>
                 );
@@ -244,6 +311,7 @@ export function ReviewPanel({
             <div className="pi-review-list">
               {visibleComments.map((comment) => {
                 const isActive = comment.id === activeCommentId;
+                const isStale = comment.status === 'open' && (staleCommentIds?.has(comment.id) ?? false);
                 return (
                   <div
                     key={comment.id}
@@ -261,6 +329,12 @@ export function ReviewPanel({
                       “{comment.anchor.quote.slice(0, 100)}
                       {comment.anchor.quote.length > 100 ? '…' : ''}”
                     </div>
+                    {isStale && (
+                      <div className="pi-stale-badge">
+                        <AlertCircle size={12} />
+                        <span>{t.staleAnchorBadge}</span>
+                      </div>
+                    )}
                     <div className="pi-cmt-entry">
                       <span className={comment.author === 'agent' ? 'pi-author-badge pi-author-ai' : 'pi-author-badge'}>
                         {comment.author === 'agent' ? t.agentAuthor : t.humanAuthor}
@@ -306,6 +380,18 @@ export function ReviewPanel({
                     </div>
 
                     <div className="pi-cmt-footer" onClick={(e) => e.stopPropagation()}>
+                      {comment.status === 'open' && onDispatchSingleCommentToAi && (
+                        <button
+                          type="button"
+                          className="pi-link-btn pi-link-inline pi-cmt-ai-btn"
+                          data-testid={`dispatch-comment-${comment.id}`}
+                          disabled={busy}
+                          onClick={() => void onDispatchSingleCommentToAi(comment)}
+                        >
+                          <Sparkles size={11} />
+                          <span>{t.dispatchSingleToAi}</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="pi-link-btn"

@@ -142,6 +142,11 @@ export function reportHostPointerActivity(): Promise<void> {
   return hostCall<void>('pointerActivity', {}).catch(() => undefined);
 }
 
+export function reportHostContext(context: { detail?: string; reference?: string } | null): Promise<void> {
+  if (!isHosted || !port) return Promise.resolve();
+  return hostCall<void>('reportContext', context).catch(() => undefined);
+}
+
 export async function downloadBlob(blob: Blob, name: string): Promise<void> {
   if (isHosted && port && hostState.mount?.hostUi?.downloadFile) {
     await hostCall('downloadFile', { blob, name }, true);
@@ -182,12 +187,14 @@ export function reportStatus(): Promise<unknown> {
   return statusChain;
 }
 
-const CONTRIBUTION: HostedViewContribution = {
+const CONTRIBUTION: HostedViewContribution & {
+  fileHandlers?: Array<{ extensions: string[]; mode: 'default' | 'option'; panelKind?: string }>;
+} = {
   entry: {
     label: 'Docs',
     description: {
-      zh: '类飞书协作文档、划词批注与 AI 红绿修订',
-      en: 'Feishu-style collaborative docs, inline comments & AI suggestions',
+      zh: '纯净协作文档、划词 AI 改写与红绿修订',
+      en: 'Focused collaborative docs, AI rewrites & red/green suggestions',
     },
     kind: 'workspace',
     category: 'workspace',
@@ -196,6 +203,10 @@ const CONTRIBUTION: HostedViewContribution = {
   artifactTools: ['doc_create', 'doc_patch', 'doc_save'],
   toolViews: [],
   panelAlias: { prefix: 'doc:', kind: 'editor', title: 'Docs' },
+  fileHandlers: [
+    { extensions: ['.pidoc'], mode: 'default', panelKind: 'editor' },
+    { extensions: ['.md', '.markdown'], mode: 'option', panelKind: 'editor' },
+  ],
 };
 
 const VALID_KINDS = new Set(['controller', 'workspace', 'editor', 'tool']);
@@ -209,6 +220,14 @@ async function flush(): Promise<{ dirty: false; busy: false }> {
   return { dirty: false, busy: false };
 }
 
+function setOptionalCssVar(root: HTMLElement, name: string, value: unknown) {
+  if (typeof value === 'string' && value.trim()) {
+    root.style.setProperty(name, value.trim());
+  } else {
+    root.style.removeProperty(name);
+  }
+}
+
 function applyThemeAttributes(mount: ExtendedDocsMount) {
   const root = document.documentElement;
   root.dataset.theme = mount.theme === 'dark' ? 'dark' : 'light';
@@ -219,6 +238,18 @@ function applyThemeAttributes(mount: ExtendedDocsMount) {
   root.style.setProperty('--pi-safe-right', px(insets?.right));
   root.style.setProperty('--pi-safe-bottom', px(insets?.bottom));
   root.style.setProperty('--pi-safe-left', px(insets?.left));
+
+  const palette = mount.palette;
+  setOptionalCssVar(root, '--bg', palette?.background);
+  setOptionalCssVar(root, '--bg-subtle', palette?.surface);
+  setOptionalCssVar(root, '--bg-elevated', palette?.background);
+  setOptionalCssVar(root, '--bg-hover', palette?.hover);
+  setOptionalCssVar(root, '--border', palette?.border);
+  setOptionalCssVar(root, '--text', palette?.text);
+  setOptionalCssVar(root, '--text-secondary', palette?.muted);
+  setOptionalCssVar(root, '--accent', palette?.accent);
+  setOptionalCssVar(root, '--accent-text', palette?.accentText);
+  setOptionalCssVar(root, '--red', palette?.danger);
 }
 
 async function handleHostRequest(method: string, input: unknown): Promise<unknown> {

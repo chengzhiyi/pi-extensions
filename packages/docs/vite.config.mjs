@@ -61,10 +61,42 @@ function blocknoteCspAdapter() {
   };
 }
 
+function trimUnusedEmojiLocales() {
+  let trimmed = false;
+  return {
+    name: 'docs-trim-unused-emoji-locales',
+    enforce: 'pre',
+    transform(code, id) {
+      if (/@blocknote[\\/]core[\\/]dist[\\/]emoji-data\.js$/.test(id)) {
+        const enMatch = /en:\s*\(\)\s*=>\s*import\("(\.\/en-[^"]+\.js)"\)/.exec(code);
+        if (!enMatch) {
+          this.error('@blocknote/core emoji-data.js format changed; review locale trimmer');
+        }
+        const enChunk = enMatch[1];
+        const next = code.replace(
+          /^\t(?:"?([a-z-]+)"?):\s*\(\)\s*=>\s*import\("\.\/[^"]+\.js"\)(,?)$/gm,
+          (line, lang, comma) => {
+            if (lang === 'en' || lang === 'zh') return line;
+            return `\t${lang.includes('-') ? `"${lang}"` : lang}: () => import("${enChunk}")${comma}`;
+          },
+        );
+        trimmed = next !== code;
+        return { code: next, map: null };
+      }
+      return null;
+    },
+    buildEnd(err) {
+      if (!err && !trimmed) {
+        this.error('Unused emoji locale trimmer did not run');
+      }
+    },
+  };
+}
+
 export default defineConfig({
   root: fileURLToPath(new URL('./src/frame/', import.meta.url)),
   base: './',
-  plugins: [blocknoteCspAdapter()],
+  plugins: [blocknoteCspAdapter(), trimUnusedEmojiLocales()],
   define: {
     'process.env.NODE_ENV': '"production"',
   },
