@@ -16,6 +16,203 @@ export function normalizeMarkdown(md: string): string {
   return md.replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ').replace(/\n{3,}/g, '\n\n').trimEnd();
 }
 
+export interface DocumentParts {
+  frontmatter: string | null;
+  leadingH1: string | null;
+  body: string;
+}
+
+/**
+ * Split a Markdown document into optional leading YAML frontmatter (`--- ... ---`),
+ * optional leading `# H1` title, and remaining body Markdown without touching
+ * horizontal rules or headings inside the body.
+ */
+export function extractDocumentParts(markdown: string): DocumentParts {
+  const normalized = normalizeMarkdown(markdown);
+  if (!normalized) {
+    return { frontmatter: null, leadingH1: null, body: '' };
+  }
+
+  const lines = normalized.split('\n');
+  let frontmatter: string | null = null;
+  let bodyStart = 0;
+
+  if ((lines[0] ?? '').trim() === '---') {
+    let closeIdx = -1;
+    let hasYamlEntry = false;
+    for (let i = 1; i < Math.min(lines.length, 80); i += 1) {
+      const trimmed = (lines[i] ?? '').trim();
+      if (trimmed === '---') {
+        closeIdx = i;
+        break;
+      }
+      if (/^[a-zA-Z0-9_-]+\s*:/.test(trimmed)) {
+        hasYamlEntry = true;
+      }
+    }
+    if (closeIdx > 1 && hasYamlEntry) {
+      frontmatter = lines.slice(0, closeIdx + 1).join('\n');
+      bodyStart = closeIdx + 1;
+    }
+  }
+
+  while (bodyStart < lines.length && (lines[bodyStart] ?? '').trim() === '') {
+    bodyStart += 1;
+  }
+
+  let leadingH1: string | null = null;
+  const firstLine = lines[bodyStart] ?? '';
+  const h1Match = /^#\s+(.+?)\s*#*\s*$/.exec(firstLine);
+  if (h1Match) {
+    leadingH1 = h1Match[1]!.trim();
+    bodyStart += 1;
+    while (bodyStart < lines.length && (lines[bodyStart] ?? '').trim() === '') {
+      bodyStart += 1;
+    }
+  }
+
+  const body = normalizeMarkdown(lines.slice(bodyStart).join('\n'));
+  return { frontmatter, leadingH1, body };
+}
+
+/**
+ * Reassemble canonical Markdown from frontmatter, optional unified leading `# H1`, and body.
+ */
+export function assembleDocumentMarkdown(parts: {
+  frontmatter: string | null;
+  title: string;
+  hasLeadingH1: boolean;
+  body: string;
+}): string {
+  const segments: string[] = [];
+  const fm = parts.frontmatter?.trim();
+  if (fm) segments.push(fm);
+  const title = parts.title.trim();
+  if (parts.hasLeadingH1 && title) {
+    segments.push(`# ${title}`);
+  }
+  const body = normalizeMarkdown(parts.body).replace(/^\n+/, '');
+  if (body) segments.push(body);
+  return normalizeMarkdown(segments.join('\n\n'));
+}
+
+/**
+ * Encode GitHub/Feishu callout blockquotes (`> [!NOTE|TIP|WARNING|IMPORTANT]`)
+ * into deterministic sentinel blockquotes so BlockNote parses and preserves them
+ * without altering fenced code blocks or plain blockquotes.
+ */
+export function encodeCalloutsForBlockNote(markdown: string): string {
+  const normalized = normalizeMarkdown(markdown);
+  if (!normalized) return '';
+  const lines = normalized.split('\n');
+  const out: string[] = [];
+  let inFence = false;
+  let fenceChar = '';
+  let fenceLen = 0;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i] ?? '';
+    const fenceMatch = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+    if (fenceMatch) {
+      const marker = fenceMatch[1]!;
+      if (!inFence) {
+        inFence = true;
+        fenceChar = marker[0]!;
+        fenceLen = marker.length;
+      } else if (marker[0] === fenceChar && marker.length >= fenceLen) {
+        inFence = false;
+      }
+      out.push(line);
+      continue;
+    }
+    if (inFence) {
+      out.push(line);
+      continue;
+    }
+
+    const headerMatch = /^>\s*\[!(NOTE|TIP|WARNING|IMPORTANT)\]\s*(.*)$/i.exec(line);
+    if (!headerMatch) {
+      out.push(line);
+      continue;
+    }
+
+    const kind = headerMatch[1]!.toUpperCase();
+    const inlineRest = headerMatch[2]!.trim();
+    const bodyLines: string[] = [];
+    if (inlineRest) bodyLines.push(inlineRest);
+
+    while (i + 1 < lines.length && /^>/.test(lines[i + 1] ?? '')) {
+      i += 1;
+      bodyLines.push((lines[i] ?? '').replace(/^>\s?/, ''));
+    }
+
+    if (bodyLines.length === 0) {
+      out.push(`> PI_CALLOUT_${kind}::`);
+    } else {
+      out.push(`> PI_CALLOUT_${kind}:: ${bodyLines[0]!}`);
+      for (let j = 1; j < bodyLines.length; j += 1) {
+        out.push(bodyLines[j] ? `> ${bodyLines[j]}` : '>');
+      }
+    }
+  }
+
+  return normalizeMarkdown(out.join('\n'));
+}
+
+/**
+ * Decode BlockNote sentinel callouts back into canonical `> [!NOTE|TIP|WARNING|IMPORTANT]` Markdown
+ * while leaving fenced code blocks untouched.
+ */
+export function decodeCalloutsFromBlockNote(markdown: string): string {
+  const normalized = normalizeMarkdown(markdown);
+  if (!normalized) return '';
+  const lines = normalized.split('\n');
+  const out: string[] = [];
+  let inFence = false;
+  let fenceChar = '';
+  let fenceLen = 0;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i] ?? '';
+    const fenceMatch = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+    if (fenceMatch) {
+      const marker = fenceMatch[1]!;
+      if (!inFence) {
+        inFence = true;
+        fenceChar = marker[0]!;
+        fenceLen = marker.length;
+      } else if (marker[0] === fenceChar && marker.length >= fenceLen) {
+        inFence = false;
+      }
+      out.push(line);
+      continue;
+    }
+    if (inFence) {
+      out.push(line);
+      continue;
+    }
+
+    const sentinelMatch = /^>\s*PI\\?_CALLOUT\\?_(NOTE|TIP|WARNING|IMPORTANT)::\s?(.*)$/i.exec(line);
+    if (!sentinelMatch) {
+      out.push(line);
+      continue;
+    }
+
+    const kind = sentinelMatch[1]!.toUpperCase();
+    const firstBody = sentinelMatch[2]!;
+    out.push(`> [!${kind}]`);
+    if (firstBody) {
+      out.push(`> ${firstBody}`);
+    }
+    while (i + 1 < lines.length && /^>/.test(lines[i + 1] ?? '')) {
+      i += 1;
+      out.push(lines[i]!);
+    }
+  }
+
+  return normalizeMarkdown(out.join('\n'));
+}
+
 export function slugifyHeading(text: string): string {
   const cleaned = text
     .toLowerCase()

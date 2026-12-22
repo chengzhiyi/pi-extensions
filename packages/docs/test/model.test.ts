@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  assembleDocumentMarkdown,
   computeDocStats,
+  decodeCalloutsFromBlockNote,
+  encodeCalloutsForBlockNote,
+  extractDocumentParts,
   markdownToEditorHtml,
   markdownToFeishuHtml,
   parseOutline,
@@ -261,4 +265,102 @@ test('parseDocProductionLinks and evaluateDocProductionImpact detect frontmatter
   assert.deepEqual(evaluated.impact?.affectedAudioIds, ['aud-1']);
   assert.deepEqual(evaluated.impact?.affectedShotIds, ['shot-01']);
   assert.deepEqual(evaluated.impact?.affectedSceneIds, ['scene-1']);
+});
+
+test('extractDocumentParts splits leading YAML frontmatter, leading H1, and body without confusing horizontal rules', () => {
+  const full = [
+    '---',
+    'piProduction: production.json',
+    'author: alice',
+    '---',
+    '',
+    '# Episode One',
+    '',
+    '## Scene 1',
+    '',
+    'Hello world.',
+  ].join('\n');
+  const parts = extractDocumentParts(full);
+  assert.equal(parts.frontmatter, '---\npiProduction: production.json\nauthor: alice\n---');
+  assert.equal(parts.leadingH1, 'Episode One');
+  assert.equal(parts.body, '## Scene 1\n\nHello world.');
+
+  const h1Less = '## Context\n\n---\n\nParagraph after HR.';
+  const parts2 = extractDocumentParts(h1Less);
+  assert.equal(parts2.frontmatter, null);
+  assert.equal(parts2.leadingH1, null);
+  assert.equal(parts2.body, '## Context\n\n---\n\nParagraph after HR.');
+
+  const hrAtTopUnclosed = '---\n\n# Not Frontmatter\n\nBody text.';
+  const parts3 = extractDocumentParts(hrAtTopUnclosed);
+  assert.equal(parts3.frontmatter, null);
+  assert.equal(parts3.leadingH1, null);
+  assert.equal(parts3.body, '---\n\n# Not Frontmatter\n\nBody text.');
+});
+
+test('assembleDocumentMarkdown faithfully reattaches frontmatter and optional leading H1', () => {
+  assert.equal(
+    assembleDocumentMarkdown({
+      frontmatter: '---\npiProduction: production.json\n---',
+      title: 'Updated Title',
+      hasLeadingH1: true,
+      body: '## Section\n\nBody text.',
+    }),
+    '---\npiProduction: production.json\n---\n\n# Updated Title\n\n## Section\n\nBody text.',
+  );
+
+  assert.equal(
+    assembleDocumentMarkdown({
+      frontmatter: null,
+      title: 'Ignored Title',
+      hasLeadingH1: false,
+      body: '## Context\n\nStill H1-less.',
+    }),
+    '## Context\n\nStill H1-less.',
+  );
+
+  assert.equal(
+    assembleDocumentMarkdown({
+      frontmatter: null,
+      title: 'Untitled Document',
+      hasLeadingH1: false,
+      body: '',
+    }),
+    '',
+  );
+});
+
+test('encodeCalloutsForBlockNote and decodeCalloutsFromBlockNote roundtrip all four callout kinds while sparing code fences and plain quotes', () => {
+  const md = [
+    '> [!NOTE]',
+    '> First note line',
+    '> Second note line',
+    '',
+    '> [!TIP]',
+    '> Single tip.',
+    '',
+    '> [!WARNING]',
+    '> Watch out.',
+    '',
+    '> [!IMPORTANT]',
+    '> Must read.',
+    '',
+    '> Plain blockquote stays plain.',
+    '',
+    '```markdown',
+    '> [!NOTE]',
+    '> Inside fenced code block.',
+    '```',
+  ].join('\n');
+
+  const encoded = encodeCalloutsForBlockNote(md);
+  assert.match(encoded, /PI_CALLOUT_NOTE::/);
+  assert.match(encoded, /PI_CALLOUT_TIP::/);
+  assert.match(encoded, /PI_CALLOUT_WARNING::/);
+  assert.match(encoded, /PI_CALLOUT_IMPORTANT::/);
+  // Code fence content must not be rewritten
+  assert.match(encoded, /```markdown\n> \[!NOTE\]\n> Inside fenced code block\.\n```/);
+
+  const decoded = decodeCalloutsFromBlockNote(encoded);
+  assert.equal(decoded, md);
 });
