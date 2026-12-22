@@ -28,7 +28,7 @@
     },
     "frontend": {
       "document": "./dist/frame.html",
-      "controller": "./dist/frame.html"
+      "controller": "./dist/controller.html"
     },
     "resourcesManifest": "./dist/resources.json",
     "dataSchemaVersion": 1,
