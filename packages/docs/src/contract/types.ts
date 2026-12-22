@@ -125,6 +125,7 @@ export interface DocSummary {
   unsaved: boolean;
   openCommentCount: number;
   pendingSuggestionCount: number;
+  isBlankDraft: boolean;
   stats: DocStats;
   updatedAt: number;
 }
