@@ -65,6 +65,8 @@ const COPY = {
     gridView: 'Edit Grid',
     undoAgent: 'Undo Agent',
     lockedBadge: (n: number) => `${n} protected`,
+    conflictBadge: (n: number) => `${n} conflict${n > 1 ? 's' : ''} · Review`,
+    reviewLater: 'Review later',
     noLocked: 'No human-edited locks yet. Edit any cell to protect it from Agent overwrites.',
     unlock: 'Unlock',
     unlockAll: 'Unlock all',
@@ -103,6 +105,8 @@ const COPY = {
     gridView: '表格编辑',
     undoAgent: '撤销 AI 修改',
     lockedBadge: (n: number) => `已保护 ${n} 格`,
+    conflictBadge: (n: number) => `${n} 处冲突 · 待审阅`,
+    reviewLater: '稍后处理',
     noLocked: '暂无手改锁定单元格。在画布中修改任意单元格后，AI 后续更新不会静默覆盖它。',
     unlock: '解锁',
     unlockAll: '全部解锁',
@@ -189,6 +193,7 @@ export function App() {
   const [dirty, setDirty] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [showLocks, setShowLocks] = useState(false);
+  const [showConflictModal, setShowConflictModal] = useState(false);
   const [showOpenDialog, setShowOpenDialog] = useState(false);
   const [openPath, setOpenPath] = useState('');
   const [appView, setAppView] = useState(false);
@@ -208,6 +213,7 @@ export function App() {
   const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const errorsRef = useRef<string[]>([]);
   const lastViewSyncKeyRef = useRef<string | null>(null);
+  const lastProposalIdRef = useRef<string | null>(null);
 
   docRef.current = doc;
   dirtyRef.current = dirty;
@@ -605,6 +611,15 @@ export function App() {
     () => doc?.proposals.find((p) => p.status === 'pending') ?? null,
     [doc],
   );
+  useEffect(() => {
+    const nextId = pendingProposal?.id ?? null;
+    if (nextId && nextId !== lastProposalIdRef.current) {
+      setShowConflictModal(true);
+    } else if (!nextId) {
+      setShowConflictModal(false);
+    }
+    lastProposalIdRef.current = nextId;
+  }, [pendingProposal?.id]);
   const lockedList = useMemo(() => Object.entries(doc?.humanEditedCells ?? {}), [doc]);
   const canUndoAgent = useMemo(() => !!doc?.changes.some((c) => c.undoable), [doc]);
 
@@ -697,6 +712,17 @@ export function App() {
               {t.undoAgent}
             </button>
           )}
+          {pendingProposal && (
+            <button
+              type="button"
+              className="ps-btn ps-btn-conflict"
+              data-testid="open-conflict-modal-btn"
+              onClick={() => setShowConflictModal(true)}
+            >
+              <span className="ps-conflict-dot" aria-hidden="true" />
+              {t.conflictBadge(pendingProposal.conflicts.length)}
+            </button>
+          )}
           {doc && (
             <div className="ps-lock-wrap">
               <button
@@ -760,65 +786,97 @@ export function App() {
         </div>
       )}
 
-      {pendingProposal && (
-        <section className="ps-review-banner" data-testid="conflict-review-banner">
-          <div className="ps-review-header">
-            <div>
-              <div className="ps-review-title">
-                {t.reviewTitle}: <strong>{pendingProposal.title}</strong>
+      {pendingProposal && showConflictModal && (
+        <div
+          className="ps-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t.reviewTitle}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowConflictModal(false);
+          }}
+        >
+          <section className="ps-modal ps-conflict-modal" data-testid="conflict-review-banner">
+            <div className="ps-conflict-head">
+              <div className="ps-conflict-head-main">
+                <span className="ps-conflict-pill">{t.conflictBadge(pendingProposal.conflicts.length)}</span>
+                <h3 className="ps-conflict-title">{pendingProposal.title || t.reviewTitle}</h3>
+                <p className="ps-conflict-meta">
+                  {t.reviewSummary(
+                    pendingProposal.nonConflictingPreview.length,
+                    pendingProposal.conflicts.length,
+                  )}
+                </p>
               </div>
-              <div className="ps-review-meta">
-                {t.reviewSummary(
-                  pendingProposal.nonConflictingPreview.length,
-                  pendingProposal.conflicts.length,
-                )}
-              </div>
-            </div>
-            <div className="ps-review-actions">
               <button
                 type="button"
-                className="ps-btn ps-btn-primary"
-                data-testid="apply-non-conflicting-btn"
-                disabled={busy}
-                onClick={() => void handleResolveProposal(pendingProposal.id, 'non_conflicting')}
+                className="ps-modal-close"
+                aria-label={t.reviewLater}
+                onClick={() => setShowConflictModal(false)}
               >
-                {t.applySafe}
-              </button>
-              <button
-                type="button"
-                className="ps-btn"
-                data-testid="keep-original-btn"
-                disabled={busy}
-                onClick={() => void handleResolveProposal(pendingProposal.id, 'reject')}
-              >
-                {t.keepOriginal}
+                ×
               </button>
             </div>
-          </div>
 
-          <div className="ps-diff-table-wrap">
-            <table className="ps-diff-table">
-              <thead>
-                <tr>
-                  <th>{t.colCell}</th>
-                  <th>{t.colYours}</th>
-                  <th>{t.colProposed}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {pendingProposal.conflicts.slice(0, 12).map((c: CellConflictDiff) => (
-                  <tr key={c.key}>
-                    <td className="ps-mono">
-                      {c.sheetName}!{c.a1}
-                    </td>
-                    <td className="ps-val-current">{formatCellValue(c.current)}</td>
-                    <td className="ps-val-proposed">{formatCellValue(c.proposed)}</td>
+            <div className="ps-diff-table-wrap">
+              <table className="ps-diff-table">
+                <thead>
+                  <tr>
+                    <th>{t.colCell}</th>
+                    <th>{t.colYours}</th>
+                    <th>{t.colProposed}</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
+                </thead>
+                <tbody>
+                  {pendingProposal.conflicts.slice(0, 12).map((c: CellConflictDiff) => (
+                    <tr key={c.key}>
+                      <td className="ps-mono">
+                        {c.sheetName}!{c.a1}
+                      </td>
+                      <td>
+                        <span className="ps-val-chip ps-val-current">{formatCellValue(c.current)}</span>
+                      </td>
+                      <td>
+                        <span className="ps-val-chip ps-val-proposed">{formatCellValue(c.proposed)}</span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="ps-conflict-footer">
+              <button
+                type="button"
+                className="ps-btn ps-btn-ghost"
+                disabled={busy}
+                onClick={() => setShowConflictModal(false)}
+              >
+                {t.reviewLater}
+              </button>
+              <div className="ps-review-actions">
+                <button
+                  type="button"
+                  className="ps-btn"
+                  data-testid="keep-original-btn"
+                  disabled={busy}
+                  onClick={() => void handleResolveProposal(pendingProposal.id, 'reject')}
+                >
+                  {t.keepOriginal}
+                </button>
+                <button
+                  type="button"
+                  className="ps-btn ps-btn-primary"
+                  data-testid="apply-non-conflicting-btn"
+                  disabled={busy}
+                  onClick={() => void handleResolveProposal(pendingProposal.id, 'non_conflicting')}
+                >
+                  {t.applySafe}
+                </button>
+              </div>
+            </div>
+          </section>
+        </div>
       )}
 
       {showOpenDialog && (

@@ -1,40 +1,40 @@
 {
   "schema": "pi3d/v1",
   "title": "Supercar Studio",
-  "background": "#050810",
+  "background": "#060912",
   "environment": {
-    "preset": "night",
+    "preset": "studio",
     "toneMapping": "agx",
-    "envIntensity": 1.35,
+    "envIntensity": 1.45,
     "grid": false,
     "floor": {
       "enabled": true,
-      "color": "#080d18",
-      "roughness": 0.34,
+      "color": "#090e1a",
+      "roughness": 0.3,
       "y": -0.18
     },
     "fog": {
-      "color": "#050810",
-      "near": 12,
-      "far": 30
+      "color": "#060912",
+      "near": 14,
+      "far": 34
     }
   },
   "camera": {
-    "position": [3.85, 1.24, 4.15],
-    "target": [0.05, 0.54, 0.05],
+    "position": [4.95, 1.65, 5.55],
+    "target": [0.05, 0.52, 0.05],
     "fov": 32,
     "locked": false
   },
   "cameras": {
     "hero": {
-      "position": [3.85, 1.24, 4.15],
-      "target": [0.05, 0.54, 0.05],
+      "position": [4.95, 1.65, 5.55],
+      "target": [0.05, 0.52, 0.05],
       "fov": 32
     },
-    "wheel-closeup": {
-      "position": [2.45, 0.68, 2.35],
-      "target": [0.55, 0.42, 0.95],
-      "fov": 30
+    "cockpit": {
+      "position": [2.85, 1.42, -0.35],
+      "target": [-0.15, 0.62, 0.25],
+      "fov": 34
     }
   },
   "lights": [
@@ -42,16 +42,16 @@
       "id": "ambient-studio",
       "type": "ambient",
       "color": "#94a3b8",
-      "intensity": 0.16,
+      "intensity": 0.22,
       "castShadow": false,
       "locked": false
     },
     {
       "id": "hemi-studio",
       "type": "hemisphere",
-      "color": "#e2e8f0",
-      "groundColor": "#050810",
-      "intensity": 0.48,
+      "color": "#f1f5f9",
+      "groundColor": "#070b14",
+      "intensity": 0.65,
       "position": [0, 8, 0],
       "castShadow": false,
       "locked": false
@@ -61,7 +61,7 @@
       "type": "directional",
       "color": "#fff7ed",
       "intensity": 2.4,
-      "position": [5.5, 7.8, 5.8],
+      "position": [5.8, 8.2, 6.0],
       "castShadow": true,
       "locked": false
     },
@@ -69,26 +69,17 @@
       "id": "rim-cool",
       "type": "directional",
       "color": "#38bdf8",
-      "intensity": 2.1,
-      "position": [-6.2, 3.6, -4.8],
+      "intensity": 1.9,
+      "position": [-6.2, 3.8, -4.8],
       "castShadow": false,
       "locked": false
     },
     {
       "id": "fill-side",
       "type": "directional",
-      "color": "#bae6fd",
-      "intensity": 0.85,
-      "position": [4.2, 2.8, 1.2],
-      "castShadow": false,
-      "locked": false
-    },
-    {
-      "id": "rim-warm",
-      "type": "point",
-      "color": "#fb923c",
-      "intensity": 0.95,
-      "position": [-4.0, 2.2, 3.0],
+      "color": "#e0f2fe",
+      "intensity": 0.9,
+      "position": [4.6, 2.8, 1.4],
       "castShadow": false,
       "locked": false
     }
@@ -102,22 +93,22 @@
         "segments": 96,
         "points": [
           [0.01, -0.18],
-          [3.08, -0.18],
-          [3.02, -0.11],
-          [2.88, -0.08],
-          [2.78, 0.015],
-          [2.68, 0.02],
+          [3.18, -0.18],
+          [3.12, -0.11],
+          [2.98, -0.08],
+          [2.86, 0.015],
+          [2.76, 0.02],
           [0.01, 0.02]
         ]
       },
-      "position": [0, 0, 0],
+      "position": [0, 0, 0.2],
       "rotation": [0, 0, 0],
       "scale": [1, 1, 1],
       "material": {
-        "color": "#0d1320",
-        "metalness": 0.78,
-        "roughness": 0.28,
-        "clearcoat": 0.55
+        "color": "#0e1525",
+        "metalness": 0.8,
+        "roughness": 0.26,
+        "clearcoat": 0.6
       },
       "castShadow": true,
       "receiveShadow": true,
@@ -129,11 +120,11 @@
       "name": "展台光环",
       "type": "torus",
       "geometry": {
-        "radius": 2.83,
+        "radius": 2.92,
         "tube": 0.02,
         "segments": 96
       },
-      "position": [0, -0.02, 0],
+      "position": [0, -0.02, 0.2],
       "rotation": [1.5707963267948966, 0, 0],
       "scale": [1, 1, 1],
       "material": {
@@ -153,11 +144,11 @@
       "name": "地面氛围光圈",
       "type": "torus",
       "geometry": {
-        "radius": 3.55,
+        "radius": 3.68,
         "tube": 0.012,
         "segments": 96
       },
-      "position": [0, -0.17, 0],
+      "position": [0, -0.17, 0.2],
       "rotation": [1.5707963267948966, 0, 0],
       "scale": [1, 1, 1],
       "material": {
@@ -177,13 +168,13 @@
       "name": "顶部柔光灯带",
       "type": "roundedBox",
       "geometry": {
-        "width": 1.35,
+        "width": 1.4,
         "height": 0.05,
-        "depth": 5.4,
+        "depth": 5.6,
         "radius": 0.02,
         "segments": 2
       },
-      "position": [0, 3.65, 0],
+      "position": [0, 3.65, 0.2],
       "rotation": [0, 0, 0],
       "scale": [1, 1, 1],
       "material": {
@@ -209,7 +200,7 @@
         "radius": 0.02,
         "segments": 2
       },
-      "position": [-2.35, 3.15, 0],
+      "position": [-2.4, 3.15, 0.2],
       "rotation": [0, 0, -0.35],
       "scale": [1, 1, 1],
       "material": {
@@ -235,7 +226,7 @@
         "radius": 0.02,
         "segments": 2
       },
-      "position": [2.35, 3.15, 0],
+      "position": [2.4, 3.15, 0.2],
       "rotation": [0, 0, 0.35],
       "scale": [1, 1, 1],
       "material": {
@@ -251,38 +242,14 @@
       "locked": false
     },
     {
-      "id": "chassis_shadow_core",
-      "name": "底盘暗舱内衬",
-      "type": "roundedBox",
-      "geometry": {
-        "width": 1.56,
-        "height": 0.42,
-        "depth": 3.55,
-        "radius": 0.08,
-        "segments": 3
-      },
-      "position": [0, 0.42, 0.12],
-      "rotation": [0, 0, 0],
-      "scale": [1, 1, 1],
-      "material": {
-        "color": "#05070c",
-        "metalness": 0.1,
-        "roughness": 0.92
-      },
-      "castShadow": true,
-      "receiveShadow": false,
-      "visible": true,
-      "locked": false
-    },
-    {
       "id": "supercar",
-      "name": "Ferrari 458 Italia",
+      "name": "GT Concept Coupe",
       "type": "glb",
       "geometry": {
         "assetPath": "builtin:ev-showroom/supercar.glb"
       },
       "position": [0, 0.02, 0],
-      "rotation": [0, 3.141592653589793, 0],
+      "rotation": [0, 0, 0],
       "scale": [1, 1, 1],
       "castShadow": true,
       "receiveShadow": true,
@@ -301,9 +268,9 @@
         "property": "cameraPosition",
         "easing": "easeInOut",
         "keyframes": [
-          { "time": 0, "value": [3.85, 1.24, 4.15] },
-          { "time": 4, "value": [4.45, 1.42, 3.25] },
-          { "time": 8, "value": [3.85, 1.24, 4.15] }
+          { "time": 0, "value": [4.95, 1.65, 5.55] },
+          { "time": 4, "value": [5.45, 1.76, 4.55] },
+          { "time": 8, "value": [4.95, 1.65, 5.55] }
         ]
       }
     ],
@@ -311,68 +278,58 @@
   },
   "interactions": [
     {
-      "id": "toggle-steer",
-      "label": "前轮转向展示轮毂",
-      "triggerId": "supercar::wheel_fl",
-      "duration": 0.55,
+      "id": "toggle-door-l",
+      "label": "打开左前车门",
+      "triggerId": "supercar::BodyDoorLColor1",
+      "duration": 0.65,
       "easing": "easeInOut",
       "active": false,
       "actions": [
         {
-          "targetId": "supercar::wheel_fl",
-          "rotationDelta": [0, 0.38, 0]
-        },
+          "targetId": "supercar::BodyDoorLColor1",
+          "rotationDelta": [0, 0, -0.66]
+        }
+      ]
+    },
+    {
+      "id": "toggle-door-r",
+      "label": "打开右前车门",
+      "triggerId": "supercar::BodyDoorRColor1",
+      "duration": 0.65,
+      "easing": "easeInOut",
+      "active": false,
+      "actions": [
         {
-          "targetId": "supercar::wheel_fr",
-          "rotationDelta": [0, 0.38, 0]
+          "targetId": "supercar::BodyDoorRColor1",
+          "rotationDelta": [0, 0, 0.66]
         }
       ]
     },
     {
       "id": "toggle-lights",
-      "label": "点亮矩阵大灯与展台",
-      "triggerId": "supercar::lights",
+      "label": "点亮矩阵车灯与展台",
+      "triggerId": "supercar::BodyHeadlights",
       "duration": 0.4,
       "easing": "easeOut",
       "active": false,
       "actions": [
         {
-          "targetId": "supercar::lights",
+          "targetId": "supercar::BodyHeadlights",
           "color": "#f8fafc",
           "emissive": "#e0f2fe",
           "emissiveIntensity": 4.2
         },
         {
-          "targetId": "supercar::leds",
-          "color": "#f8fafc",
-          "emissive": "#bae6fd",
-          "emissiveIntensity": 4.0
-        },
-        {
-          "targetId": "supercar::lights_red",
+          "targetId": "supercar::BodyTaillights",
           "color": "#fecaca",
           "emissive": "#ef4444",
-          "emissiveIntensity": 3.4
+          "emissiveIntensity": 3.5
         },
         {
           "targetId": "plinth-accent-ring",
           "color": "#bae6fd",
           "emissive": "#38bdf8",
           "emissiveIntensity": 3.4
-        }
-      ]
-    },
-    {
-      "id": "toggle-paint",
-      "label": "切换电光蓝金属漆",
-      "triggerId": "supercar::body",
-      "duration": 0.5,
-      "easing": "easeInOut",
-      "active": false,
-      "actions": [
-        {
-          "targetId": "supercar::body",
-          "color": "#0d2f8a"
         }
       ]
     }
