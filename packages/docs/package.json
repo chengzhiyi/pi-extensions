@@ -75,7 +75,24 @@
         "prefix": "doc:",
         "kind": "editor",
         "title": "Docs"
-      }
+      },
+      "fileHandlers": [
+        {
+          "extensions": [
+            ".pidoc"
+          ],
+          "mode": "default",
+          "panelKind": "editor"
+        },
+        {
+          "extensions": [
+            ".md",
+            ".markdown"
+          ],
+          "mode": "option",
+          "panelKind": "editor"
+        }
+      ]
     },
     "browser": {
       "allow": [

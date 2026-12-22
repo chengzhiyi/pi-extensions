@@ -9,7 +9,27 @@ import type {
 } from '@chengzhiyi/pi-web-protocol';
 
 export type SafeAreaInsets = HostedSafeAreaInsets;
-export type ExtendedDocsMount = HostedViewMount;
+export type ExtendedDocsMount = HostedViewMount & {
+  /** Optional workspace-relative file path when opened directly via host fileHandlers. */
+  filePath?: string;
+};
+
+const HOSTED_FILE_CONTENT_PREFIX = 'file:';
+
+function normalizeHostedFilePath(raw: string): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim().replace(/\\/g, '/');
+  if (!trimmed || trimmed.length > 4096 || trimmed.startsWith('/') || /[\x00-\x1f]/.test(trimmed)) return null;
+  const parts = trimmed.split('/');
+  if (parts.some((part) => !part || part === '.' || part === '..')) return null;
+  return parts.join('/');
+}
+
+/** Forward-compatible parser for `file:<relative-path>` contentIds emitted by host fileHandlers. */
+export function parseHostedFileContentId(contentId: string | undefined): string | null {
+  if (typeof contentId !== 'string' || !contentId.startsWith(HOSTED_FILE_CONTENT_PREFIX)) return null;
+  return normalizeHostedFilePath(contentId.slice(HOSTED_FILE_CONTENT_PREFIX.length));
+}
 
 export interface HostState {
   connected: boolean;
@@ -187,12 +207,14 @@ export function reportStatus(): Promise<unknown> {
   return statusChain;
 }
 
-const CONTRIBUTION: HostedViewContribution = {
+const CONTRIBUTION: HostedViewContribution & {
+  fileHandlers?: Array<{ extensions: string[]; mode: 'default' | 'option'; panelKind?: string }>;
+} = {
   entry: {
     label: 'Docs',
     description: {
-      zh: '类飞书协作文档、划词批注与 AI 红绿修订',
-      en: 'Feishu-style collaborative docs, inline comments & AI suggestions',
+      zh: '纯净协作文档、划词 AI 改写与红绿修订',
+      en: 'Focused collaborative docs, AI rewrites & red/green suggestions',
     },
     kind: 'workspace',
     category: 'workspace',
@@ -201,6 +223,10 @@ const CONTRIBUTION: HostedViewContribution = {
   artifactTools: ['doc_create', 'doc_patch', 'doc_save'],
   toolViews: [],
   panelAlias: { prefix: 'doc:', kind: 'editor', title: 'Docs' },
+  fileHandlers: [
+    { extensions: ['.pidoc'], mode: 'default', panelKind: 'editor' },
+    { extensions: ['.md', '.markdown'], mode: 'option', panelKind: 'editor' },
+  ],
 };
 
 const VALID_KINDS = new Set(['controller', 'workspace', 'editor', 'tool']);

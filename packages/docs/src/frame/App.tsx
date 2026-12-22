@@ -73,6 +73,7 @@ import {
   lifecycle,
   notifyHost,
   openHostPanel,
+  parseHostedFileContentId,
   reportHostContext,
   reportHostPointerActivity,
   sendHostMessage,
@@ -663,6 +664,42 @@ export function App() {
       setLoading(true);
       await Promise.all([refreshDocList(), refreshWorkspaceFiles()]);
       if (cancelled) return;
+      const targetFilePath =
+        mount.kind === 'editor'
+          ? typeof mount.filePath === 'string' && mount.filePath.trim()
+            ? mount.filePath.trim()
+            : parseHostedFileContentId(mount.contentId)
+          : null;
+      if (targetFilePath) {
+        if (syncTimerRef.current) {
+          clearTimeout(syncTimerRef.current);
+          syncTimerRef.current = null;
+        }
+        if (diskAutoSaveTimerRef.current) {
+          clearTimeout(diskAutoSaveTimerRef.current);
+          diskAutoSaveTimerRef.current = null;
+        }
+        setDiskConflict(false);
+        setDiskSaveError(null);
+        setRemovedActiveDoc(false);
+        setActiveHeadingIndex(0);
+        setScrolledPastTitle(false);
+        setSelectionAnchor(null);
+        try {
+          const payload = await invokeAction<DocReadPayload>('open', { path: targetFilePath });
+          if (cancelled) return;
+          pendingMarkdownRef.current = null;
+          pendingTitleRef.current = null;
+          await setHostFlags({ dirty: false, busy: false });
+          applyServerPayload(payload, { forceContent: true });
+          await refreshDocList();
+        } catch (err) {
+          if (!cancelled) showNotice(err instanceof Error ? err.message : String(err), 'error');
+        } finally {
+          if (!cancelled) setLoading(false);
+        }
+        return;
+      }
       const targetDocId = mount.kind === 'editor' && mount.contentId ? stripDocAliasPrefix(mount.contentId) : '';
       if (targetDocId) {
         await loadDocument(targetDocId);
@@ -675,7 +712,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [mount?.kind, mount?.contentId, loadDocument, refreshDocList, refreshWorkspaceFiles]);
+  }, [mount?.kind, mount?.contentId, mount?.filePath, applyServerPayload, loadDocument, refreshDocList, refreshWorkspaceFiles, showNotice]);
 
   // Live polling so Agent doc_patch & doc_comment_reply pop in without interrupting typing
   useEffect(() => {
