@@ -20,6 +20,13 @@ import {
 } from '../src/model/patch.ts';
 import { evaluateDocProductionImpact, parseDocProductionLinks } from '../src/model/production-links.ts';
 import { hashProductionText, normalizeProductionManifest } from '@chengzhiyi/pi-web-protocol';
+import {
+  buildAllCommentsPrompt,
+  buildAskAiPrompt,
+  buildSingleCommentPrompt,
+  formatRelativeTime,
+  getCopy,
+} from '../src/frame/i18n.ts';
 
 test('parseSections parses H1-H4 headings and ignores headings inside fenced code blocks', () => {
   const md = [
@@ -363,4 +370,44 @@ test('encodeCalloutsForBlockNote and decodeCalloutsFromBlockNote roundtrip all f
 
   const decoded = decodeCalloutsFromBlockNote(encoded);
   assert.equal(decoded, md);
+});
+
+test('UI copy in zh and en contains zero raw developer jargon and builds localized AI prompts', () => {
+  for (const loc of ['zh', 'en'] as const) {
+    const copy = getCopy(loc);
+    for (const [key, val] of Object.entries(copy)) {
+      if (typeof val === 'string') {
+        assert.doesNotMatch(val, /\b(doc_patch|baseRev|CAS)\b/, `Developer jargon leaked in ${loc}.${key}: ${val}`);
+      }
+    }
+    assert.ok(copy.aiPresets.length >= 5);
+  }
+
+  const zhPrompt = buildAskAiPrompt('zh', { title: '方案', docId: 'abc123', rev: 2 }, { quote: '原文段落' }, '精简这段');
+  assert.match(zhPrompt, /方案/);
+  assert.match(zhPrompt, /精简这段/);
+  assert.match(zhPrompt, /doc_patch/);
+
+  const enPrompt = buildAskAiPrompt('en', { title: 'Spec', docId: 'abc123', rev: 2 }, { quote: 'Original text' }, 'Tighten');
+  assert.match(enPrompt, /Original text/);
+  assert.match(enPrompt, /Tighten/);
+  assert.doesNotMatch(enPrompt, /请针对文档/);
+
+  const singleEn = buildSingleCommentPrompt(
+    'en',
+    { title: 'Spec', docId: 'abc123', rev: 2 },
+    { id: 'cmt-1', anchor: { quote: 'Alpha' }, text: 'Clarify Alpha' },
+  );
+  assert.match(singleEn, /cmt-1/);
+  assert.match(singleEn, /Clarify Alpha/);
+  assert.doesNotMatch(singleEn, /划词原文/);
+
+  const allEn = buildAllCommentsPrompt('en', { title: 'Spec', docId: 'abc123', rev: 2 }, [
+    { id: 'cmt-1', anchor: { quote: 'Alpha' }, text: 'Clarify Alpha' },
+  ]);
+  assert.match(allEn, /cmt-1/);
+  assert.doesNotMatch(allEn, /请审阅/);
+
+  assert.equal(formatRelativeTime(Date.now() - 10_000, 'zh'), '刚刚');
+  assert.equal(formatRelativeTime(Date.now() - 10_000, 'en'), 'Just now');
 });

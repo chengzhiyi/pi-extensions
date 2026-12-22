@@ -9,6 +9,7 @@ import type { Node as PmNode } from '@tiptap/pm/model';
 import { Plugin, PluginKey } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import type { DocComment, DocSuggestion, TextAnchor } from '../contract/types.ts';
+import { type Locale, getCopy } from './i18n.ts';
 
 function stripInlineMarkdown(md: string): string {
   return md
@@ -95,11 +96,40 @@ export function locateAnchorInPmDoc(doc: PmNode, anchor: TextAnchor): { from: nu
   return null;
 }
 
+export function isAnchorFoundInPmDoc(doc: PmNode, anchor: TextAnchor): boolean {
+  if (!anchor.quote) return true;
+  return locateAnchorInPmDoc(doc, anchor) !== null;
+}
+
+export function findAllMatchesInPmDoc(doc: PmNode, query: string): Array<{ from: number; to: number }> {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return [];
+  const map = buildFlatTextMap(doc);
+  if (!map.text) return [];
+  const lower = map.text.toLowerCase();
+  const out: Array<{ from: number; to: number }> = [];
+  let idx = 0;
+  while (idx <= lower.length) {
+    const found = lower.indexOf(needle, idx);
+    if (found === -1) break;
+    const pmFrom = map.posAt[found];
+    const pmLast = map.posAt[found + needle.length - 1];
+    if (pmFrom !== undefined && pmLast !== undefined) {
+      out.push({ from: pmFrom, to: pmLast + 1 });
+    }
+    idx = found + Math.max(1, needle.length);
+  }
+  return out;
+}
+
 export interface OverlayState {
+  locale: Locale;
   comments: DocComment[];
   suggestions: DocSuggestion[];
   activeCommentId: string | null;
   activeSuggestionId: string | null;
+  findQuery: string;
+  activeFindIndex: number;
 }
 
 export interface OverlayCallbacks {
@@ -112,6 +142,18 @@ export const OVERLAY_PLUGIN_KEY = new PluginKey<OverlayState>('piDocsOverlay');
 
 function buildDecorations(doc: PmNode, state: OverlayState, callbacks: OverlayCallbacks): DecorationSet {
   const decorations: Decoration[] = [];
+  const t = getCopy(state.locale);
+
+  if (state.findQuery.trim()) {
+    const matches = findAllMatchesInPmDoc(doc, state.findQuery);
+    matches.forEach((m, idx) => {
+      decorations.push(
+        Decoration.inline(m.from, m.to, {
+          class: idx === state.activeFindIndex ? 'pi-find-match pi-find-match-active' : 'pi-find-match',
+        }),
+      );
+    });
+  }
 
   for (const comment of state.comments) {
     if (comment.status !== 'open') continue;
@@ -130,6 +172,7 @@ function buildDecorations(doc: PmNode, state: OverlayState, callbacks: OverlayCa
     if (sug.status !== 'pending') continue;
     const isActive = sug.id === state.activeSuggestionId;
     const range = locateAnchorInPmDoc(doc, sug.anchor);
+    const isLongOrMultiline = sug.proposedText.length > 120 || sug.proposedText.includes('\n');
 
     const makeActionWidget = (pos: number, side: number, showInsertedText: boolean) =>
       Decoration.widget(
@@ -142,9 +185,8 @@ function buildDecorations(doc: PmNode, state: OverlayState, callbacks: OverlayCa
 
           if (showInsertedText && sug.proposedText) {
             const ins = document.createElement('span');
-            ins.className = 'pi-sug-ins';
-            const preview = sug.proposedText.length > 180 ? `${sug.proposedText.slice(0, 180)}…` : sug.proposedText;
-            ins.textContent = preview;
+            ins.className = isLongOrMultiline ? 'pi-sug-ins pi-sug-ins-compact' : 'pi-sug-ins';
+            ins.textContent = isLongOrMultiline ? t.inlineSuggestionBadge : sug.proposedText;
             ins.title = sug.reason || sug.proposedText;
             ins.addEventListener('click', (e) => {
               e.stopPropagation();
@@ -157,7 +199,7 @@ function buildDecorations(doc: PmNode, state: OverlayState, callbacks: OverlayCa
           acceptBtn.type = 'button';
           acceptBtn.className = 'pi-sug-chip pi-sug-chip-accept';
           acceptBtn.textContent = '✓';
-          acceptBtn.title = 'Accept suggestion';
+          acceptBtn.title = t.acceptTooltip;
           acceptBtn.addEventListener('mousedown', (e) => e.preventDefault());
           acceptBtn.addEventListener('click', (e) => {
             e.stopPropagation();
@@ -168,7 +210,7 @@ function buildDecorations(doc: PmNode, state: OverlayState, callbacks: OverlayCa
           rejectBtn.type = 'button';
           rejectBtn.className = 'pi-sug-chip pi-sug-chip-reject';
           rejectBtn.textContent = '✕';
-          rejectBtn.title = 'Reject suggestion';
+          rejectBtn.title = t.rejectTooltip;
           rejectBtn.addEventListener('mousedown', (e) => e.preventDefault());
           rejectBtn.addEventListener('click', (e) => {
             e.stopPropagation();
@@ -179,7 +221,7 @@ function buildDecorations(doc: PmNode, state: OverlayState, callbacks: OverlayCa
           wrap.appendChild(rejectBtn);
           return wrap;
         },
-        { side, key: `sug-${sug.id}` },
+        { side, key: `sug-${sug.id}-${state.locale}` },
       );
 
     if (range) {
@@ -215,10 +257,13 @@ export function createCollaborationOverlayExtension(callbacks: OverlayCallbacks)
           key: OVERLAY_PLUGIN_KEY,
           state: {
             init: () => ({
+              locale: 'zh',
               comments: [],
               suggestions: [],
               activeCommentId: null,
               activeSuggestionId: null,
+              findQuery: '',
+              activeFindIndex: 0,
             }),
             apply(tr, prev) {
               const meta = tr.getMeta(OVERLAY_PLUGIN_KEY) as Partial<OverlayState> | undefined;
