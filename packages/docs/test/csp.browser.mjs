@@ -1,16 +1,16 @@
 /**
  * Real Chromium browser verification for @chengzhiyi/pi-docs under the exact
- * pi-webapp HOSTED_FRAME_CSP policy.
+ * pi-webapp HOSTED_FRAME_CSP policy and strict `expectedHash` broker contract.
  * Verifies:
  *  - Zero CSP violations, zero console errors, and zero external network requests
- *  - Hosted v2 MessagePort handshake (describe, initialize, action, sendMessage, flush, dispose)
- *  - Creating a doc from the RFC template renders Tiptap blocks + Outline TOC
- *  - Human text editing syncs cleanly to backend runtime
- *  - Selecting text -> Bubble Toolbar -> adding inline comment -> amber highlight appears
- *  - Clicking "Send All Comments to AI" dispatches structured prompt via host `sendMessage` RPC
- *  - Agent `doc_patch` surfaces Feishu-style red/green Suggestion decorations + review card without overwriting human edits
- *  - Clicking Accept applies the suggestion cleanly and increments rev
- *  - Saving commits the `.md` file to the workspace broker
+ *  - Mode 1 (`workspace` tab): Docs Home renders cleanly without side rails, opens editor tab via `openPanel`
+ *  - Mode 2 (`editor` tab): Both drawers closed by default, host `palette` applied, live `reportContext` emitted
+ *  - P0 Regression: Typing `/` opens BlockNote slash menu and stays open past 1200ms without refresh or `\/` escape
+ *  - Callout block renders natively (`[data-callout="note"]`) and leading `# H1` is unified with title (no duplicate H1)
+ *  - Selection toolbar -> AI preset chips -> Inline comment -> single-comment AI dispatch -> red/green `doc_patch`
+ *  - Accept suggestion updates doc, auto-resolves linked comment, and auto-closes Review Drawer when empty
+ *  - Bound workspace `.md` file auto-saves on edit, detects external disk conflict, and recovers via read-then-CAS overwrite
+ *  - Mod+J forwards `toggleComposer`, clicks forward `pointerActivity`, clean `flush` & `dispose`
  */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -38,7 +38,7 @@ for (const entry of resourcesManifest.files) {
 const { createRuntime } = await import(new URL('../dist/runtime.js', import.meta.url).href);
 const stateStore = new Map();
 const workspaceFiles = new Map();
-const seedSpec = '# Workspace Spec\n\n## Overview\n\nOpened directly from Workspace Files tree.\n';
+const seedSpec = '---\nauthor: pi\n---\n\n# Workspace Spec\n\n## Overview\n\nOpened directly from Workspace Files tree.\n';
 workspaceFiles.set('docs/workspace-spec.md', {
   path: 'docs/workspace-spec.md',
   text: seedSpec,
@@ -50,6 +50,8 @@ workspaceFiles.set('README.md', {
   text: seedReadme,
   hash: createHash('sha256').update(Buffer.from(seedReadme, 'utf8')).digest('hex'),
 });
+
+// Strict broker mirroring pi-webapp's `state-broker.ts` expectedHash enforcement
 const broker = {
   async call(method, input) {
     if (method === 'state.read') {
@@ -71,6 +73,17 @@ const broker = {
     }
     if (method === 'workspace.commit') {
       const text = input.text ?? '';
+      const existing = workspaceFiles.get(input.path);
+      if (!('expectedHash' in input) || input.expectedHash === undefined) {
+        throw Object.assign(new Error('expectedHash is required'), { status: 400, reason: 'invalid_input' });
+      }
+      if (input.expectedHash === null) {
+        if (existing) {
+          throw Object.assign(new Error('File already exists on disk'), { status: 409, reason: 'file_conflict' });
+        }
+      } else if (!existing || existing.hash !== input.expectedHash) {
+        throw Object.assign(new Error('External disk edit conflict'), { status: 409, reason: 'file_conflict' });
+      }
       const hash = createHash('sha256').update(Buffer.from(text, 'utf8')).digest('hex');
       workspaceFiles.set(input.path, { path: input.path, text, hash });
       return { path: input.path, hash };
@@ -139,8 +152,9 @@ const cspViolations = [];
 const pageErrors = [];
 const externalRequests = [];
 const sentMessages = [];
+const openedPanels = [];
+const reportedContexts = [];
 const hostEvents = { toggleComposer: 0, pointerActivity: 0 };
-let activeDocId = null;
 
 try {
   const context = await browser.newContext({ viewport: { width: 1360, height: 860 } });
@@ -162,7 +176,7 @@ try {
   });
 
   await page.exposeFunction('__hostInvokeAction', async (action, input) => {
-    const res = await runtime.invoke({
+    return runtime.invoke({
       requestId: `frame-${Date.now()}-${Math.random()}`,
       generation: 1,
       scope,
@@ -170,14 +184,16 @@ try {
       action,
       input,
     });
-    if (action === 'create' && res?.doc?.docId) {
-      activeDocId = res.doc.docId;
-    }
-    return res;
   });
 
   await page.exposeFunction('__hostSendMessage', async (text) => {
     sentMessages.push(text);
+  });
+  await page.exposeFunction('__hostOpenPanel', async (payload) => {
+    openedPanels.push(payload);
+  });
+  await page.exposeFunction('__hostReportContext', async (ctx) => {
+    reportedContexts.push(ctx);
   });
   await page.exposeFunction('__hostEvent', async (name) => {
     if (name === 'toggleComposer') hostEvents.toggleComposer += 1;
@@ -186,7 +202,6 @@ try {
 
   await page.goto(origin);
 
-  // Wire Hosted v2 iframe handshake on parent page
   await page.evaluate(async (baseOrigin) => {
     const iframe = document.getElementById('host-frame');
     iframe.src = `${baseOrigin}/dist/frame.html?parentOrigin=${encodeURIComponent(baseOrigin)}&pluginId=%40chengzhiyi%2Fpi-docs&generation=1&mountId=m1`;
@@ -219,9 +234,13 @@ try {
           value = await window.__hostInvokeAction(data.input.action, data.input.input);
         } else if (data.method === 'sendMessage') {
           await window.__hostSendMessage(data.input.text);
+        } else if (data.method === 'openPanel') {
+          await window.__hostOpenPanel(data.input);
+        } else if (data.method === 'reportContext') {
+          await window.__hostReportContext(data.input);
         } else if (data.method === 'toggleComposer' || data.method === 'pointerActivity') {
           await window.__hostEvent(data.method);
-        } else if (data.method === 'changed' || data.method === 'notify' || data.method === 'openPanel') {
+        } else if (data.method === 'changed' || data.method === 'notify') {
           value = null;
         }
         channel.port1.postMessage({ type: 'response', id: data.id, ok: true, value });
@@ -230,7 +249,7 @@ try {
           type: 'response',
           id: data.id,
           ok: false,
-          error: { code: 'host_error', message: err.message },
+          error: { code: 'host_error', message: err.message, status: err.status, reason: err.reason },
         });
       }
     };
@@ -249,31 +268,91 @@ try {
       theme: 'light',
       visible: true,
       safeAreaInsets: { bottom: 72 },
+      palette: {
+        background: '#ffffff',
+        surface: '#f6f7f9',
+        text: '#111827',
+        muted: '#6b7280',
+        border: '#e5e7eb',
+        hover: '#f3f4f6',
+        accent: '#1f6feb',
+        accentText: '#ffffff',
+        danger: '#dc2626',
+      },
+      hostUi: { notifications: true, downloadFile: true },
     });
     if (!contrib?.panelAlias?.prefix) throw new Error('Missing contribution');
   }, origin);
 
   const frame = page.frameLocator('#host-frame');
 
-  // 1. Welcome screen renders + safeAreaInsets & Workspace Files section visible; create RFC doc
+  // 1. Mode 1 (`workspace`): Docs Home renders cleanly without sidebars, palette & safe-area applied
   await frame.getByTestId('docs-welcome').waitFor({ state: 'visible' });
   await frame.getByTestId('workspace-files-section').waitFor({ state: 'visible' });
-  const safeBottom = await page.evaluate(() => {
-    const iframe = document.getElementById('host-frame');
-    return iframe?.contentDocument?.documentElement?.style.getPropertyValue('--pi-safe-bottom');
+  assert.equal(await frame.getByTestId('left-drawer').count(), 0, 'Workspace home must not show left drawer');
+  assert.equal(await frame.getByTestId('review-drawer').count(), 0, 'Workspace home must not show review drawer');
+
+  const cssVars = await page.evaluate(() => {
+    const root = document.getElementById('host-frame')?.contentDocument?.documentElement;
+    return {
+      safeBottom: root?.style.getPropertyValue('--pi-safe-bottom'),
+      accent: root?.style.getPropertyValue('--accent'),
+    };
   });
-  assert.equal(safeBottom, '72px');
+  assert.equal(cssVars.safeBottom, '72px');
+  assert.equal(cssVars.accent, '#1f6feb');
 
+  // Clicking RFC template opens an editor tab via openPanel while keeping Docs Home on Home
   await frame.getByTestId('tpl-rfc').click();
+  for (let i = 0; i < 40 && openedPanels.length === 0; i += 1) {
+    await page.waitForTimeout(50);
+  }
+  assert.equal(openedPanels.length, 1);
+  assert.equal(openedPanels[0].kind, 'editor');
+  const activeDocId = openedPanels[0].contentId;
+  assert.ok(activeDocId, 'Expected docId from openPanel');
+  assert.equal(await frame.getByTestId('docs-welcome').isVisible(), true, 'Docs Home must remain on Home');
+
+  // 2. Mode 2 (`editor` tab): Mount editor with `doc:<id>`, verify default-closed drawers, unified H1, Callout, and reportContext
+  await page.evaluate((id) => window.__rpcToFrame('update', { kind: 'editor', contentId: `doc:${id}` }), activeDocId);
   await frame.getByTestId('docs-editor').waitFor({ state: 'visible' });
-  assert.ok(activeDocId, 'Expected docId after creating RFC doc');
+  assert.equal(await frame.getByTestId('left-drawer').count(), 0, 'Editor left drawer must be closed by default');
+  assert.equal(await frame.getByTestId('review-drawer').count(), 0, 'Editor review drawer must be closed by default');
 
-  // Verify Outline TOC rendered headings
-  const tocText = await frame.locator('.pi-toc').textContent();
-  assert.match(tocText ?? '', /背景与目标/);
-  assert.match(tocText ?? '', /核心设计/);
+  // Verify Callout block rendered natively and no duplicate H1 inside body
+  await frame.locator('[data-callout="note"]').first().waitFor({ state: 'visible' });
+  const h1CountInBody = await frame.locator('.bn-editor h1').count();
+  assert.equal(h1CountInBody, 0, 'Leading H1 must be unified with title input, not duplicated in body');
 
-  // 2. Select text in BlockNote -> native FormattingToolbar -> Add inline comment -> Dispatch to AI
+  // Verify floating margin outline rendered
+  await frame.getByTestId('floating-outline').waitFor({ state: 'visible' });
+
+  // Verify live reportContext emitted for π orb
+  for (let i = 0; i < 30 && !reportedContexts.some((c) => c?.reference?.includes(activeDocId)); i += 1) {
+    await page.waitForTimeout(50);
+  }
+  assert.ok(
+    reportedContexts.some((c) => c?.reference?.includes(activeDocId)),
+    'Expected reportContext to report active docId to host π orb',
+  );
+
+  // 3. P0 Regression Test: Typing `/` opens slash menu and stays alive past 1200ms sync debounce!
+  const lastBlock = frame.locator('.bn-editor [data-content-type="checkListItem"]').last();
+  await lastBlock.click();
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Backspace');
+  await page.keyboard.type('/');
+  await frame.locator('.bn-suggestion-menu').waitFor({ state: 'visible', timeout: 4000 });
+  await page.waitForTimeout(1250);
+  assert.equal(
+    await frame.locator('.bn-suggestion-menu').isVisible(),
+    true,
+    'Slash menu MUST remain open after > 1.2s (no self-echo replaceBlocks reset)',
+  );
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Backspace');
+
+  // 4. Select text -> AI preset chips + Inline Comment -> single-comment AI dispatch
   await frame.locator('.bn-editor p').first().evaluate((p) => {
     const range = document.createRange();
     range.selectNodeContents(p);
@@ -284,22 +363,31 @@ try {
   });
   await frame.locator('.bn-editor p').first().dispatchEvent('mouseup');
 
-  await frame.getByTestId('bubble-comment-btn').waitFor({ state: 'visible' });
+  await frame.getByTestId('bubble-ai-btn').waitFor({ state: 'visible' });
+  await frame.getByTestId('bubble-ai-btn').click();
+  await frame.getByTestId('ai-preset-tighten').waitFor({ state: 'visible' });
+  await page.keyboard.press('Escape');
+
   await frame.getByTestId('bubble-comment-btn').click();
   await frame.getByTestId('comment-composer-input').fill('请把目标写得更量化一些');
   await frame.getByTestId('submit-comment-btn').click();
 
-  // Verify amber comment highlight appeared inside Tiptap AND dispatch button works
   await frame.locator('.pi-comment-mark').first().waitFor({ state: 'visible' });
-  await frame.getByTestId('dispatch-all-comments').click();
+  await frame.getByTestId('review-drawer').waitFor({ state: 'visible' });
+
+  // Single-comment dispatch button
+  const commentCard = frame.locator('[data-testid^="comment-card-"]').first();
+  const commentTestId = await commentCard.getAttribute('data-testid');
+  const commentId = commentTestId.replace('comment-card-', '');
+  await frame.getByTestId(`dispatch-comment-${commentId}`).click();
   for (let i = 0; i < 40 && sentMessages.length === 0; i += 1) {
     await page.waitForTimeout(50);
   }
   assert.equal(sentMessages.length, 1);
-  assert.match(sentMessages[0], new RegExp(activeDocId));
+  assert.match(sentMessages[0], new RegExp(commentId));
   assert.match(sentMessages[0], /请把目标写得更量化一些/);
 
-  // 3. Agent calls doc_patch -> verify red/green suggestion decorations & card appear without overwriting
+  // 5. Agent calls doc_patch linked with commentId -> auto-switches to Suggestions, Accept resolves linked comment & auto-closes drawer!
   const patchRes = await runtime.invoke({
     requestId: 'agent-patch-1',
     generation: 1,
@@ -315,18 +403,17 @@ try {
           target: '说明要解决的核心问题、约束边界与非目标项。',
           content: '核心目标：首屏加载 < 300ms、端到端编辑延迟 < 16ms，并明确非目标项。',
           reason: '响应批注，补充量化指标',
+          commentId,
         },
       ],
     },
   });
   const sugId = patchRes.suggestionIds[0];
 
-  // Wait for live poll to render the suggestion card and inline red/green decoration
   await frame.getByTestId(`suggestion-card-${sugId}`).waitFor({ state: 'visible', timeout: 8000 });
   await frame.locator('.pi-sug-del').first().waitFor({ state: 'visible' });
   await frame.locator('.pi-sug-ins').first().waitFor({ state: 'visible' });
 
-  // 4. Accept suggestion -> verify document updates and rev increments
   await frame.getByTestId(`accept-sug-${sugId}`).click();
   await page.waitForFunction(
     () => {
@@ -336,19 +423,20 @@ try {
     null,
     { timeout: 5000 },
   );
+  // Linked comment auto-resolved & Review Drawer auto-closed when no open items remain
+  await frame.getByTestId('review-drawer').waitFor({ state: 'detached', timeout: 4000 });
 
-  // 5. Save to workspace .md file
-  await frame.getByTestId('save-workspace-btn').click();
-  await frame.getByTestId('save-path-input').fill('docs/test-rfc.md');
-  await frame.getByTestId('confirm-save-path').click();
-  await page.waitForTimeout(300);
-  assert.ok(workspaceFiles.has('docs/test-rfc.md'), 'Expected docs/test-rfc.md committed to workspace');
-  assert.match(workspaceFiles.get('docs/test-rfc.md').text, /首屏加载 < 300ms/);
-
-  // 5b. Verify Workspace Files search filter + one-click open loads straight into BlockNote
-  await frame.getByTestId('workspace-files-filter').fill('workspace-spec');
-  await frame.locator('[data-testid="ws-file-item"][data-path="docs/workspace-spec.md"]').waitFor({ state: 'visible' });
-  await frame.locator('[data-testid="ws-file-item"][data-path="docs/workspace-spec.md"]').click();
+  // 6. Open bound workspace `.md` file -> unified title, silent auto-save, external conflict detection & read-then-CAS overwrite
+  const openedSpec = await runtime.invoke({
+    requestId: 'open-spec',
+    generation: 1,
+    scope,
+    kind: 'action',
+    action: 'open',
+    input: { path: 'docs/workspace-spec.md' },
+  });
+  const specDocId = openedSpec.doc.docId;
+  await page.evaluate((id) => window.__rpcToFrame('update', { kind: 'editor', contentId: `doc:${id}` }), specDocId);
   await page.waitForFunction(
     () => {
       const iframe = document.getElementById('host-frame');
@@ -357,19 +445,34 @@ try {
     null,
     { timeout: 5000 },
   );
+  assert.equal(await frame.getByTestId('doc-title-input').inputValue(), 'Workspace Spec');
+  assert.equal(await frame.locator('.bn-editor h1').count(), 0, 'Bound .md leading H1 must not duplicate in body');
 
-  // 5c. Verify panelAlias `doc:<id>` stripping via host update -> loads original RFC doc cleanly
-  await page.evaluate((id) => window.__rpcToFrame('update', { kind: 'editor', contentId: `doc:${id}` }), activeDocId);
-  await page.waitForFunction(
-    () => {
-      const iframe = document.getElementById('host-frame');
-      return iframe?.contentDocument?.querySelector('[data-testid="docs-editor"]')?.textContent?.includes('首屏加载 < 300ms');
-    },
-    null,
-    { timeout: 5000 },
-  );
+  // Edit title -> verify frontmatter preserved & leading H1 updated on disk via Cmd+S
+  await frame.getByTestId('doc-title-input').fill('Workspace Spec V2');
+  await frame.getByTestId('doc-title-input').press('Control+s');
+  for (let i = 0; i < 40 && !workspaceFiles.get('docs/workspace-spec.md').text.includes('# Workspace Spec V2'); i += 1) {
+    await page.waitForTimeout(50);
+  }
+  const savedSpecText = workspaceFiles.get('docs/workspace-spec.md').text;
+  assert.match(savedSpecText, /^---\nauthor: pi\n---/);
+  assert.match(savedSpecText, /# Workspace Spec V2/);
 
-  // 5d. Verify Mod+J forwards toggleComposer and click forwards pointerActivity
+  // Simulate external edit on disk -> save triggers conflict bar -> force overwrite succeeds via read-then-CAS
+  const externalEdit = '---\nauthor: pi\n---\n\n# External Change\n\nEdited in external editor.\n';
+  workspaceFiles.set('docs/workspace-spec.md', {
+    path: 'docs/workspace-spec.md',
+    text: externalEdit,
+    hash: createHash('sha256').update(Buffer.from(externalEdit, 'utf8')).digest('hex'),
+  });
+  await frame.getByTestId('doc-title-input').fill('Workspace Spec V3');
+  await frame.getByTestId('doc-title-input').press('Control+s');
+  await frame.getByTestId('disk-conflict-bar').waitFor({ state: 'visible', timeout: 5000 });
+  await frame.getByTestId('conflict-overwrite-btn').click();
+  await frame.getByTestId('disk-conflict-bar').waitFor({ state: 'detached', timeout: 5000 });
+  assert.match(workspaceFiles.get('docs/workspace-spec.md').text, /# Workspace Spec V3/);
+
+  // 7. Mod+J forwards toggleComposer and click forwards pointerActivity
   await frame.getByTestId('doc-title-input').click();
   await frame.getByTestId('doc-title-input').press('Control+j');
   for (let i = 0; i < 20 && (hostEvents.toggleComposer === 0 || hostEvents.pointerActivity === 0); i += 1) {
@@ -378,7 +481,7 @@ try {
   assert.ok(hostEvents.toggleComposer >= 1, 'Expected Mod+J to forward toggleComposer');
   assert.ok(hostEvents.pointerActivity >= 1, 'Expected clicks to forward pointerActivity');
 
-  // 6. Flush & dispose cleanly
+  // 8. Flush & dispose cleanly
   const flushed = await page.evaluate(() => window.__rpcToFrame('flush'));
   assert.deepEqual(flushed, { dirty: false, busy: false });
   await page.evaluate(() => window.__rpcToFrame('dispose'));
@@ -387,7 +490,7 @@ try {
   assert.deepEqual(externalRequests, [], `External network requests: ${externalRequests.join(', ')}`);
   assert.deepEqual(pageErrors, [], `Page errors: ${pageErrors.join('; ')}`);
 
-  console.log('CSP browser E2E passed: zero CSP violations, zero external requests, full Feishu-style review loop verified.');
+  console.log('CSP browser E2E passed: zero CSP violations, zero external requests, full native pi-webapp Docs loop verified.');
 } finally {
   await browser.close();
   server.close();

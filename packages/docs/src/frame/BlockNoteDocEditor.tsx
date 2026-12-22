@@ -293,6 +293,7 @@ export const BlockNoteDocEditor = forwardRef<BlockNoteDocEditorHandle, BlockNote
     const suppressChangeRef = useRef(false);
     const initializedKeyRef = useRef<string | null>(null);
     const isComposingRef = useRef(false);
+    const lastSelectionAnchorRef = useRef<TextAnchor | null>(null);
     const [popover, setPopover] = useState<InlineActionPopover | null>(null);
     const [draft, setDraft] = useState('');
     const [submitting, setSubmitting] = useState(false);
@@ -453,11 +454,13 @@ export const BlockNoteDocEditor = forwardRef<BlockNoteDocEditorHandle, BlockNote
           }
           const before = tiptap.state.doc.textBetween(Math.max(0, from - 32), from, ' ').trim();
           const after = tiptap.state.doc.textBetween(to, Math.min(tiptap.state.doc.content.size, to + 32), ' ').trim();
-          callbacksRef.current.onSelectionChange?.({
+          const anchor: TextAnchor = {
             quote: quote.slice(0, 800),
             ...(before ? { before } : {}),
             ...(after ? { after } : {}),
-          });
+          };
+          lastSelectionAnchorRef.current = anchor;
+          callbacksRef.current.onSelectionChange?.(anchor);
         }, 200);
       };
       tiptap.on('selectionUpdate', onSelectionUpdate);
@@ -549,16 +552,46 @@ export const BlockNoteDocEditor = forwardRef<BlockNoteDocEditorHandle, BlockNote
       [editor, findQuery, loadMarkdownIntoEditor],
     );
 
+    const closePopoverAndRestoreFocus = useCallback(() => {
+      setPopover(null);
+      editor._tiptapEditor?.view?.focus();
+    }, [editor]);
+
+    useEffect(() => {
+      if (!popover) return;
+      const onKeyDown = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          e.stopImmediatePropagation();
+          closePopoverAndRestoreFocus();
+        }
+      };
+      window.addEventListener('keydown', onKeyDown, true);
+      return () => window.removeEventListener('keydown', onKeyDown, true);
+    }, [popover, closePopoverAndRestoreFocus]);
+
+    const toolbarCtxRef = useRef({ locale, onTrigger: (_mode: 'comment' | 'ai') => {} });
+    toolbarCtxRef.current.locale = locale;
+
     const handleTriggerInlineAction = useCallback(
       (mode: 'comment' | 'ai') => {
         const tiptap = editor._tiptapEditor;
         if (!tiptap || tiptap.isDestroyed) return;
         const { from, to, empty } = tiptap.state.selection;
-        if (empty || to <= from) return;
-        const quote = tiptap.state.doc.textBetween(from, to, ' ').trim();
-        if (!quote) return;
-        const before = tiptap.state.doc.textBetween(Math.max(0, from - 32), from, ' ').trim();
-        const after = tiptap.state.doc.textBetween(to, Math.min(tiptap.state.doc.content.size, to + 32), ' ').trim();
+        let anchor: TextAnchor | null = null;
+        if (!empty && to > from) {
+          const quote = tiptap.state.doc.textBetween(from, to, ' ').trim();
+          if (quote) {
+            const before = tiptap.state.doc.textBetween(Math.max(0, from - 32), from, ' ').trim();
+            const after = tiptap.state.doc.textBetween(to, Math.min(tiptap.state.doc.content.size, to + 32), ' ').trim();
+            anchor = { quote, ...(before ? { before } : {}), ...(after ? { after } : {}) };
+            lastSelectionAnchorRef.current = anchor;
+          }
+        } else if (lastSelectionAnchorRef.current) {
+          anchor = lastSelectionAnchorRef.current;
+        }
+        if (!anchor) return;
 
         const popHeight = mode === 'ai' ? 236 : 186;
         let top = 120;
@@ -578,12 +611,30 @@ export const BlockNoteDocEditor = forwardRef<BlockNoteDocEditorHandle, BlockNote
         setDraft('');
         setPopover({
           mode,
-          anchor: { quote, ...(before ? { before } : {}), ...(after ? { after } : {}) },
+          anchor,
           top,
           left,
         });
       },
       [editor],
+    );
+
+    toolbarCtxRef.current.onTrigger = handleTriggerInlineAction;
+
+    const StableFormattingToolbar = useMemo(
+      () =>
+        function StableFormattingToolbar() {
+          return (
+            <FormattingToolbar>
+              <AiToolbarButtons
+                locale={toolbarCtxRef.current.locale}
+                onTrigger={(mode) => toolbarCtxRef.current.onTrigger(mode)}
+              />
+              {getFormattingToolbarItems()}
+            </FormattingToolbar>
+          );
+        },
+      [],
     );
 
     const submitInstruction = async (instructionText: string) => {
@@ -619,14 +670,7 @@ export const BlockNoteDocEditor = forwardRef<BlockNoteDocEditorHandle, BlockNote
             slashMenu={false}
             onChange={handleChange}
           >
-            <FormattingToolbarController
-              formattingToolbar={() => (
-                <FormattingToolbar>
-                  <AiToolbarButtons locale={locale} onTrigger={handleTriggerInlineAction} />
-                  {getFormattingToolbarItems()}
-                </FormattingToolbar>
-              )}
-            />
+            <FormattingToolbarController formattingToolbar={StableFormattingToolbar} />
             <SuggestionMenuController triggerCharacter="/" getItems={getSlashMenuItems} />
           </BlockNoteView>
         </MantineProvider>
@@ -672,7 +716,8 @@ export const BlockNoteDocEditor = forwardRef<BlockNoteDocEditorHandle, BlockNote
                     void submitInstruction(draft);
                   } else if (e.key === 'Escape') {
                     e.preventDefault();
-                    setPopover(null);
+                    e.stopPropagation();
+                    closePopoverAndRestoreFocus();
                   }
                 }}
               />
@@ -680,7 +725,7 @@ export const BlockNoteDocEditor = forwardRef<BlockNoteDocEditorHandle, BlockNote
                 <button
                   type="button"
                   className="pi-btn pi-btn-ghost pi-btn-sm"
-                  onClick={() => setPopover(null)}
+                  onClick={closePopoverAndRestoreFocus}
                 >
                   {t.cancel}
                 </button>
