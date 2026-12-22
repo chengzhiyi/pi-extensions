@@ -37,6 +37,7 @@
     "capabilities": [
       "panels",
       "jobs",
+      "workspace.assets",
       "browser.frames",
       "browser.media",
       "tool.images"

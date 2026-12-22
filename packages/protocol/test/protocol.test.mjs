@@ -541,3 +541,144 @@ test("production-links: normalize, incremental computeChangeImpact, and lockedBy
   assert.equal(rolledBack.shots.find(s => s.shotId === "shot-02")?.cameraId, "cam-human-locked");
   assert.equal(rolledBack.lines.find(l => l.lineId === "L02")?.text, "Human refined locked line");
 });
+
+test("hosted view contribution validates fileHandlers and file contentId helpers", async () => {
+  const {
+    HOSTED_FILE_CONTENT_PREFIX,
+    hostedFileContentId,
+    parseHostedFileContentId,
+    isHostedFileHandler,
+    isHostedViewContribution,
+  } = await import("../dist/index.js");
+
+  assert.equal(HOSTED_FILE_CONTENT_PREFIX, "file:");
+  assert.equal(hostedFileContentId("episodes/ep01/02-storyboard.excalidraw"), "file:episodes/ep01/02-storyboard.excalidraw");
+  assert.equal(parseHostedFileContentId("file:episodes/ep01/02-storyboard.excalidraw"), "episodes/ep01/02-storyboard.excalidraw");
+  assert.equal(parseHostedFileContentId("file:../escape.excalidraw"), null);
+  assert.equal(parseHostedFileContentId("file:/abs/path.excalidraw"), null);
+  assert.equal(parseHostedFileContentId("diagram:abc"), null);
+  assert.throws(() => hostedFileContentId("../escape.excalidraw"));
+
+  assert.equal(isHostedFileHandler({ extensions: [".excalidraw"], mode: "default", panelKind: "editor" }, ["workspace", "editor"]), true);
+  assert.equal(isHostedFileHandler({ extensions: [".excalidraw"], mode: "default", panelKind: "missing" }, ["workspace", "editor"]), false);
+  assert.equal(isHostedFileHandler({ extensions: ["excalidraw"], mode: "default" }, ["editor"]), false);
+  assert.equal(isHostedFileHandler({ extensions: [".EXCALIDRAW"], mode: "default" }, ["editor"]), false);
+
+  const base = {
+    entry: { label: "Excalidraw", description: { zh: "手绘", en: "Sketch" }, kind: "workspace", category: "design" },
+    panels: ["workspace", "editor"],
+    artifactTools: [],
+    toolViews: [],
+    panelAlias: { prefix: "diagram:", kind: "editor", title: "Excalidraw" },
+  };
+  assert.equal(isHostedViewContribution({
+    ...base,
+    fileHandlers: [
+      { extensions: [".pisheet", ".xlsx"], mode: "default", panelKind: "editor" },
+      { extensions: [".csv"], mode: "option", panelKind: "editor" },
+    ],
+  }), true);
+  // Duplicate extension across handlers is rejected.
+  assert.equal(isHostedViewContribution({
+    ...base,
+    fileHandlers: [
+      { extensions: [".csv"], mode: "default", panelKind: "editor" },
+      { extensions: [".csv"], mode: "option", panelKind: "editor" },
+    ],
+  }), false);
+});
+
+test("workflow-assets: capabilities, openResource, pi-assets/v1 manifest, and workflow.jobs validators", async () => {
+  const {
+    HOSTED_CAPABILITIES,
+    WORKSPACE_ASSETS_SCHEMA,
+    isHostedOpenResourceInput,
+    isWorkspaceAssetManifest,
+    isWorkflowJobDispatchInput,
+    reportPosterBestEffort,
+  } = await import("../dist/index.js");
+
+  assert.equal(HOSTED_CAPABILITIES.workspaceAssets, "workspace.assets");
+  assert.equal(HOSTED_CAPABILITIES.workflowJobs, "workflow.jobs");
+  assert.equal(WORKSPACE_ASSETS_SCHEMA, "pi-assets/v1");
+
+  assert.equal(isHostedOpenResourceInput({
+    path: "episodes/ep01/02-storyboard.excalidraw",
+    pluginHint: "@chengzhiyi/pi-excalidraw",
+    openMode: "auto",
+    ownerNode: "local",
+    returnTo: { kind: "editor", contentId: "file:episodes/ep01/flow.canvas", title: "EP01 Flow", focusNodeId: "node-sb" },
+  }), true);
+  assert.equal(isHostedOpenResourceInput({ path: "../secret.md" }), false);
+  assert.equal(isHostedOpenResourceInput({ path: "/abs/path.md" }), false);
+  assert.equal(isHostedOpenResourceInput({ path: "a.md", openMode: "invalid" }), false);
+  assert.equal(isHostedOpenResourceInput({ path: "a.md", returnTo: { kind: "editor", contentId: "", title: "x" } }), false);
+
+  const sha = "a".repeat(64);
+  const posterSha = "b".repeat(64);
+  assert.equal(isWorkspaceAssetManifest({
+    schema: "pi-assets/v1",
+    workspaceId: "my-studio",
+    updatedAt: 1766400000000,
+    assets: [{
+      assetId: "asset_protagonist_rig",
+      path: "assets/characters/protagonist/rig.glb",
+      title: "Protagonist Rig",
+      category: "character",
+      mime: "model/gltf-binary",
+      bytes: 18423104,
+      sha256: sha,
+      proxyPoster: { path: `.pi/cache/posters/${sha}.webp`, sha256: posterSha, width: 640, height: 360, bytes: 42180 },
+      origin: { kind: "local", ownerNode: "local", sourceUri: null },
+      updatedAt: 1766400000000,
+    }],
+    snapshots: [{
+      snapshotId: "snap_ep01_v1",
+      createdAt: 1766400000000,
+      note: "EP01 locked",
+      entries: { asset_protagonist_rig: { path: "assets/characters/protagonist/rig.glb", sha256: sha } },
+    }],
+  }), true);
+  assert.equal(isWorkspaceAssetManifest({ schema: "pi-assets/v2", workspaceId: "w", updatedAt: 1, assets: [], snapshots: [] }), false);
+  assert.equal(isWorkspaceAssetManifest({
+    schema: "pi-assets/v1", workspaceId: "w", updatedAt: 1,
+    assets: [{ assetId: "a", path: "a.glb", title: "a", category: "other", mime: "application/octet-stream", bytes: 1, sha256: "not-hex", origin: { kind: "local", ownerNode: "local", sourceUri: null }, updatedAt: 1 }],
+    snapshots: [],
+  }), false);
+
+  assert.equal(isWorkflowJobDispatchInput({
+    pluginId: "@chengzhiyi/pi-video",
+    action: "video_render_scene3d",
+    params: { scenePath: "episodes/ep01/main.pi3d", fps: 30 },
+    inputs: [{ path: "episodes/ep01/main.pi3d", sha256: sha }],
+    targetNode: "local",
+  }), true);
+  assert.equal(isWorkflowJobDispatchInput({
+    pluginId: "@chengzhiyi/pi-video",
+    action: "bad action!",
+    params: {},
+    inputs: [],
+  }), false);
+  assert.equal(isWorkflowJobDispatchInput({
+    pluginId: "@chengzhiyi/pi-video",
+    action: "video_render_scene3d",
+    params: {},
+    inputs: [{ path: "../bad.pi3d", sha256: sha }],
+  }), false);
+
+  // reportPosterBestEffort succeeds on valid broker and degrades silently on unsupported host
+  const calls = [];
+  const ok = await reportPosterBestEffort(
+    { call: async (m, i) => { calls.push([m, i]); return { ok: true }; } },
+    { path: "episodes/ep01/02-storyboard.excalidraw", sha256: sha, mime: "image/webp", dataBase64: "UklGRg==", width: 640, height: 360 },
+  );
+  assert.equal(ok, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0], "assets.reportPoster");
+
+  const failed = await reportPosterBestEffort(
+    { call: async () => { throw new Error("method_denied"); } },
+    { path: "episodes/ep01/02-storyboard.excalidraw", sha256: sha, mime: "image/webp", dataBase64: "UklGRg==", width: 640, height: 360 },
+  );
+  assert.equal(failed, false);
+});

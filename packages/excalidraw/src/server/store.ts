@@ -1,8 +1,36 @@
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
-import { DiagramError, emptyScene, identifier, label, record, validateDrawing, validateGraph, validatePatch, validateScene, type DiagramDraft, type DiagramSummary } from "../contract/diagrams.ts";
+import { DiagramError, emptyScene, identifier, label, record, validateDrawing, validateGraph, validatePatch, validateScene, type DiagramDraft, type DiagramScene, type DiagramSummary, type SceneElement } from "../contract/diagrams.ts";
 import type { DiagramFiles } from "./files.ts";
 import { diagramReference } from "../contract/reference.ts";
+
+const VOLATILE_ELEMENT_KEYS = new Set(["index", "version", "versionNonce", "updated", "seed"]);
+const NULLABLE_DEFAULT_KEYS = new Set(["frameId", "containerId", "startBinding", "endBinding", "lastCommittedPoint", "link", "roundness"]);
+
+function canonicalElement(element: SceneElement): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(element).sort()) {
+    if (VOLATILE_ELEMENT_KEYS.has(key)) continue;
+    const value = element[key];
+    if (value === undefined) continue;
+    if (key === "isDeleted" && value === false) continue;
+    if (key === "locked" && value === false) continue;
+    if (key === "boundElements" && (value === null || (Array.isArray(value) && value.length === 0))) continue;
+    if (key === "groupIds" && Array.isArray(value) && value.length === 0) continue;
+    if (NULLABLE_DEFAULT_KEYS.has(key) && value === null) continue;
+    out[key] = value;
+  }
+  return out;
+}
+
+function hasSceneContentChanged(prev: DiagramScene, next: DiagramScene): boolean {
+  if (prev.appState.viewBackgroundColor !== next.appState.viewBackgroundColor) return true;
+  if (prev.elements.length !== next.elements.length) return true;
+  for (let i = 0; i < prev.elements.length; i++) {
+    if (JSON.stringify(canonicalElement(prev.elements[i]!)) !== JSON.stringify(canonicalElement(next.elements[i]!))) return true;
+  }
+  return false;
+}
 
 /** Session-owned domain model. The plugin persists checkpoints around each operation. */
 export class DiagramStore {
@@ -74,15 +102,49 @@ export class DiagramStore {
     draft.candidate = { id: randomUUID(), baseRevision: draft.revision, patch };
     return { id: draft.id, title: draft.title, revision: draft.revision, status: "pending_canvas_acceptance", message: "修改已在对话工具结果中预览，原图未被替换；请用户在对话中应用修改或保留原图。右侧仍可手动编辑原图。" };
   }
+  private async reconcileDisk(draft: DiagramDraft, guard: () => void): Promise<string | null> {
+    if (!draft.path || this.saving.has(draft.id) || draft.candidate) return null;
+    let loaded: { scene: DiagramScene; hash: string };
+    try { loaded = await this.files.read(draft.path); } catch { return null; }
+    guard();
+    if (loaded.hash === draft.diskHash) return null;
+    if (draft.revision === draft.savedRevision) {
+      draft.scene = loaded.scene;
+      draft.diskHash = loaded.hash;
+      draft.revision++;
+      draft.savedRevision = draft.revision;
+      return null;
+    }
+    return loaded.hash;
+  }
   async action(cwd: string, sessionId: string, action: string, input: Record<string, unknown>, guard: () => void) {
     guard();
     if (action === "list") return this.list(cwd, sessionId);
     if (action === "new") return structuredClone(this.add(cwd, sessionId, "未命名图稿"));
     if (action === "open") {
-      const loaded = await this.files.read(input.path); guard();
       const prior = [...this.scope(cwd, sessionId).values()].find(d => d.path === input.path);
-      // Opening a file never destroys an existing dirty draft.
-      if (prior && prior.revision !== prior.savedRevision) throw new DiagramError("此文件已有未保存草稿，请先保存或另存", 409);
+      // Reopening a file with unsaved edits focuses and preserves the existing draft rather than failing or overwriting.
+      if (prior && prior.revision !== prior.savedRevision) {
+        const externalDiskHash = await this.reconcileDisk(prior, guard);
+        this.focused.set(this.scopeKey(cwd, sessionId), prior.id);
+        return { ...structuredClone(prior), ...(externalDiskHash ? { externalDiskHash } : {}) };
+      }
+      const loaded = await this.files.read(input.path); guard();
+      const latestPrior = [...this.scope(cwd, sessionId).values()].find(d => d.path === input.path);
+      if (latestPrior) {
+        if (latestPrior.revision !== latestPrior.savedRevision) {
+          this.focused.set(this.scopeKey(cwd, sessionId), latestPrior.id);
+          return { ...structuredClone(latestPrior), ...(loaded.hash !== latestPrior.diskHash ? { externalDiskHash: loaded.hash } : {}) };
+        }
+        if (latestPrior.diskHash !== loaded.hash) {
+          latestPrior.scene = loaded.scene;
+          latestPrior.diskHash = loaded.hash;
+          latestPrior.revision++;
+          latestPrior.savedRevision = latestPrior.revision;
+        }
+        this.focused.set(this.scopeKey(cwd, sessionId), latestPrior.id);
+        return structuredClone(latestPrior);
+      }
       const draft = this.add(cwd, sessionId, basename(input.path as string, ".excalidraw"));
       draft.scene = loaded.scene; draft.path = input.path as string; draft.diskHash = loaded.hash; draft.savedRevision = 0;
       return structuredClone(draft);
@@ -93,10 +155,33 @@ export class DiagramStore {
       draft.scene = scene; return structuredClone(draft);
     }
     const draft = this.draft(cwd, sessionId, input.id);
-    if (action === "get") return structuredClone(draft);
+    if (action === "get") {
+      if (input.checkDisk === true) {
+        const externalDiskHash = await this.reconcileDisk(draft, guard);
+        return { ...structuredClone(draft), ...(externalDiskHash ? { externalDiskHash } : {}) };
+      }
+      return structuredClone(draft);
+    }
     if (action === "focus") { this.focused.set(this.scopeKey(cwd, sessionId), draft.id); return { id: draft.id }; }
     this.expected(draft, input.revision);
-    if (action === "sync") { draft.scene = validateScene(input.scene); draft.revision++; return structuredClone(draft); }
+    if (action === "sync") {
+      const nextScene = validateScene(input.scene);
+      const keepClean = draft.path !== null && draft.revision === draft.savedRevision && !hasSceneContentChanged(draft.scene, nextScene);
+      draft.scene = nextScene;
+      draft.revision++;
+      if (keepClean) draft.savedRevision = draft.revision;
+      return structuredClone(draft);
+    }
+    if (action === "reloadDisk") {
+      if (draft.candidate) throw new DiagramError("请先接受或拒绝修改候选");
+      if (!draft.path) throw new DiagramError("当前图稿尚未关联工作区文件");
+      const loaded = await this.files.read(draft.path); guard();
+      draft.scene = loaded.scene;
+      draft.diskHash = loaded.hash;
+      draft.revision++;
+      draft.savedRevision = draft.revision;
+      return structuredClone(draft);
+    }
     if (action === "initialize" || action === "accept" || action === "reject") {
       const candidate = draft.candidate;
       if (!candidate || candidate.id !== input.candidateId) throw new DiagramError("候选已变化", 409);

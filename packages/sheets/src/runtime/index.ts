@@ -402,6 +402,7 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
     rawPath: unknown,
     rawFormat: unknown,
     sheetRef?: string,
+    poster?: { mime?: 'image/webp' | 'image/png'; dataBase64?: string; width?: number; height?: number },
   ) {
     const format = detectFormat(typeof rawPath === 'string' ? rawPath : undefined, rawFormat);
     const defaultPath = `sheets/${sanitizeFileStem(record.title, record.docId)}.${format}`;
@@ -473,6 +474,16 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
     record.diskHash = saved?.hash ?? sha256(bytes);
     record.savedRev = record.rev;
     await writeState(`sheet.${record.docId}`, stateRevision, record);
+    if (poster?.dataBase64 && (poster.mime === 'image/webp' || poster.mime === 'image/png')) {
+      await broker.call('assets.reportPoster', {
+        path: targetPath,
+        sha256: record.diskHash,
+        mime: poster.mime,
+        dataBase64: poster.dataBase64,
+        width: poster.width ?? 640,
+        height: poster.height ?? 360,
+      }).catch(() => {});
+    }
     return {
       docId: record.docId,
       format,

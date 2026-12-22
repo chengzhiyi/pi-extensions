@@ -242,6 +242,17 @@ export const createRuntime = (ctx) => {
         if (saved.hash !== sha(bytes)) fail('Saved hash mismatch', 500);
         design.path = path; design.diskHash = saved.hash; design.savedRev = design.rev;
         await writeRecord(`design.${design.docId}`, rec, design);
+        const poster = input?.poster;
+        if (poster && typeof poster.dataBase64 === 'string' && (poster.mime === 'image/webp' || poster.mime === 'image/png')) {
+          await broker.call('assets.reportPoster', {
+            path,
+            sha256: saved.hash,
+            mime: poster.mime,
+            dataBase64: poster.dataBase64,
+            width: poster.width ?? 640,
+            height: poster.height ?? 360,
+          }).catch(() => {});
+        }
         return { path, hash: saved.hash, bytes: bytes.length, rev: design.rev };
       }
       case 'open': {

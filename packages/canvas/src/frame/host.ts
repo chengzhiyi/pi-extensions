@@ -4,6 +4,7 @@
  */
 import type {
   HostedFrameHandshake,
+  HostedOpenResourceInput,
   HostedPalette,
   HostedSafeAreaInsets,
   HostedViewContribution,
@@ -135,6 +136,11 @@ export function reportHostContext(context: { detail?: string; reference?: string
 export function openHostPanel(kind: 'workspace' | 'editor', contentId: string, title?: string): Promise<void> {
   if (!isHosted || !port) return Promise.resolve();
   return hostCall<void>('openPanel', { kind, contentId, ...(title ? { title } : {}) });
+}
+
+export function openHostResource(input: HostedOpenResourceInput): Promise<{ opened?: boolean }> {
+  if (!isHosted || !port) return Promise.resolve({ opened: false });
+  return hostCall<{ opened?: boolean }>('openResource', input);
 }
 
 export function toggleHostComposer(): Promise<void> {
@@ -276,6 +282,7 @@ async function handleHostRequest(method: string, input: unknown): Promise<unknow
         ...(typeof patch.workspaceAssetBase === 'string' ? { workspaceAssetBase: patch.workspaceAssetBase } : {}),
         ...(typeof patch.visible === 'boolean' ? { visible: patch.visible } : {}),
         ...(typeof patch.contentId === 'string' ? { contentId: patch.contentId } : {}),
+        ...(typeof patch.focusNodeId === 'string' ? { focusNodeId: patch.focusNodeId } : {}),
       };
       applyThemeTokens(hostState.mount);
       emitHostChange();

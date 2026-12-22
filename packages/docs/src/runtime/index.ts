@@ -452,7 +452,10 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
     stateRevision: number,
     record: DocRecord,
     requestedPath?: string,
-    opts: { force?: boolean } = {},
+    opts: {
+      force?: boolean;
+      poster?: { mime?: 'image/webp' | 'image/png'; dataBase64?: string; width?: number; height?: number };
+    } = {},
   ): Promise<{ docId: string; path: string; bytes: number; hash: string; rev: number }> {
     const rawPath = requestedPath?.trim()
       ? normalizeWorkspacePath(requestedPath)
@@ -507,6 +510,17 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
     record.savedRev = record.rev;
     record.updatedAt = Date.now();
     await writeState(`doc.${record.docId}`, stateRevision, record);
+    const poster = opts.poster;
+    if (poster?.dataBase64 && (poster.mime === 'image/webp' || poster.mime === 'image/png')) {
+      await broker.call('assets.reportPoster', {
+        path: targetPath,
+        sha256: record.diskHash,
+        mime: poster.mime,
+        dataBase64: poster.dataBase64,
+        width: poster.width ?? 640,
+        height: poster.height ?? 360,
+      }).catch(() => {});
+    }
 
     return {
       docId: record.docId,
@@ -869,7 +883,11 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
         const { revision, record } = await loadRecord(input.docId);
         const requestedPath = typeof input.path === 'string' && input.path.trim() ? input.path.trim() : undefined;
         const allowForce = request.action === 'save' && request.kind === 'action' && input.force === true;
-        const result = await saveToWorkspace(revision, record, requestedPath, { force: allowForce });
+        const poster =
+          input.poster && typeof input.poster === 'object'
+            ? (input.poster as { mime?: 'image/webp' | 'image/png'; dataBase64?: string; width?: number; height?: number })
+            : undefined;
+        const result = await saveToWorkspace(revision, record, requestedPath, { force: allowForce, poster });
         if (request.action === 'save') {
           const refreshed = await loadRecord(record.docId);
           return { ...payloadForUi(refreshed.record), saved: result };

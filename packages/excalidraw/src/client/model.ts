@@ -2,19 +2,20 @@ import { validateScene, type DiagramDraft, type DiagramScene } from "../contract
 import { HttpError } from "./api.ts";
 import { diagramAction } from "./api.ts";
 const backupKey = (session: string, id: string) => `pi-diagram:${session}:${id}`;
-export interface DiagramState { draft: DiagramDraft | null; scene: DiagramScene | null; unsynced: boolean; busy: boolean; error: string; recovered: DiagramScene | null; unavailable: boolean }
+export interface DiagramState { draft: DiagramDraft | null; scene: DiagramScene | null; unsynced: boolean; busy: boolean; error: string; recovered: DiagramScene | null; unavailable: boolean; diskChanged: boolean }
 function unavailable(error: unknown) {
   return error instanceof HttpError && error.status === 404 && (error.reason === "diagram_unavailable" || (!error.reason && error.message === "图稿不属于当前会话或服务已重启，请重新打开已保存文件"));
 }
 /** Native scene is authoritative. Sync is serialized; old responses never replace newer hand edits. */
 export class DiagramModel {
-  private state: DiagramState = { draft: null, scene: null, unsynced: false, busy: false, error: "", recovered: null, unavailable: false };
+  private state: DiagramState = { draft: null, scene: null, unsynced: false, busy: false, error: "", recovered: null, unavailable: false, diskChanged: false };
   private listeners = new Set<() => void>();
   private timer?: ReturnType<typeof setTimeout>;
   private queue: Promise<unknown> = Promise.resolve();
   private version = 0;
   private fingerprint = "";
   private initializing = false;
+  private dismissedDiskHash: string | null = null;
   readonly sessionId: string;
   readonly id: string;
   constructor(sessionId: string, id: string) { this.sessionId = sessionId; this.id = id; }
@@ -34,24 +35,26 @@ export class DiagramModel {
   private failure(error: unknown) {
     this.set({ error: error instanceof Error ? error.message : String(error), ...(unavailable(error) ? { unavailable: true } : {}) });
   }
-  async refresh(signal?: AbortSignal) {
+  async refresh(signal?: AbortSignal, opts?: { checkDisk?: boolean }) {
     if (this.state.unavailable) return;
     const version = this.version;
     try {
-      const draft = await diagramAction<DiagramDraft>(this.sessionId, "get", { id: this.id }, signal);
+      const draft = await diagramAction<DiagramDraft>(this.sessionId, "get", { id: this.id, ...(opts?.checkDisk ? { checkDisk: true } : {}) }, signal);
       if (signal?.aborted || version !== this.version || this.state.busy || this.state.unsynced) return;
+      const diskChanged = !!draft.externalDiskHash && draft.externalDiskHash !== this.dismissedDiskHash;
       if (!this.state.draft) {
         let recovered: DiagramScene | null = null;
         try { const raw = localStorage.getItem(backupKey(this.sessionId, this.id)); if (raw) { const backup = validateScene(JSON.parse(raw)); if (JSON.stringify(backup) !== JSON.stringify(draft.scene)) recovered = backup; } } catch { /* Invalid backup is never applied. */ }
         this.fingerprint = JSON.stringify(draft.scene);
-        this.set({ draft, scene: draft.scene, recovered, error: "" });
+        this.set({ draft, scene: draft.scene, recovered, error: "", diskChanged });
       } else if (draft.revision !== this.state.draft.revision) {
         // Tool previews and editors are different realms. A clean observer must follow the
         // authoritative checkpoint, not treat every edit from its sibling as a conflict.
         // The version/busy/unsynced checks above protect local work; sync still uses CAS.
+        if (draft.revision === draft.savedRevision) localStorage.removeItem(backupKey(this.sessionId, this.id));
         this.fingerprint = JSON.stringify(draft.scene);
-        this.set({ draft, scene: draft.scene, error: "" });
-      } else this.set({ draft });
+        this.set({ draft, scene: draft.scene, error: "", diskChanged });
+      } else this.set({ draft, diskChanged });
     } catch (error) { if (!signal?.aborted) this.failure(error); }
   }
   change(scene: DiagramScene) {
@@ -66,9 +69,30 @@ export class DiagramModel {
   }
   async reload() {
     await this.queue.catch(() => {});
-    const draft = await diagramAction<DiagramDraft>(this.sessionId, "get", { id: this.id });
+    const draft = await diagramAction<DiagramDraft>(this.sessionId, "get", { id: this.id, checkDisk: true });
     this.version++; this.fingerprint = JSON.stringify(draft.scene);
-    this.set({ draft, scene: draft.scene, unsynced: false, error: "", recovered: null, unavailable: false });
+    const diskChanged = !!draft.externalDiskHash && draft.externalDiskHash !== this.dismissedDiskHash;
+    this.set({ draft, scene: draft.scene, unsynced: false, error: "", recovered: null, unavailable: false, diskChanged });
+  }
+  async reloadFromDisk() {
+    clearTimeout(this.timer);
+    return this.serial(async () => {
+      const current = this.state.draft;
+      if (!current) return;
+      this.set({ busy: true, error: "" });
+      try {
+        const next = await diagramAction<DiagramDraft>(this.sessionId, "reloadDisk", { id: this.id, revision: current.revision });
+        localStorage.removeItem(backupKey(this.sessionId, this.id));
+        this.dismissedDiskHash = null;
+        this.version++; this.fingerprint = JSON.stringify(next.scene);
+        this.set({ draft: next, scene: next.scene, unsynced: false, error: "", recovered: null, unavailable: false, diskChanged: false });
+      } catch (error) { this.failure(error); throw error; }
+      finally { this.set({ busy: false }); }
+    });
+  }
+  dismissDiskChange() {
+    this.dismissedDiskHash = this.state.draft?.externalDiskHash ?? null;
+    this.set({ diskChanged: false });
   }
   restore() { if (this.state.recovered) { const scene = this.state.recovered; this.set({ recovered: null }); this.change(scene); } }
   dismissRecovery() { this.set({ recovered: null }); }

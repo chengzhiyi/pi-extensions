@@ -38,6 +38,7 @@
     "capabilities": [
       "state",
       "workspace",
+      "workspace.assets",
       "panels",
       "messages"
     ],

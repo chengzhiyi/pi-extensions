@@ -35,6 +35,7 @@
     "capabilities": [
       "state",
       "workspace",
+      "workspace.assets",
       "panels",
       "messages",
       "browser.wasm",
@@ -73,7 +74,16 @@
         "prefix": "pencil:",
         "kind": "editor",
         "title": "OpenPencil"
-      }
+      },
+      "fileHandlers": [
+        {
+          "extensions": [
+            ".fig"
+          ],
+          "mode": "default",
+          "panelKind": "editor"
+        }
+      ]
     },
     "browser": {
       "wasm": true

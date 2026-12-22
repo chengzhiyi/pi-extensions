@@ -1,5 +1,7 @@
 # @chengzhiyi/pi-canvas
 
+> **Status: Frozen / Experimental (`"private": true`)** — Excluded from npm publishing and the `pi-webapp` official catalog while the Canvas plugin's product direction is being re-evaluated. Source code is retained in this repository for future reference or redesign.
+
 Self-contained Hosted v2 infinite canvas & Four-Gate Storyboard Review Studio plugin for `pi-webapp`, compatible with Obsidian JSON Canvas 1.0 and built on `@xyflow/react`.
 
 ## Highlights

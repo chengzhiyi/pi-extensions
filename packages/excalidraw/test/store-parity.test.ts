@@ -46,5 +46,91 @@ test("diagram store separates sessions, protects hand edits and requires explici
   const restored = await newStore.action(cwd, "a", "open", { path: draft.path }, guard) as DiagramDraft;
   assert.deepEqual(restored.scene, draft.scene);
   assert.equal(restored.diskHash, draft.diskHash);
+
+  // Reopening an unchanged clean file reuses the same draft id.
+  const reopenedClean = await newStore.action(cwd, "a", "open", { path: draft.path }, guard) as DiagramDraft;
+  assert.equal(reopenedClean.id, restored.id);
+
+  // Reopening a dirty file preserves unsaved edits instead of throwing 409 or duplicating.
+  const dirtyScene = { ...restored.scene, elements: [...restored.scene.elements, { id: "extra", type: "rectangle", x: 300, y: 100, width: 80, height: 40 }] };
+  await newStore.action(cwd, "a", "sync", { id: restored.id, revision: restored.revision, scene: dirtyScene }, guard);
+  const reopenedDirty = await newStore.action(cwd, "a", "open", { path: draft.path }, guard) as DiagramDraft;
+  assert.equal(reopenedDirty.id, restored.id);
+  assert.equal(reopenedDirty.scene.elements.length, dirtyScene.elements.length);
+  assert.equal(newStore.list(cwd, "a").length, 1);
+
+  // Clean draft reloads in place when disk content changes externally.
+  const savedDirty = await newStore.action(cwd, "a", "save", { id: restored.id, revision: reopenedDirty.revision, path: draft.path }, guard) as DiagramDraft;
+  const externalScene = emptyScene();
+  const externalText = JSON.stringify(externalScene);
+  disk.set(draft.path!, { text: externalText, hash: createHash("sha256").update(externalText).digest("hex") });
+  const reloadedClean = await newStore.action(cwd, "a", "open", { path: draft.path }, guard) as DiagramDraft;
+  assert.equal(reloadedClean.id, savedDirty.id);
+  assert.equal(reloadedClean.scene.elements.length, 0);
+  assert.equal(reloadedClean.revision, reloadedClean.savedRevision);
 });
+
+test("viewport-only or restore-normalized sync keeps saved draft clean; get(checkDisk) auto-syncs clean drafts and warns dirty drafts with explicit reloadDisk", async t => {
+  const cwd = await mkdtemp(join(tmpdir(), "pi-diagram-disk-sync-")); t.after(() => rm(cwd, { recursive: true, force: true }));
+  const store = new DiagramStore(files), guard = () => {};
+  const path = "diagrams/live-sync.excalidraw";
+  const v1 = scene();
+  const v1Text = JSON.stringify(v1);
+  const v1Hash = createHash("sha256").update(v1Text).digest("hex");
+  disk.set(path, { text: v1Text, hash: v1Hash });
+
+  // Open v1 clean
+  let draft = await store.action(cwd, "s1", "open", { path }, guard) as DiagramDraft;
+  assert.equal(draft.revision, 0);
+  assert.equal(draft.savedRevision, 0);
+
+  // Viewport pan/zoom + Excalidraw restore metadata normalization must NOT mark clean file dirty!
+  const viewportNormalizedScene = {
+    ...draft.scene,
+    elements: draft.scene.elements.map((e, idx) => ({ ...e, index: `a${idx}`, version: 99, versionNonce: 12345, updated: 999999, boundElements: null, isDeleted: false })),
+    appState: { ...draft.scene.appState, zoom: { value: 0.45 }, scrollX: -120, scrollY: 80 },
+  };
+  draft = await store.action(cwd, "s1", "sync", { id: draft.id, revision: draft.revision, scene: viewportNormalizedScene }, guard) as DiagramDraft;
+  assert.equal(draft.revision, 1);
+  assert.equal(draft.savedRevision, 1);
+
+  // External disk update -> get({ checkDisk: true }) auto-reloads clean draft in place!
+  const v2 = { ...emptyScene(), elements: [{ id: "v2-box", type: "rectangle", x: 10, y: 20, width: 300, height: 150 }] };
+  const v2Text = JSON.stringify(v2);
+  const v2Hash = createHash("sha256").update(v2Text).digest("hex");
+  disk.set(path, { text: v2Text, hash: v2Hash });
+
+  const autoSynced = await store.action(cwd, "s1", "get", { id: draft.id, checkDisk: true }, guard) as DiagramDraft;
+  assert.equal(autoSynced.diskHash, v2Hash);
+  assert.equal(autoSynced.scene.elements[0]?.id, "v2-box");
+  assert.equal(autoSynced.revision, autoSynced.savedRevision);
+  assert.equal(autoSynced.externalDiskHash ?? null, null);
+
+  // Real user edit makes draft genuinely dirty
+  const handEdited = { ...autoSynced.scene, elements: [{ ...autoSynced.scene.elements[0], x: 500 }] };
+  const dirty = await store.action(cwd, "s1", "sync", { id: draft.id, revision: autoSynced.revision, scene: handEdited }, guard) as DiagramDraft;
+  assert.notEqual(dirty.revision, dirty.savedRevision);
+
+  // Another external disk update -> must preserve user edits and surface externalDiskHash on get(checkDisk) & open
+  const v3 = { ...emptyScene(), elements: [{ id: "v3-box", type: "ellipse", x: 5, y: 5, width: 120, height: 120 }] };
+  const v3Text = JSON.stringify(v3);
+  const v3Hash = createHash("sha256").update(v3Text).digest("hex");
+  disk.set(path, { text: v3Text, hash: v3Hash });
+
+  const conflictGet = await store.action(cwd, "s1", "get", { id: draft.id, checkDisk: true }, guard) as DiagramDraft;
+  assert.equal(conflictGet.scene.elements[0]?.x, 500);
+  assert.equal(conflictGet.externalDiskHash, v3Hash);
+
+  const conflictOpen = await store.action(cwd, "s1", "open", { path }, guard) as DiagramDraft;
+  assert.equal(conflictOpen.scene.elements[0]?.x, 500);
+  assert.equal(conflictOpen.externalDiskHash, v3Hash);
+
+  // Explicit reloadDisk loads v3, marks clean, and clears externalDiskHash
+  const reloaded = await store.action(cwd, "s1", "reloadDisk", { id: draft.id, revision: dirty.revision }, guard) as DiagramDraft;
+  assert.equal(reloaded.scene.elements[0]?.id, "v3-box");
+  assert.equal(reloaded.diskHash, v3Hash);
+  assert.equal(reloaded.revision, reloaded.savedRevision);
+  assert.equal(reloaded.externalDiskHash ?? null, null);
+});
+
 

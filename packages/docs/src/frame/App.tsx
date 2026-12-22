@@ -6,6 +6,7 @@
  *    floating left-margin outline ticks, silent bound auto-save + disk conflict recovery,
  *    live `reportContext` for pi-webapp's floating `π` orb, and auto-collapsing AI Review Drawer.
  */
+import { parseHostedFileContentId } from '@chengzhiyi/pi-web-protocol';
 import {
   AlertTriangle,
   BookOpen,
@@ -73,7 +74,6 @@ import {
   lifecycle,
   notifyHost,
   openHostPanel,
-  parseHostedFileContentId,
   reportHostContext,
   reportHostPointerActivity,
   sendHostMessage,

@@ -1092,10 +1092,30 @@ export const createRuntime = (ctx, options = {}) => {
           for (const p of rendered.previews) {
             content.push({ type: 'image', data: p.data, mimeType: p.mimeType });
           }
+          if (rendered.previews[0]?.data && typeof input?.scenePath === 'string' && typeof rendered.sceneSha256 === 'string') {
+            await broker.call('assets.reportPoster', {
+              path: input.scenePath,
+              sha256: rendered.sceneSha256,
+              mime: rendered.previews[0].mimeType === 'image/webp' ? 'image/webp' : 'image/png',
+              dataBase64: rendered.previews[0].data,
+              width: rendered.width ?? 640,
+              height: rendered.height ?? 360,
+            }).catch(() => {});
+          }
           return result(content, {
             ...rendered,
             previews: rendered.previews.map(({ data: _b64, ...meta }) => meta),
           });
+        }
+        if (rendered.poster?.dataBase64 && typeof rendered.outputPath === 'string' && typeof rendered.outputSha256 === 'string') {
+          await broker.call('assets.reportPoster', {
+            path: rendered.outputPath,
+            sha256: rendered.outputSha256,
+            mime: rendered.poster.mime === 'image/png' ? 'image/png' : 'image/webp',
+            dataBase64: rendered.poster.dataBase64,
+            width: rendered.poster.width ?? rendered.width ?? 640,
+            height: rendered.poster.height ?? rendered.height ?? 360,
+          }).catch(() => {});
         }
         return result(
           [text(`Rendered scene3d MP4: ${rendered.outputPath} (${rendered.width}x${rendered.height} @ ${rendered.fps} fps, ${rendered.totalFrames} frames, ${rendered.cacheHits} cached, encoder=${rendered.encoder}).`)],

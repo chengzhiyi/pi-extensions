@@ -96,6 +96,8 @@ export const HOSTED_CAPABILITIES = Object.freeze({
   jobs: "jobs",
   toolImages: "tool.images",
   binaryFiles: "workspace.binary",
+  workspaceAssets: "workspace.assets",
+  workflowJobs: "workflow.jobs",
 } as const);
 export interface HostedToolDescriptor {
   name: string;
@@ -156,6 +158,13 @@ export interface HostedBroker {
   call(method: "toolchain.prepare", input?: Record<string, never>): Promise<HostedToolchainStatus>;
   call(method: "services.ensure", input: { service: string; folder?: string }): Promise<HostedServiceView>;
   call(method: "services.status", input: { service: string }): Promise<{ running: boolean; origin: string | null }>;
+  call(method: "assets.list", input?: import("./workflow-assets.js").AssetsListInput): Promise<import("./workflow-assets.js").AssetsListResult>;
+  call(method: "assets.stat", input: import("./workflow-assets.js").AssetsStatInput): Promise<import("./workflow-assets.js").WorkspaceAssetView | null>;
+  call(method: "assets.reportPoster", input: import("./workflow-assets.js").AssetsReportPosterInput): Promise<import("./workflow-assets.js").WorkspaceAssetPoster>;
+  call(method: "assets.snapshot", input: import("./workflow-assets.js").AssetsSnapshotInput): Promise<import("./workflow-assets.js").WorkspaceAssetSnapshot>;
+  call(method: "assets.rollback", input: import("./workflow-assets.js").AssetsRollbackInput): Promise<import("./workflow-assets.js").AssetsRollbackResult>;
+  call(method: "jobs.dispatch", input: import("./workflow-assets.js").WorkflowJobDispatchInput): Promise<import("./workflow-assets.js").WorkflowJobView>;
+  call(method: "peers.list", input?: Record<string, never>): Promise<{ peers: import("./workflow-assets.js").PeerAdapterPeer[] }>;
 }
 /** Capability `jobs`: run a command of the host's reviewed toolchain for this plugin, in a folder of the invocation's
  *  workspace. The plugin names the command and gives typed `args`; the host builds the arguments. */
@@ -246,6 +255,10 @@ export interface HostedViewMount {
   locale: "zh" | "en";
   theme: "light" | "dark";
   contentId?: string;
+  /** Optional workspace-relative path when this view is opened directly for a workspace file. */
+  filePath?: string;
+  /** Optional node ID to focus/scroll to when returning to an orchestration view. */
+  focusNodeId?: string;
   visible?: boolean;
   title?: string;
   /** Optional host-reserved chrome safe-area insets (px) so frames avoid overlapping host controls. */
@@ -268,8 +281,36 @@ export type HostedUiRequest =
   | { method: "sendMessage"; input: { text: string } }
   | { method: "fillComposer"; input: { text: string } }
   | { method: "reportContext"; input: { detail?: string; reference?: string } | null }
-  | { method: "openPanel"; input: { kind: string; contentId: string; title?: string } };
+  | { method: "openPanel"; input: { kind: string; contentId: string; title?: string } }
+  | { method: "openResource"; input: import("./workflow-assets.js").HostedOpenResourceInput };
 export type HostedEntryCategory = "workspace" | "design";
+export type HostedFileHandlerMode = "default" | "option";
+export interface HostedFileHandler {
+  /** Lowercase extensions including leading dot, e.g. `[".excalidraw"]`. */
+  extensions: string[];
+  /** `"default"` opens automatically when clicked; `"option"` is offered in Open With without hijacking text preview. */
+  mode: HostedFileHandlerMode;
+  /** Panel kind declared in `contribution.panels`; defaults to `panelAlias.kind`. */
+  panelKind?: string;
+}
+export const HOSTED_FILE_CONTENT_PREFIX = "file:" as const;
+export function hostedFileContentId(relativePath: string): string {
+  const normalized = normalizeHostedFilePath(relativePath);
+  if (!normalized) throw new Error(`Invalid hosted workspace file path: ${relativePath}`);
+  return `${HOSTED_FILE_CONTENT_PREFIX}${normalized}`;
+}
+export function parseHostedFileContentId(contentId: string | undefined): string | null {
+  if (typeof contentId !== "string" || !contentId.startsWith(HOSTED_FILE_CONTENT_PREFIX)) return null;
+  return normalizeHostedFilePath(contentId.slice(HOSTED_FILE_CONTENT_PREFIX.length));
+}
+function normalizeHostedFilePath(raw: string): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim().replace(/\\/g, "/");
+  if (!trimmed || trimmed.length > 4096 || trimmed.startsWith("/") || /[\x00-\x1f]/.test(trimmed)) return null;
+  const parts = trimmed.split("/");
+  if (parts.some(part => !part || part === "." || part === "..")) return null;
+  return parts.join("/");
+}
 export interface HostedViewContribution {
   entry: {
     label: string;
@@ -283,6 +324,8 @@ export interface HostedViewContribution {
   artifactTools: string[];
   toolViews: string[];
   panelAlias: { prefix: string; kind: string; title: string };
+  /** Optional file extensions this plugin can open interactively from the workspace file tree. */
+  fileHandlers?: HostedFileHandler[];
 }
 export function isDeclarativeFrontend(frontend: HostedFrontendDeclaration | undefined): frontend is { mode: "declarative" } {
   return !!frontend && frontend.mode === "declarative";
@@ -314,6 +357,20 @@ export function isHostedPluginDisplay(value: unknown): value is HostedPluginDisp
     && (v.iconMode === undefined || v.iconMode === "image" || v.iconMode === "mask")
     && (v.artwork === undefined || (hostedAssetPath(v.artwork) && /\.svg$/.test(v.artwork)));
 }
+export function isHostedFileHandler(value: unknown, panels?: readonly string[]): value is HostedFileHandler {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const v = value as Record<string, unknown>;
+  const EXT = /^\.[a-z0-9]{1,16}$/;
+  const ACTION = /^[a-z][a-z0-9_-]{0,63}$/;
+  if (!Array.isArray(v.extensions) || v.extensions.length < 1 || v.extensions.length > 16) return false;
+  if (!v.extensions.every(ext => typeof ext === "string" && EXT.test(ext)) || new Set(v.extensions).size !== v.extensions.length) return false;
+  if (v.mode !== "default" && v.mode !== "option") return false;
+  if (v.panelKind !== undefined) {
+    if (typeof v.panelKind !== "string" || !ACTION.test(v.panelKind)) return false;
+    if (panels && !panels.includes(v.panelKind)) return false;
+  }
+  return true;
+}
 export function isHostedViewContribution(value: unknown): value is HostedViewContribution {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const v = value as Record<string, unknown>;
@@ -331,9 +388,22 @@ export function isHostedViewContribution(value: unknown): value is HostedViewCon
   if (entry.multiple !== undefined && typeof entry.multiple !== "boolean") return false;
   if (!strArr(v.panels, ACTION, 16) || !strArr(v.artifactTools, TOOL, 128) || !strArr(v.toolViews, TOOL, 128)) return false;
   if (!alias || typeof alias !== "object" || Array.isArray(alias)) return false;
-  return typeof alias.prefix === "string" && /^[a-z][a-z0-9-]{0,30}:$/.test(alias.prefix)
+  if (!(typeof alias.prefix === "string" && /^[a-z][a-z0-9-]{0,30}:$/.test(alias.prefix)
     && typeof alias.kind === "string" && ACTION.test(alias.kind)
-    && typeof alias.title === "string" && alias.title.trim().length > 0 && alias.title.length <= 64;
+    && typeof alias.title === "string" && alias.title.trim().length > 0 && alias.title.length <= 64)) return false;
+  if (v.fileHandlers !== undefined) {
+    if (!Array.isArray(v.fileHandlers) || v.fileHandlers.length < 1 || v.fileHandlers.length > 16) return false;
+    const panels = v.panels as string[];
+    const seen = new Set<string>();
+    for (const item of v.fileHandlers) {
+      if (!isHostedFileHandler(item, panels)) return false;
+      for (const ext of item.extensions) {
+        if (seen.has(ext)) return false;
+        seen.add(ext);
+      }
+    }
+  }
+  return true;
 }
 function isHostedWorkspace(value: unknown): boolean {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
@@ -404,3 +474,4 @@ export function isHostedToolResult(value: unknown): value is HostedToolResult {
 }
 
 export * from "./production-links.js";
+export * from "./workflow-assets.js";

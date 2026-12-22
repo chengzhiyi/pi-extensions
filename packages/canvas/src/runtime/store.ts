@@ -3,9 +3,16 @@
  * agent tool execution, and human UI actions.
  */
 import { randomUUID } from 'node:crypto';
-import { normalizeProductionManifest, type ProductionManifest } from '@chengzhiyi/pi-web-protocol';
+import {
+  normalizeProductionManifest,
+  type AssetsListResult,
+  type HostedBroker,
+  type ProductionManifest,
+  type WorkflowJobView,
+} from '@chengzhiyi/pi-web-protocol';
 import { autoLayoutCanvas, computeCanvasNodeChangeImpact, extractOrderedMediaForVideo, getUpstreamContext } from '../contract/graph.ts';
 import { applyCanvasPatch, resolveNodeProposal, setNodesLocked } from '../contract/patch.ts';
+import { reconcileCanvasAssetStates } from '../contract/stale.ts';
 import { createTemplateDocument, type CanvasTemplateId } from '../contract/templates.ts';
 import { canvasGuideText } from '../contract/tools.ts';
 import {
@@ -98,9 +105,11 @@ export class CanvasStore {
   private focusedId: string | null = null;
   private canvases: CanvasDraft[] = [];
   private readonly io: CanvasWorkspaceIO;
+  private readonly broker?: HostedBroker;
 
-  constructor(io: CanvasWorkspaceIO) {
+  constructor(io: CanvasWorkspaceIO, broker?: HostedBroker) {
     this.io = io;
+    this.broker = broker;
   }
 
   restore(checkpoint: CanvasCheckpoint) {
@@ -152,7 +161,11 @@ export class CanvasStore {
         ? 'Research & Architecture'
         : template === 'storyboard'
           ? 'Storyboard Studio'
-          : 'Untitled Canvas');
+          : template === 'generic-pipeline'
+            ? 'Generic Workflow Pipeline'
+            : template === 'story-excalidraw-3d-video'
+              ? 'Story → Excalidraw → 3D → Video'
+              : 'Untitled Canvas');
     const doc = options.document ? normalizeCanvas(options.document) : createTemplateDocument(template, title);
     const id = `c-${randomUUID().slice(0, 8)}`;
     return this.addDraft({
@@ -208,7 +221,12 @@ export class CanvasStore {
 
       case 'create': {
         const template: CanvasTemplateId =
-          input.template === 'research' || input.template === 'storyboard' ? input.template : 'blank';
+          input.template === 'research' ||
+          input.template === 'storyboard' ||
+          input.template === 'generic-pipeline' ||
+          input.template === 'story-excalidraw-3d-video'
+            ? input.template
+            : 'blank';
         const title = typeof input.title === 'string' && input.title.trim() ? input.title.trim() : undefined;
         let doc =
           Array.isArray(input.nodes) || Array.isArray(input.edges)
@@ -401,7 +419,12 @@ export class CanvasStore {
 
       case 'new': {
         const template: CanvasTemplateId =
-          input.template === 'research' || input.template === 'storyboard' ? input.template : 'blank';
+          input.template === 'research' ||
+          input.template === 'storyboard' ||
+          input.template === 'generic-pipeline' ||
+          input.template === 'story-excalidraw-3d-video'
+            ? input.template
+            : 'blank';
         const title = typeof input.title === 'string' && input.title.trim() ? input.title.trim() : undefined;
         const draft = this.createNewDraft({ template, title });
         return {
@@ -501,13 +524,17 @@ export class CanvasStore {
         const existing = this.canvases.find((c) => c.workspacePath === opened.path);
         const draft = existing
           ? (() => {
+              this.focusedId = existing.id;
+              // Preserve unsaved edits or unchanged clean drafts instead of overwriting.
+              if (existing.revision !== existing.savedRevision || existing.diskHash === opened.hash) {
+                return existing;
+              }
               this.pushHistory(existing, `Before reloading ${opened.path}`);
               existing.document = opened.document;
               existing.diskHash = opened.hash;
               existing.revision += 1;
               existing.savedRevision = existing.revision;
               existing.updatedAt = Date.now();
-              this.focusedId = existing.id;
               return existing;
             })()
           : this.createNewDraft({
@@ -576,6 +603,153 @@ export class CanvasStore {
           null,
           guard,
         );
+      }
+
+      case 'assets_list': {
+        if (!this.broker) throw new CanvasError('资产索引服务不可用', 503, 'assets_unavailable');
+        return this.broker.call('assets.list', {
+          ...(typeof input.category === 'string' ? { category: input.category } : {}),
+          ...(typeof input.query === 'string' ? { query: input.query } : {}),
+        });
+      }
+
+      case 'assets_snapshot': {
+        if (!this.broker) throw new CanvasError('资产快照服务不可用', 503, 'assets_unavailable');
+        const note = typeof input.note === 'string' && input.note.trim() ? input.note.trim() : 'Canvas snapshot';
+        const paths = Array.isArray(input.paths) ? input.paths.filter((s): s is string => typeof s === 'string') : undefined;
+        const snapshot = await this.broker.call('assets.snapshot', { note, ...(paths?.length ? { paths } : {}) });
+        return { snapshot };
+      }
+
+      case 'assets_rollback': {
+        if (!this.broker) throw new CanvasError('资产回滚服务不可用', 503, 'assets_unavailable');
+        const snapshotId = typeof input.snapshotId === 'string' ? input.snapshotId.trim() : '';
+        if (!snapshotId) throw new CanvasError('缺少 snapshotId', 400, 'invalid_input');
+        const preservePaths = Array.isArray(input.preservePaths) ? input.preservePaths.filter((s): s is string => typeof s === 'string') : undefined;
+        const result = await this.broker.call('assets.rollback', { snapshotId, ...(preservePaths?.length ? { preservePaths } : {}) });
+        return { result };
+      }
+
+      case 'assets_sync_stale': {
+        if (!this.broker) throw new CanvasError('资产索引服务不可用', 503, 'assets_unavailable');
+        const draft = this.findDraft(input.canvasId);
+        const manifest = (await this.broker.call('assets.list', {})) as AssetsListResult;
+        const reconciled = reconcileCanvasAssetStates(draft.document, manifest);
+        if (reconciled.updatedNodes) {
+          draft.document = reconciled.document;
+          draft.revision += 1;
+          draft.updatedAt = Date.now();
+        }
+        return {
+          canvas: serializeDraftForClient(draft),
+          staleNodeIds: reconciled.staleNodeIds,
+          lockedSkippedIds: reconciled.lockedSkippedIds,
+          manifest,
+        };
+      }
+
+      case 'workflow_list_peers': {
+        if (!this.broker) return { peers: [{ nodeId: 'local', name: 'This Machine', online: true, local: true, tags: ['local'], linkType: 'local', rttMs: 0 }] };
+        return this.broker.call('peers.list', {});
+      }
+
+      case 'workflow_dispatch_job': {
+        if (!this.broker) throw new CanvasError('工作流调度服务不可用', 503, 'jobs_unavailable');
+        const draft = this.findDraft(input.canvasId);
+        const nodeId = typeof input.nodeId === 'string' ? input.nodeId.trim() : '';
+        const node = draft.document.nodes.find((n) => n.id === nodeId);
+        if (!node) throw new CanvasError(`未找到节点: ${nodeId}`, 404, 'not_found');
+        const meta = node['x-pi'] ?? {};
+        const spec = meta.jobSpec;
+        const pluginId = typeof input.pluginId === 'string' && input.pluginId.trim() ? input.pluginId.trim() : spec?.pluginId;
+        const jobAction = typeof input.action === 'string' && input.action.trim() ? input.action.trim() : spec?.action;
+        if (!pluginId || !jobAction) {
+          throw new CanvasError('节点未配置 jobSpec (pluginId + action)', 400, 'invalid_input');
+        }
+        const params = isRecord(input.params) ? input.params : (spec?.params ?? {});
+        const targetNode = typeof input.targetNode === 'string' && input.targetNode.trim() ? input.targetNode.trim() : (meta.targetNode || 'local');
+
+        // Collect upstream file inputs with pinned/observed sha256
+        const upstream = getUpstreamContext(draft.document, node.id, 2);
+        const inputs: Array<{ path: string; sha256: string }> = [];
+        for (const item of upstream) {
+          if (!item.file) continue;
+          const upNode = draft.document.nodes.find((n) => n.id === item.nodeId);
+          const upMeta = upNode?.['x-pi'];
+          const hash = (upMeta?.role === 'asset-ref' && upMeta.pinMode === 'pinned' && upMeta.pinnedSha256)
+            ? upMeta.pinnedSha256
+            : upMeta?.observedSha256;
+          if (hash && /^[a-f0-9]{64}$/.test(hash)) {
+            inputs.push({ path: item.file, sha256: hash });
+          }
+        }
+
+        const job = (await this.broker.call('jobs.dispatch', {
+          pluginId,
+          action: jobAction,
+          params,
+          inputs,
+          targetNode,
+        })) as WorkflowJobView;
+
+        node['x-pi'] = {
+          ...meta,
+          runState: 'running',
+          targetNode,
+          activeJobId: job.jobId,
+        };
+        draft.revision += 1;
+        draft.updatedAt = Date.now();
+        return { job, canvas: serializeDraftForClient(draft) };
+      }
+
+      case 'workflow_job_status': {
+        if (!this.broker) throw new CanvasError('工作流调度服务不可用', 503, 'jobs_unavailable');
+        const jobId = typeof input.jobId === 'string' ? input.jobId.trim() : '';
+        if (!jobId) throw new CanvasError('缺少 jobId', 400, 'invalid_input');
+        const job = (await this.broker.call('jobs.status', { jobId })) as unknown as WorkflowJobView;
+        const draft = this.canvases.length ? this.findDraft(input.canvasId) : null;
+        const nodeId = typeof input.nodeId === 'string' ? input.nodeId.trim() : '';
+        if (draft && nodeId) {
+          const node = draft.document.nodes.find((n) => n.id === nodeId);
+          if (node) {
+            const meta = (node['x-pi'] ??= {});
+            if (job.state === 'done') {
+              meta.runState = 'idle';
+              meta.activeJobId = undefined;
+              const matchedOut = node.type === 'file'
+                ? job.outputAssets?.find((a) => a.path === node.file) ?? job.outputAssets?.[0]
+                : job.outputAssets?.[0];
+              if (matchedOut?.sha256) meta.observedSha256 = matchedOut.sha256;
+              draft.revision += 1;
+              draft.updatedAt = Date.now();
+            } else if (job.state === 'failed' || job.state === 'cancelled') {
+              meta.runState = 'stale';
+              meta.activeJobId = undefined;
+              draft.revision += 1;
+              draft.updatedAt = Date.now();
+            }
+          }
+        }
+        return { job, ...(draft ? { canvas: serializeDraftForClient(draft) } : {}) };
+      }
+
+      case 'workflow_cancel_job': {
+        if (!this.broker) throw new CanvasError('工作流调度服务不可用', 503, 'jobs_unavailable');
+        const jobId = typeof input.jobId === 'string' ? input.jobId.trim() : '';
+        if (!jobId) throw new CanvasError('缺少 jobId', 400, 'invalid_input');
+        const job = (await this.broker.call('jobs.cancel', { jobId })) as unknown as WorkflowJobView;
+        const draft = this.canvases.length ? this.findDraft(input.canvasId) : null;
+        const nodeId = typeof input.nodeId === 'string' ? input.nodeId.trim() : '';
+        if (draft && nodeId) {
+          const node = draft.document.nodes.find((n) => n.id === nodeId);
+          if (node) {
+            node['x-pi'] = { ...(node['x-pi'] ?? {}), runState: 'idle', activeJobId: undefined };
+            draft.revision += 1;
+            draft.updatedAt = Date.now();
+          }
+        }
+        return { job, ...(draft ? { canvas: serializeDraftForClient(draft) } : {}) };
       }
 
       default:

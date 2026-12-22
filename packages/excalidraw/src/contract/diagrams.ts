@@ -1,6 +1,6 @@
 /** Small, inert wire format shared by tools, persistence and the lazy canvas. */
-export const MAX_SCENE_BYTES = 512 * 1024;
-export const MAX_ELEMENTS = 400;
+export const MAX_SCENE_BYTES = 4 * 1024 * 1024;
+export const MAX_ELEMENTS = 2000;
 export const DIAGRAM_PLUGIN = "@pi-webapp/diagrams";
 export type NodeKind = "process" | "decision" | "terminal" | "text" | "group";
 export interface DiagramStyle { strokeColor?: string; backgroundColor?: string; strokeStyle?: "solid" | "dashed" | "dotted"; fontSize?: number }
@@ -12,7 +12,7 @@ export interface DiagramPatch { addNodes?: DiagramNode[]; addEdges?: DiagramEdge
 export interface SceneElement { id: string; type: string; x: number; y: number; width: number; height: number; isDeleted?: boolean; text?: string; containerId?: string | null; customData?: Record<string, unknown>; [key: string]: unknown }
 export interface DiagramScene { type: "excalidraw"; version: 2; source: string; elements: SceneElement[]; appState: { viewBackgroundColor: string; zoom?: { value: number }; scrollX?: number; scrollY?: number }; files: Record<string, never> }
 export interface Candidate { id: string; baseRevision: number; graph?: DiagramGraph; patch?: DiagramPatch; elements?: Record<string, unknown>[] }
-export interface DiagramDraft { id: string; title: string; revision: number; scene: DiagramScene; path: string | null; diskHash: string | null; savedRevision: number | null; candidate: Candidate | null }
+export interface DiagramDraft { id: string; title: string; revision: number; scene: DiagramScene; path: string | null; diskHash: string | null; savedRevision: number | null; candidate: Candidate | null; externalDiskHash?: string | null }
 export type DiagramSummary = Pick<DiagramDraft, "id" | "title" | "revision" | "path" | "savedRevision"> & { pending: boolean };
 export class DiagramError extends Error { status: number; readonly reason?: string; constructor(message: string, status = 400, reason?: string) { super(message); this.name = "DiagramError"; this.status = status; this.reason = reason; } }
 export function record(value: unknown): value is Record<string, unknown> { return !!value && typeof value === "object" && !Array.isArray(value); }
@@ -113,11 +113,11 @@ export function validatePatch(value: unknown, scene: DiagramScene): DiagramPatch
 /** Compact Excalidraw skeletons, not executable content or unrestricted native JSON. */
 export function validateDrawing(value: unknown): Record<string, unknown>[] {
   if (typeof value === "string") {
-    if (new TextEncoder().encode(value).length > MAX_SCENE_BYTES) fail("图稿超过 512 KiB");
+    if (new TextEncoder().encode(value).length > MAX_SCENE_BYTES) fail("图稿超过 4 MiB");
     try { value = JSON.parse(value); } catch { fail("elements 须为有效 JSON 数组字符串"); }
   }
   if (!Array.isArray(value) || !value.length || value.length > 150) fail("每次需要 1–150 个绘图元素");
-  if (new TextEncoder().encode(JSON.stringify(value)).length > MAX_SCENE_BYTES) fail("图稿超过 512 KiB");
+  if (new TextEncoder().encode(JSON.stringify(value)).length > MAX_SCENE_BYTES) fail("图稿超过 4 MiB");
   const allowed = new Set(["type", "id", "x", "y", "width", "height", "text", "fontSize", "fontFamily", "strokeColor", "backgroundColor", "strokeWidth", "strokeStyle", "fillStyle", "roughness", "opacity", "angle", "roundness", "points", "start", "end", "startArrowhead", "endArrowhead", "label", "groupIds", "textAlign", "verticalAlign"]);
   const drawing = value.map(item => {
     if (!record(item) || Object.keys(item).some(k => !allowed.has(k))) fail("绘图元素包含不支持字段");
@@ -181,7 +181,7 @@ export function emptyScene(): DiagramScene { return { type: "excalidraw", versio
 /** Only inert native geometry. Reject imports we cannot round-trip; never silently strip images. */
 export function validateScene(value: unknown): DiagramScene {
   if (!record(value) || value.type !== "excalidraw" || value.version !== 2 || !Array.isArray(value.elements) || value.elements.length > MAX_ELEMENTS) fail("无效或过大的 Excalidraw 场景");
-  if (new TextEncoder().encode(JSON.stringify(value)).length > MAX_SCENE_BYTES) fail("图稿超过 512 KiB");
+  if (new TextEncoder().encode(JSON.stringify(value)).length > MAX_SCENE_BYTES) fail("图稿超过 4 MiB");
   if (value.files !== undefined && (!record(value.files) || Object.keys(value.files).length)) fail("首期不支持嵌入图片或附件");
   const elements = value.elements as SceneElement[];
   const ids: string[] = [];

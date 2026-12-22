@@ -877,13 +877,17 @@ export class Scene3DStore {
         const loaded = await this.io.readScene(input.path);
         const existing = [...this.scenes.values()].find((r) => r.workspacePath === loaded.path);
         if (existing) {
+          this.focusedId = existing.sceneId;
+          // Preserve in-session edits when the file on disk has not changed since last open/save.
+          if (existing.fileHash === loaded.hash) {
+            return existing;
+          }
           existing.scene = loaded.scene;
           existing.title = loaded.scene.title;
           existing.fileHash = loaded.hash;
           existing.warnings = loaded.warnings.length > 0 ? loaded.warnings : undefined;
           existing.revision += 1;
           existing.updatedAt = nowIso();
-          this.focusedId = existing.sceneId;
           return existing;
         }
         return this.createDraft(loaded.scene, loaded.path, loaded.hash, loaded.warnings);

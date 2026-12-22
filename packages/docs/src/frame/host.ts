@@ -9,27 +9,7 @@ import type {
 } from '@chengzhiyi/pi-web-protocol';
 
 export type SafeAreaInsets = HostedSafeAreaInsets;
-export type ExtendedDocsMount = HostedViewMount & {
-  /** Optional workspace-relative file path when opened directly via host fileHandlers. */
-  filePath?: string;
-};
-
-const HOSTED_FILE_CONTENT_PREFIX = 'file:';
-
-function normalizeHostedFilePath(raw: string): string | null {
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim().replace(/\\/g, '/');
-  if (!trimmed || trimmed.length > 4096 || trimmed.startsWith('/') || /[\x00-\x1f]/.test(trimmed)) return null;
-  const parts = trimmed.split('/');
-  if (parts.some((part) => !part || part === '.' || part === '..')) return null;
-  return parts.join('/');
-}
-
-/** Forward-compatible parser for `file:<relative-path>` contentIds emitted by host fileHandlers. */
-export function parseHostedFileContentId(contentId: string | undefined): string | null {
-  if (typeof contentId !== 'string' || !contentId.startsWith(HOSTED_FILE_CONTENT_PREFIX)) return null;
-  return normalizeHostedFilePath(contentId.slice(HOSTED_FILE_CONTENT_PREFIX.length));
-}
+export type ExtendedDocsMount = HostedViewMount;
 
 export interface HostState {
   connected: boolean;

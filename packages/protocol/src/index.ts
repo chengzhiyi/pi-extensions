@@ -3,6 +3,8 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 export * from "./interactions.js";
 export * from "./hosted.js";
 export type {
+  HostedFileHandler,
+  HostedFileHandlerMode,
   HostedSafeAreaInsets,
   HostedPalette,
   HostedStateScope,
@@ -14,6 +16,7 @@ export type {
 } from "./hosted.js";
 export * from "./declarative-ui.js";
 export * from "./production-links.js";
+export * from "./workflow-assets.js";
 import type { WebInteraction } from "./interactions.js";
 
 export const WEB_API_VERSION = 1 as const;
