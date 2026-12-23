@@ -65,7 +65,7 @@ const COPY = {
     outliner: '场景树',
     inspector: '属性',
     newBlank: '新建空白舞台',
-    openPi3d: '打开 .pi3d...',
+    openPi3d: '打开 .pi3d / .glb...',
     savePi3d: '保存 .pi3d',
     examples: '精选示例场景',
     presetPalmLight: '掌心的光 · 3D 动画短片',
@@ -172,7 +172,7 @@ const COPY = {
     pause: '暂停',
     resetTime: '归零',
     timeline: '时间轴',
-    openPathPrompt: '输入工作区 .pi3d 路径（例如 scenes/stage.pi3d）',
+    openPathPrompt: '输入工作区 .pi3d 或 .glb 路径（例如 scenes/stage.pi3d、assets/model.glb）',
     cancel: '取消',
     confirm: '打开',
     addPrimitives: '基础图元',
@@ -267,7 +267,7 @@ const COPY = {
     outliner: 'Scene',
     inspector: 'Inspector',
     newBlank: 'New Blank Stage',
-    openPi3d: 'Open .pi3d...',
+    openPi3d: 'Open .pi3d / .glb...',
     savePi3d: 'Save .pi3d',
     examples: 'Featured Examples',
     presetPalmLight: 'Light in the Palm · 3D Film',
@@ -374,7 +374,7 @@ const COPY = {
     pause: 'Pause',
     resetTime: 'Reset',
     timeline: 'Timeline',
-    openPathPrompt: 'Workspace .pi3d path (e.g. scenes/stage.pi3d)',
+    openPathPrompt: 'Workspace .pi3d or .glb path (e.g. scenes/stage.pi3d, assets/model.glb)',
     cancel: 'Cancel',
     confirm: 'Open',
     addPrimitives: 'Basic Primitives',
@@ -632,7 +632,7 @@ function extractEditorFilePath(m: ExtendedHostedViewMount | null | undefined): s
 
 function fileBaseTitle(path: string | null | undefined): string | null {
   if (!path) return null;
-  const base = path.split('/').pop()?.replace(/\.pi3d$/i, '').trim();
+  const base = path.split('/').pop()?.replace(/\.(?:pi3d|glb)$/i, '').trim();
   return base || null;
 }
 
@@ -1088,6 +1088,19 @@ export function App() {
 
   const openedMountFileRef = useRef<string | null>(null);
   const openingMountFileRef = useRef<string | null>(null);
+  const pendingAutoFrameObjectIdRef = useRef<string | null>(null);
+
+  const armAutoFrameForModelPreview = useCallback((loaded: Scene3DRecord, prev: Scene3DRecord | null) => {
+    if (loaded.sourceModelPath && prev?.sourceModelPath === loaded.sourceModelPath && prev.fileHash !== loaded.fileHash) {
+      engineRef.current?.invalidateGlbCache(loaded.sourceModelPath);
+    }
+    if (loaded.sourceModelPath && !loaded.scene.humanEdits.modifiedCamera && !loaded.scene.humanEdits.cameraLocked) {
+      const previewGlb = loaded.scene.objects.find((o) => o.type === 'glb');
+      pendingAutoFrameObjectIdRef.current = previewGlb?.id ?? null;
+    } else {
+      pendingAutoFrameObjectIdRef.current = null;
+    }
+  }, []);
 
   const openMountedFile = useCallback(
     async (filePath: string) => {
@@ -1095,14 +1108,16 @@ export function App() {
       if (openingMountFileRef.current === filePath) return;
       openingMountFileRef.current = filePath;
       try {
+        const prev = recordRef.current;
         const loaded = await invokeAction<Scene3DRecord>('open_file', { path: filePath });
         openedMountFileRef.current = filePath;
+        armAutoFrameForModelPreview(loaded, prev);
         recordRef.current = loaded;
         // Commit title & object count to DOM synchronously before heavy WebGL scene build runs
         flushSync(() => {
           setRecord(loaded);
         });
-        engineRef.current?.setSceneWorkspacePath(loaded.workspacePath ?? filePath);
+        engineRef.current?.setSceneWorkspacePath(loaded.workspacePath ?? null);
         engineRef.current?.applyDocument(loaded.scene, false);
         const after = await invokeAction<{ focusedId: string | null; scenes: Scene3DSummary[] }>('list', {});
         setSummaries(after.scenes);
@@ -1117,7 +1132,7 @@ export function App() {
         }
       }
     },
-    [showToast],
+    [armAutoFrameForModelPreview, showToast],
   );
 
   const refreshList = useCallback(
@@ -1273,6 +1288,10 @@ export function App() {
       },
       onGlbLoaded: (objectId, meta) => {
         setGlbMetaMap((prev) => ({ ...prev, [objectId]: meta }));
+        if (pendingAutoFrameObjectIdRef.current === objectId) {
+          pendingAutoFrameObjectIdRef.current = null;
+          engineRef.current?.focusObject(objectId, { commit: false });
+        }
         const cur = recordRef.current;
         if (!cur || draggingRef.current || syncingRef.current) return;
         const obj = cur.scene.objects.find((o) => o.id === objectId);
@@ -1735,7 +1754,9 @@ export function App() {
     setShowOpenDialog(false);
     if (!isHosted || !openPath.trim()) return;
     try {
+      const prev = recordRef.current;
       const loaded = await invokeAction<Scene3DRecord>('open_file', { path: openPath.trim() });
+      armAutoFrameForModelPreview(loaded, prev);
       setRecord(loaded);
       recordRef.current = loaded;
       engineRef.current?.setSceneWorkspacePath(loaded.workspacePath ?? null);
@@ -2435,9 +2456,10 @@ export function App() {
   const mountedFilePath = extractEditorFilePath(mount);
   const stageDisplayTitle =
     (record?.title && record.title !== 'Untitled 3D Stage' ? record.title : null) ||
-    fileBaseTitle(record?.workspacePath ?? mountedFilePath) ||
+    fileBaseTitle(record?.workspacePath ?? record?.sourceModelPath ?? mountedFilePath) ||
     record?.title ||
     t.untitled;
+  const stageDisplayPath = record?.workspacePath ?? record?.sourceModelPath ?? null;
   const cameraLocked = Boolean(scene?.humanEdits.cameraLocked);
   const duration = scene?.timeline.duration ?? 6;
   const interactions = scene?.interactions ?? [];
@@ -2591,7 +2613,7 @@ export function App() {
             <button
               className="pi3d-btn"
               onClick={() => setOpenMenu((m) => (m === 'stage' ? null : 'stage'))}
-              title={record?.workspacePath ? `${stageDisplayTitle} (${record.workspacePath})` : stageDisplayTitle}
+              title={stageDisplayPath ? `${stageDisplayTitle} (${stageDisplayPath})` : stageDisplayTitle}
             >
               <span className="pi3d-title-trigger">{stageDisplayTitle}</span>
               <Icon name="chevron-down" size={12} />

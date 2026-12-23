@@ -775,6 +775,8 @@ export interface Scene3DRecord {
   title: string;
   revision: number;
   workspacePath: string | null;
+  /** Source `.glb` path when opened directly as a 3D model preview (`workspacePath` stays `null` until saved as `.pi3d`). */
+  sourceModelPath?: string | null;
   fileHash: string | null;
   updatedAt: string;
   scene: Scene3DDocument;
@@ -2415,6 +2417,38 @@ export function normalizeScene(raw: unknown, options?: NormalizeSceneOptions): S
 }
 
 export type StarterPresetId = 'blank' | 'palm-light' | 'ev-showroom' | 'hero-stage' | 'arch-layers' | 'kinetic-showcase';
+
+export function createGlbPreviewScene(assetPath: string, title?: string): Scene3DDocument {
+  const stem = (assetPath.split('/').pop() ?? '').replace(/\.glb$/i, '').trim() || '3D Model';
+  const displayTitle = (title && title.trim() ? title.trim() : stem).slice(0, 80);
+  const base = createStarterScene('blank', displayTitle);
+  return normalizeScene({
+    ...base,
+    title: displayTitle,
+    environment: {
+      ...base.environment,
+      preset: 'studio',
+      envIntensity: 1.0,
+      grid: true,
+    },
+    objects: [
+      {
+        id: 'preview-model',
+        name: displayTitle,
+        type: 'glb',
+        parentId: null,
+        geometry: { assetPath },
+        position: [0, 0, 0],
+        rotation: [0, 0, 0],
+        scale: [1, 1, 1],
+        castShadow: true,
+        receiveShadow: true,
+        visible: true,
+        locked: false,
+      },
+    ],
+  });
+}
 
 export function createStarterScene(preset: StarterPresetId = 'blank', title?: string): Scene3DDocument {
   if (preset === 'blank') {

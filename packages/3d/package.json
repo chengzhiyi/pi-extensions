@@ -82,7 +82,8 @@
       "fileHandlers": [
         {
           "extensions": [
-            ".pi3d"
+            ".pi3d",
+            ".glb"
           ],
           "mode": "default",
           "panelKind": "editor"
