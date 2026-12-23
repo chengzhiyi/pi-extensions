@@ -21,11 +21,17 @@ interface AssetRule {
 
 const ASSET_RULES: Record<string, AssetRule> = {
   '.md': { binary: false, maxBytes: 4 * 1024 * 1024, mime: 'text/markdown' },
+  '.markdown': { binary: false, maxBytes: 4 * 1024 * 1024, mime: 'text/markdown' },
+  '.pidoc': { binary: false, maxBytes: 4 * 1024 * 1024, mime: 'application/json' },
+  '.excalidraw': { binary: false, maxBytes: 4 * 1024 * 1024, mime: 'application/json' },
+  '.pisheet': { binary: false, maxBytes: 4 * 1024 * 1024, mime: 'application/json' },
+  '.csv': { binary: false, maxBytes: 4 * 1024 * 1024, mime: 'text/csv' },
   '.svg': { binary: false, maxBytes: 4 * 1024 * 1024, mime: 'image/svg+xml' },
   '.pi3d': { binary: false, maxBytes: 4 * 1024 * 1024, mime: 'application/json' },
   '.json': { binary: false, maxBytes: 4 * 1024 * 1024, mime: 'application/json' },
   '.png': { binary: true, maxBytes: 32 * 1024 * 1024, mime: 'image/png' },
   '.jpg': { binary: true, maxBytes: 32 * 1024 * 1024, mime: 'image/jpeg' },
+  '.jpeg': { binary: true, maxBytes: 32 * 1024 * 1024, mime: 'image/jpeg' },
   '.webp': { binary: true, maxBytes: 32 * 1024 * 1024, mime: 'image/webp' },
   '.mp4': { binary: true, maxBytes: 64 * 1024 * 1024, mime: 'video/mp4' },
   '.webm': { binary: true, maxBytes: 64 * 1024 * 1024, mime: 'video/webm' },

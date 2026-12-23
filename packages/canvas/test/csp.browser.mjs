@@ -156,9 +156,14 @@ const origin = `http://127.0.0.1:${port}`;
 
 async function launchBrowser() {
   try {
-    return await chromium.launch({ headless: true });
+    return await chromium.launch({
+      headless: true,
+      ...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH
+        ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH }
+        : {}),
+    });
   } catch (error) {
-    if (String(error?.message ?? '').includes("Executable doesn't exist")) {
+    if (!process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH && String(error?.message ?? '').includes("Executable doesn't exist")) {
       return await chromium.launch({ headless: true, channel: 'chrome' });
     }
     throw error;
@@ -324,8 +329,9 @@ try {
   });
   assert.equal(safeBottom, '84px');
 
-  // 2. Load Four-Gate Storyboard Studio template
-  await frame.getByTestId('empty-load-storyboard').click();
+  // 2. Load Four-Gate Storyboard Studio template via left studio rail template popover
+  await frame.getByTestId('new-canvas-menu-btn').click();
+  await frame.getByTestId('new-tpl-storyboard').click();
   await frame.getByTestId('four-gate-bar').waitFor({ state: 'visible' });
   const storyboardCanvasId = activeCanvasId;
   assert.ok(storyboardCanvasId, 'Expected storyboard canvasId');
@@ -477,17 +483,29 @@ try {
   assert.match(composerDrafts[1], /```json/);
   assert.match(composerDrafts[1], /canvases\/shot1\.png/);
 
-  // 9. Rename Canvas & Open `.canvas` via workspace.list picker
+  // 9. Rename Canvas & Open `.canvas` via top-left document pill overflow menu
+  await frame.getByTestId('doc-more-btn').click();
   await frame.getByTestId('rename-canvas-btn').click();
   await frame.getByTestId('rename-canvas-input').fill('Director Cut v1');
   await frame.getByTestId('confirm-rename-canvas-btn').click();
   await frame.getByTestId('rename-canvas-modal').waitFor({ state: 'hidden' });
 
+  await frame.getByTestId('doc-more-btn').click();
   await frame.getByTestId('open-canvas-btn').click();
   await frame.getByTestId('open-canvas-modal').waitFor({ state: 'visible' });
   await frame.locator('[data-testid="ws-canvas-file-item"][data-path="canvases/saved-board.canvas"]').click();
   await frame.getByTestId('open-canvas-modal').waitFor({ state: 'hidden' });
   await frame.locator('[data-node-id="loaded-1"]').waitFor({ state: 'visible', timeout: 5000 });
+  await page.waitForTimeout(300);
+
+  // Verify left floating studio rail does not occlude the opened card
+  const railBox = await frame.locator('.pc-studio-rail').boundingBox();
+  const cardBox = await frame.locator('[data-node-id="loaded-1"]').boundingBox();
+  assert.ok(railBox && cardBox, 'Expected visible studio rail and loaded card');
+  assert.ok(
+    cardBox.x >= railBox.x + railBox.width,
+    `Opened card (${cardBox.x}) must not be occluded by left studio rail (right=${railBox.x + railBox.width})`,
+  );
 
   // Verify every created Blob URL was cleanly revoked on card unmount (zero memory leaks!)
   const blobStats = await page.evaluate(() => {

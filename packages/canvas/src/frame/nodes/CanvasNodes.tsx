@@ -1,12 +1,14 @@
 /**
- * Custom React Flow node renderers for JSON Canvas node types:
- * `text` (Markdown), `file` (Code / Markdown / Image / Video / Audio), `link`, and `group`.
- * Includes ref-counted Blob URL cleanup, optional same-origin `workspaceAssetBase` streaming
- * with automatic `read_asset` fallback, `9:16` safe-zone overlay, and Four-Gate review controls.
+ * Mainstream Infinite Canvas node renderers (Flora / TapNow / Lovart inspired):
+ * - Floating title sits cleanly OUTSIDE above each card (zero internal header/footer chrome)
+ * - 100% frameless rounded Images & Videos
+ * - Live in-canvas previews for Excalidraw (.excalidraw SVG), Sheets (.pisheet/.csv table),
+ *   3D Stage (.pi3d poster or live isometric scene projection), Docs (.md/.pidoc paper), Audio waveform
+ * - Hover `+` quick-branch orbs + floating `<NodeToolbar>` directly above selected node
  */
 import React, { useEffect, useState } from 'react';
-import { Handle, NodeResizer, Position, type Node, type NodeProps } from '@xyflow/react';
-import { getNodePanelJumpTargets, inferNodeGate } from '../../contract/graph.ts';
+import { Handle, NodeResizer, NodeToolbar, Position, type Node, type NodeProps } from '@xyflow/react';
+import type { PeerAdapterPeer, WorkflowJobView } from '@chengzhiyi/pi-web-protocol';
 import {
   classifyFileMediaKind,
   nodeDisplayName,
@@ -16,10 +18,17 @@ import {
   type CanvasNode,
   type CanvasTextNode,
   type MediaKind,
-  type PiCanvasGateReviewStatus,
 } from '../../contract/types.ts';
 import { invokeAction, isHosted } from '../host.ts';
 import { MiniMarkdown } from '../markdown.tsx';
+import {
+  AudioWavePlayer,
+  DocLivePreview,
+  ExcalidrawLivePreview,
+  Scene3dLivePreview,
+  SheetLivePreview,
+  VideoLivePlayer,
+} from './LivePreviews.tsx';
 
 export interface CanvasNodeCallbacks {
   onUpdateNode: (nodeId: string, updater: (node: CanvasNode) => CanvasNode) => void;
@@ -29,6 +38,12 @@ export interface CanvasNodeCallbacks {
   onOpenPanel?: (kind: 'workspace' | 'editor', contentId: string, title: string) => void;
   onOpenResource?: (node: CanvasFileNode) => void;
   onTogglePinMode?: (nodeId: string) => void;
+  onQuickBranch?: (nodeId: string, side: 'left' | 'right', rect: DOMRect) => void;
+  onRunNode?: (nodeId: string) => void;
+  onAskNode?: (nodeId: string) => void;
+  onToggleLockNode?: (nodeId: string) => void;
+  onDeleteNode?: (nodeId: string) => void;
+  onChangeTargetNode?: (nodeId: string, targetNode: string) => void;
 }
 
 export interface CanvasFlowNodeData extends Record<string, unknown> {
@@ -37,6 +52,9 @@ export interface CanvasFlowNodeData extends Record<string, unknown> {
   locale: 'zh' | 'en';
   workspaceAssetBase?: string;
   safeZoneActive?: boolean;
+  singleSelected?: boolean;
+  peers?: PeerAdapterPeer[];
+  activeJob?: WorkflowJobView;
 }
 
 export type CanvasFlowNode = Node<CanvasFlowNodeData, CanvasNode['type']>;
@@ -55,13 +73,37 @@ function accentOf(color?: string): string {
   return COLOR_VARS[color] ?? color;
 }
 
-// ---------- Ref-counted Blob URL cache & optional same-origin streaming URL helper ----------
+export type VisualNodeType = 'image' | 'video' | 'audio' | 'doc' | 'excalidraw' | 'scene3d' | 'sheet' | 'design' | 'file';
+
+export function inferVisualNodeType(filePath: string, pluginHint?: string): VisualNodeType {
+  const lower = filePath.toLowerCase();
+  const kind = classifyFileMediaKind(lower);
+  if (kind === 'image') return 'image';
+  if (kind === 'video') return 'video';
+  if (kind === 'audio') return 'audio';
+  if (lower.endsWith('.excalidraw') || pluginHint?.includes('excalidraw')) return 'excalidraw';
+  if (lower.endsWith('.pi3d') || lower.endsWith('.glb') || lower.endsWith('.gltf') || pluginHint?.includes('3d')) return 'scene3d';
+  if (lower.endsWith('.pisheet') || lower.endsWith('.csv') || lower.endsWith('.xlsx') || pluginHint?.includes('sheets')) return 'sheet';
+  if (lower.endsWith('.fig') || pluginHint?.includes('pencil')) return 'design';
+  if (kind === 'markdown' || lower.endsWith('.pidoc') || pluginHint?.includes('docs')) return 'doc';
+  return 'file';
+}
+
+const READABLE_TEXT_EXTS = new Set(['.md', '.markdown', '.pidoc', '.excalidraw', '.pisheet', '.csv', '.pi3d', '.json', '.svg']);
+
+function fileExt(filePath: string): string {
+  const idx = filePath.lastIndexOf('.');
+  return idx >= 0 ? filePath.slice(idx).toLowerCase() : '';
+}
+
+// ---------- Ref-counted Blob URL cache & same-origin streaming URL helper ----------
 export interface LoadedAsset {
   url?: string;
   text?: string;
   mime: string;
   isBlobUrl?: boolean;
   isStreaming?: boolean;
+  missing?: boolean;
   error?: string;
 }
 
@@ -145,10 +187,6 @@ export function getCachedAssetCount(): number {
   return assetCache.size;
 }
 
-/**
- * Build a same-origin streaming URL from optional `mount.workspaceAssetBase`.
- * Returns `null` if the base URL is absent, cross-origin (strict CSP safety), or path is unsafe.
- */
 export function buildWorkspaceAssetUrl(base: string | undefined, filePath: string): string | null {
   if (!base || !filePath) return null;
   const cleaned = filePath.trim().replaceAll('\\', '/').replace(/^\.?\/+/, '');
@@ -167,11 +205,9 @@ export function buildWorkspaceAssetUrl(base: string | undefined, filePath: strin
       return parsed.toString();
     }
     const encodedSegments = cleaned.split('/').map(encodeURIComponent).join('/');
-    if (parsed.pathname.endsWith('/')) {
-      parsed.pathname = `${parsed.pathname}${encodedSegments}`;
-    } else {
-      parsed.pathname = `${parsed.pathname}/${encodedSegments}`;
-    }
+    parsed.pathname = parsed.pathname.endsWith('/')
+      ? `${parsed.pathname}${encodedSegments}`
+      : `${parsed.pathname}/${encodedSegments}`;
     return parsed.toString();
   } catch {
     return null;
@@ -208,6 +244,9 @@ export function useWorkspaceMediaAsset(
   const [asset, setAsset] = useState<LoadedAsset | null>(null);
   const [loading, setLoading] = useState(false);
 
+  const ext = filePath ? fileExt(filePath) : '';
+  const isReadableText = READABLE_TEXT_EXTS.has(ext);
+
   const canStream =
     !!filePath &&
     (mediaKind === 'image' || mediaKind === 'video' || mediaKind === 'audio') &&
@@ -215,7 +254,7 @@ export function useWorkspaceMediaAsset(
     !!buildWorkspaceAssetUrl(workspaceAssetBase, filePath);
 
   useEffect(() => {
-    if (!filePath) {
+    if (!filePath || (mediaKind === 'file' && !isReadableText)) {
       setAsset(null);
       setLoading(false);
       return;
@@ -272,9 +311,10 @@ export function useWorkspaceMediaAsset(
         acquired = true;
         setAsset(loaded);
       })
-      .catch((err) => {
+      .catch(() => {
+        // Never leak raw backend/filesystem error strings into canvas cards
         if (!alive) return;
-        setAsset({ mime: 'text/plain', error: err instanceof Error ? err.message : String(err) });
+        setAsset({ mime: 'text/plain', missing: true });
       })
       .finally(() => {
         if (alive) setLoading(false);
@@ -286,7 +326,7 @@ export function useWorkspaceMediaAsset(
         releaseCachedAsset(filePath);
       }
     };
-  }, [filePath, mediaKind, workspaceAssetBase, canStream, fallbackNonce]);
+  }, [filePath, mediaKind, isReadableText, workspaceAssetBase, canStream, fallbackNonce]);
 
   const onStreamError = () => {
     if (!filePath || !asset?.isStreaming) return;
@@ -308,192 +348,189 @@ function FourSideHandles() {
   );
 }
 
-/**
- * 9:16 central vertical safe-zone grid overlay (x in [34.17%, 65.83%], matching 656..1264 / 1920).
- */
+/** Hover `+` quick-branch orbs on left & right edges (TapNow / Flora pattern). */
+function QuickBranchOrbs({ nodeId, callbacks, locale }: { nodeId: string; callbacks: CanvasNodeCallbacks; locale: 'zh' | 'en' }) {
+  if (!callbacks.onQuickBranch) return null;
+  const zh = locale === 'zh';
+  const trigger = (side: 'left' | 'right') => (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    callbacks.onQuickBranch?.(nodeId, side, e.currentTarget.getBoundingClientRect());
+  };
+  return (
+    <>
+      <button
+        type="button"
+        className="pc-branch-orb pc-branch-orb-left nodrag nopan"
+        title={zh ? '连接上游节点' : 'Add upstream'}
+        aria-label={zh ? '连接上游节点' : 'Add upstream'}
+        onMouseDown={(e) => e.stopPropagation()}
+        onClick={trigger('left')}
+      >
+        +
+      </button>
+      <button
+        type="button"
+        className="pc-branch-orb pc-branch-orb-right nodrag nopan"
+        data-testid={`branch-right-${nodeId}`}
+        title={zh ? '延展下一步' : 'Add next step'}
+        aria-label={zh ? '延展下一步' : 'Add next step'}
+        onMouseDown={(e) => e.stopPropagation()}
+        onClick={trigger('right')}
+      >
+        +
+      </button>
+    </>
+  );
+}
+
+/** Minimal floating label sitting OUTSIDE above the card (Flora / TapNow / Figma pattern). */
+function ExternalLabel({ node, typeTag, locale }: { node: CanvasNode; typeTag?: string; locale: 'zh' | 'en' }) {
+  const meta = node['x-pi'];
+  const zh = locale === 'zh';
+  return (
+    <div className="pc-ext-label">
+      {typeTag && <span className="pc-ext-kind">{typeTag}</span>}
+      <span className="pc-ext-name">{nodeDisplayName(node)}</span>
+      {meta?.runState === 'running' && <span className="pc-ext-dot is-running" title={zh ? '运行中' : 'Running'} />}
+      {meta?.runState === 'stale' && <span className="pc-ext-stale">{zh ? '待更新' : 'Stale'}</span>}
+      {meta?.pinMode === 'pinned' && <span className="pc-ext-flag" title={zh ? '已固定版本' : 'Pinned'}>📌</span>}
+      {meta?.locked && <span className="pc-ext-flag" title={zh ? '已锁定' : 'Locked'}>🔒</span>}
+    </div>
+  );
+}
+
+/** Minimal floating contextual toolbar ABOVE the selected card (never colliding with host bottom bar). */
+function FloatingNodeActions({ data, node, visible }: { data: CanvasFlowNodeData; node: CanvasNode; visible: boolean }) {
+  const { callbacks, locale, peers, activeJob } = data;
+  const zh = locale === 'zh';
+  const meta = node['x-pi'];
+  const isLocked = Boolean(meta?.locked);
+  const isJob = meta?.runMode === 'job' && Boolean(meta?.jobSpec);
+  const isRunning = meta?.runState === 'running' || activeJob?.state === 'running';
+  const canOpenFile = node.type === 'file' && Boolean(node.file) && Boolean(callbacks.onOpenResource);
+
+  return (
+    <NodeToolbar isVisible={visible} position={Position.Top} offset={28} className="pc-node-toolbar nodrag nopan">
+      {canOpenFile && (
+        <button
+          type="button"
+          className="pc-nt-btn"
+          data-testid="open-node-editor-btn"
+          onClick={(e) => {
+            e.stopPropagation();
+            callbacks.onOpenResource?.(node as CanvasFileNode);
+          }}
+        >
+          <span>{zh ? '打开编辑 ↗' : 'Open ↗'}</span>
+        </button>
+      )}
+
+      {isJob && peers && peers.length > 1 && callbacks.onChangeTargetNode && (
+        <select
+          className="pc-nt-select"
+          data-testid="target-node-select"
+          value={meta?.targetNode ?? 'local'}
+          onClick={(e) => e.stopPropagation()}
+          onChange={(e) => callbacks.onChangeTargetNode?.(node.id, e.target.value)}
+        >
+          {peers.map((p) => (
+            <option key={p.nodeId} value={p.nodeId}>
+              {p.name}
+            </option>
+          ))}
+        </select>
+      )}
+
+      {callbacks.onRunNode && (
+        <button
+          type="button"
+          className="pc-nt-btn pc-nt-primary"
+          disabled={isRunning}
+          onClick={(e) => {
+            e.stopPropagation();
+            callbacks.onRunNode?.(node.id);
+          }}
+        >
+          <span>
+            {isRunning
+              ? (zh ? '运行中…' : 'Running…')
+              : isJob
+                ? (zh ? '⚡ 运行' : '⚡ Run')
+                : (zh ? '▶ 生成' : '▶ Run')}
+          </span>
+        </button>
+      )}
+
+      {callbacks.onAskNode && (
+        <button
+          type="button"
+          className="pc-nt-btn"
+          onClick={(e) => {
+            e.stopPropagation();
+            callbacks.onAskNode?.(node.id);
+          }}
+        >
+          <span>{zh ? '对话' : 'Ask'}</span>
+        </button>
+      )}
+
+      <span className="pc-nt-sep" />
+
+      {callbacks.onToggleLockNode && (
+        <button
+          type="button"
+          className={`pc-nt-icon ${isLocked ? 'is-active' : ''}`}
+          title={isLocked ? (zh ? '解锁' : 'Unlock') : (zh ? '锁定' : 'Lock')}
+          onClick={(e) => {
+            e.stopPropagation();
+            callbacks.onToggleLockNode?.(node.id);
+          }}
+        >
+          {isLocked ? '🔒' : '🔓'}
+        </button>
+      )}
+
+      {meta?.role === 'asset-ref' && callbacks.onTogglePinMode && (
+        <button
+          type="button"
+          className={`pc-nt-icon ${meta.pinMode === 'pinned' ? 'is-active' : ''}`}
+          data-testid={`pin-mode-btn-${node.id}`}
+          title={meta.pinMode === 'pinned' ? (zh ? '已固定版本' : 'Pinned') : (zh ? '跟随最新' : 'Latest')}
+          onClick={(e) => {
+            e.stopPropagation();
+            callbacks.onTogglePinMode?.(node.id);
+          }}
+        >
+          {meta.pinMode === 'pinned' ? '📌' : '↻'}
+        </button>
+      )}
+
+      {callbacks.onDeleteNode && (
+        <button
+          type="button"
+          className="pc-nt-icon pc-nt-danger"
+          title={zh ? '删除' : 'Delete'}
+          onClick={(e) => {
+            e.stopPropagation();
+            callbacks.onDeleteNode?.(node.id);
+          }}
+        >
+          ✕
+        </button>
+      )}
+    </NodeToolbar>
+  );
+}
+
+/** 9:16 safe-zone overlay (kept exported for existing unit tests). */
 export function SafeZoneOverlay({ nodeId }: { nodeId: string }) {
   return (
     <div className="pc-safe-zone" data-testid={`safe-zone-overlay-${nodeId}`} aria-hidden="true">
       <div className="pc-safe-zone-wing pc-safe-zone-left" />
       <div className="pc-safe-zone-core">
-        <span className="pc-safe-zone-tag">9:16 SAFE</span>
-        <div className="pc-safe-zone-v1" />
-        <div className="pc-safe-zone-v2" />
-        <div className="pc-safe-zone-h1" />
-        <div className="pc-safe-zone-h2" />
+        <span className="pc-safe-zone-tag">9:16</span>
       </div>
       <div className="pc-safe-zone-wing pc-safe-zone-right" />
-    </div>
-  );
-}
-
-function supportsSafeZone(node: CanvasNode): boolean {
-  if (node.type === 'file' && node.file) {
-    const kind = classifyFileMediaKind(node.file);
-    return kind === 'image' || kind === 'video';
-  }
-  const meta = node['x-pi'];
-  return meta?.role === 'shot' || meta?.gate === 2 || meta?.gate === 3;
-}
-
-function isReviewableCard(node: CanvasNode): boolean {
-  if (node.type === 'group') return false;
-  if (supportsSafeZone(node)) return true;
-  const meta = node['x-pi'];
-  return !!meta?.gate || !!meta?.gateReview || meta?.role === 'script' || meta?.role === 'output';
-}
-
-function ProductionLinksRow({
-  node,
-  callbacks,
-  locale,
-}: {
-  node: CanvasNode;
-  callbacks: CanvasNodeCallbacks;
-  locale: 'zh' | 'en';
-}) {
-  const meta = node['x-pi'];
-  const jumps = getNodePanelJumpTargets(node);
-  const hasMeta = Boolean(meta?.shotId || meta?.cameraId || meta?.lineIds?.length);
-  if (!hasMeta && jumps.length === 0) return null;
-  const zh = locale === 'zh';
-
-  return (
-    <div className="pc-prod-row nodrag" onMouseDown={(e) => e.stopPropagation()}>
-      <div className="pc-prod-meta">
-        {meta?.shotId && <span className="pc-pill pc-pill-shot">{meta.shotId}</span>}
-        {meta?.cameraId && <span className="pc-pill">{meta.cameraId}</span>}
-        {meta?.lineIds && meta.lineIds.length > 0 && (
-          <span className="pc-pill" title={meta.lineIds.join(', ')}>
-            {zh ? `${meta.lineIds.length} 台词` : `${meta.lineIds.length}L`}
-          </span>
-        )}
-      </div>
-      {jumps.length > 0 && callbacks.onOpenPanel && (
-        <div className="pc-prod-jumps">
-          {jumps.map((target) => (
-            <button
-              key={target.contentId}
-              type="button"
-              className="pc-pill pc-pill-btn pc-pill-jump"
-              data-testid={`node-jump-${target.plugin}-${node.id}`}
-              title={target.contentId}
-              onClick={(e) => {
-                e.stopPropagation();
-                callbacks.onOpenPanel?.(target.kind, target.contentId, target.title);
-              }}
-            >
-              {target.plugin === '3d' ? '3D ↗' : target.plugin === 'docs' ? (zh ? '文档 ↗' : 'Docs ↗') : 'Video ↗'}
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function GateReviewFooter({
-  node,
-  callbacks,
-  locale,
-}: {
-  node: CanvasNode;
-  callbacks: CanvasNodeCallbacks;
-  locale: 'zh' | 'en';
-}) {
-  const review = node['x-pi']?.gateReview;
-  const status: PiCanvasGateReviewStatus = review?.status ?? 'pending';
-  const [noteDraft, setNoteDraft] = useState(review?.note ?? '');
-  const zh = locale === 'zh';
-
-  useEffect(() => {
-    setNoteDraft(review?.note ?? '');
-  }, [review?.note]);
-
-  if (!isReviewableCard(node)) return null;
-
-  const setStatus = (target: 'pass' | 'revise') => {
-    const nextStatus: PiCanvasGateReviewStatus = status === target ? 'pending' : target;
-    callbacks.onUpdateNode(node.id, (prev) => ({
-      ...prev,
-      'x-pi': {
-        ...(prev['x-pi'] ?? {}),
-        gateReview: {
-          ...(prev['x-pi']?.gateReview ?? {}),
-          status: nextStatus,
-        },
-      },
-    }));
-  };
-
-  const commitNote = (value: string) => {
-    const trimmed = value.trim();
-    callbacks.onUpdateNode(node.id, (prev) => {
-      const cur = prev['x-pi']?.gateReview ?? { status: 'revise' as const };
-      const nextReview = { ...cur };
-      if (trimmed) nextReview.note = trimmed.slice(0, 1000);
-      else delete nextReview.note;
-      return {
-        ...prev,
-        'x-pi': {
-          ...(prev['x-pi'] ?? {}),
-          gateReview: nextReview,
-        },
-      };
-    });
-  };
-
-  return (
-    <div className="pc-gate-footer nodrag" onMouseDown={(e) => e.stopPropagation()}>
-      <div className="pc-gate-actions">
-        <button
-          type="button"
-          className={`pc-gate-pill ${status === 'pass' ? 'is-pass' : ''}`}
-          data-testid={`gate-pass-${node.id}`}
-          onClick={() => setStatus('pass')}
-        >
-          ✓ {zh ? '通过' : 'Pass'}
-        </button>
-        <button
-          type="button"
-          className={`pc-gate-pill ${status === 'revise' ? 'is-revise' : ''}`}
-          data-testid={`gate-revise-${node.id}`}
-          onClick={() => setStatus('revise')}
-        >
-          ✎ {zh ? '需修改' : 'Revise'}
-        </button>
-        {review?.durationSec !== undefined && (
-          <span className="pc-gate-dur">{review.durationSec}s</span>
-        )}
-      </div>
-      {(status === 'revise' || !!review?.note) && (
-        <input
-          type="text"
-          className="pc-gate-note-input nodrag nowheel"
-          data-testid={`gate-note-input-${node.id}`}
-          placeholder={zh ? '输入修改意见（自动写入 .canvas）…' : 'Revision note (saved to .canvas)…'}
-          value={noteDraft}
-          onFocus={() => callbacks.onEditingChange(true)}
-          onChange={(e) => {
-            const val = e.target.value;
-            setNoteDraft(val);
-            if (val.trim() !== (review?.note ?? '').trim()) {
-              commitNote(val);
-            }
-          }}
-          onBlur={() => {
-            callbacks.onEditingChange(false);
-            if (noteDraft.trim() !== (review?.note ?? '').trim()) {
-              commitNote(noteDraft);
-            }
-          }}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === 'Escape') {
-              (e.target as HTMLInputElement).blur();
-            }
-          }}
-        />
-      )}
     </div>
   );
 }
@@ -503,29 +540,13 @@ function ProposalFooter({ node, callbacks, locale }: { node: CanvasNode; callbac
   if (!proposal) return null;
   const zh = locale === 'zh';
   const isCreate = proposal.kind === 'create';
-  const label = isCreate
-    ? zh ? 'AI 建议新增此卡片' : 'AI proposed new card'
-    : proposal.kind === 'delete'
-      ? zh ? '🔒 已锁定：AI 建议删除此卡片' : '🔒 Locked: AI proposed deleting this card'
-      : zh ? `🔒 已锁定：AI 提议更新（${proposal.summary}）` : `🔒 Locked: AI update proposal (${proposal.summary})`;
-
   return (
     <div className={`pc-proposal-bar nodrag ${isCreate ? 'is-create' : ''}`}>
-      <div>{label}</div>
-      {proposal.nextText && (
-        <div style={{ color: 'var(--pc-muted)', maxHeight: 42, overflow: 'hidden' }}>
-          {proposal.nextText.slice(0, 140)}
-        </div>
-      )}
+      <span>{isCreate ? (zh ? 'AI 建议新增' : 'AI proposed') : (zh ? `AI 更新提议：${proposal.summary}` : `AI update: ${proposal.summary}`)}</span>
       <div className="pc-proposal-actions">
         <button className="pc-mini-btn" onClick={() => callbacks.onResolveProposal(node.id, 'reject')}>
-          {isCreate ? (zh ? '拒绝' : 'Reject') : (zh ? '保留我的' : 'Keep mine')}
+          {zh ? '忽略' : 'Reject'}
         </button>
-        {proposal.kind === 'update' && (
-          <button className="pc-mini-btn" onClick={() => callbacks.onResolveProposal(node.id, 'fork')}>
-            {zh ? '另存对比' : 'Fork side-by-side'}
-          </button>
-        )}
         <button className="pc-mini-btn pc-mini-btn-ok" onClick={() => callbacks.onResolveProposal(node.id, 'accept')}>
           {zh ? '采纳' : 'Accept'}
         </button>
@@ -534,258 +555,184 @@ function ProposalFooter({ node, callbacks, locale }: { node: CanvasNode; callbac
   );
 }
 
-function CardHeader({
-  node,
-  locale,
-  safeZoneActive,
-  onToggleSafeZone,
-  onTogglePinMode,
-}: {
-  node: CanvasNode;
-  locale: 'zh' | 'en';
-  safeZoneActive?: boolean;
-  onToggleSafeZone?: () => void;
-  onTogglePinMode?: () => void;
-}) {
+/** Quiet, graceful empty-slot state when a file node isn't created yet (never raw FS error strings!). */
+function EmptySlotCover({ visualType, locale }: { visualType: VisualNodeType; locale: 'zh' | 'en' }) {
   const zh = locale === 'zh';
-  const meta = node['x-pi'];
-  const accent = accentOf(node.color);
-  const gate = inferNodeGate(node);
-  const showSafeZoneBtn = supportsSafeZone(node) && !!onToggleSafeZone;
-  const pluginTag = meta?.pluginHint ? meta.pluginHint.split('/').at(-1)?.replace(/^pi-/, '') : null;
-
+  const labels: Record<VisualNodeType, [string, string]> = {
+    image: ['图片节点', 'Image'],
+    video: ['视频节点', 'Video'],
+    audio: ['音频节点', 'Audio'],
+    doc: ['文档 · 双击创建', 'Doc · Double-click'],
+    excalidraw: ['Excalidraw · 双击绘制', 'Excalidraw · Double-click'],
+    scene3d: ['3D 舞台 · 双击进入', '3D Stage · Double-click'],
+    sheet: ['表格 · 双击编辑', 'Sheet · Double-click'],
+    design: ['设计稿 · 双击编辑', 'Design · Double-click'],
+    file: ['文件 · 双击打开', 'File · Double-click'],
+  };
   return (
-    <div className="pc-card-header">
-      <div className="pc-card-title-wrap">
-        <span className="pc-dot" style={{ background: accent }} />
-        <span className="pc-card-title">{nodeDisplayName(node)}</span>
-      </div>
-      <div className="pc-card-badges">
-        {pluginTag && <span className="pc-pill" title={meta?.pluginHint}>{pluginTag}</span>}
-        {meta?.role === 'asset-ref' && onTogglePinMode && (
-          <button
-            type="button"
-            className={`pc-pill pc-pill-btn nodrag ${meta.pinMode === 'pinned' ? 'is-active' : ''}`}
-            data-testid={`pin-mode-btn-${node.id}`}
-            title={meta.pinMode === 'pinned' ? (zh ? '已锁定到指定 sha256（点击切回跟随最新）' : 'Pinned sha256 (click for latest)') : (zh ? '跟随最新版（点击锁定当前 sha256）' : 'Following latest (click to pin)')}
-            onMouseDown={(e) => e.stopPropagation()}
-            onClick={(e) => {
-              e.stopPropagation();
-              onTogglePinMode();
-            }}
-          >
-            {meta.pinMode === 'pinned' ? '📌' : '↻'}
-          </button>
-        )}
-        {meta?.targetNode && meta.targetNode !== 'local' && (
-          <span className="pc-pill" title={meta.targetNode}>{meta.targetNode}</span>
-        )}
-        {gate && (
-          <span className="pc-pill pc-pill-gate" title={`Gate ${gate}`}>
-            G{gate}
-          </span>
-        )}
-        {showSafeZoneBtn && (
-          <button
-            type="button"
-            className={`pc-pill pc-pill-btn nodrag ${safeZoneActive ? 'is-active' : ''}`}
-            data-testid={`safe-zone-btn-${node.id}`}
-            title={zh ? '切换 9:16 竖屏中央安全区网格' : 'Toggle 9:16 central safe-zone grid'}
-            onMouseDown={(e) => e.stopPropagation()}
-            onClick={(e) => {
-              e.stopPropagation();
-              onToggleSafeZone();
-            }}
-          >
-            9:16
-          </button>
-        )}
-        {meta?.runState === 'running' && (
-          <span className="pc-pill pc-pill-proposal">{zh ? '运行中…' : 'Running…'}</span>
-        )}
-        {meta?.runState === 'stale' && (
-          <span className="pc-pill pc-pill-stale" title={zh ? '上游依赖已变更，建议重跑' : 'Upstream changed; rerun suggested'}>
-            {zh ? '待更新' : 'Stale'}
-          </span>
-        )}
-        {meta?.upstreamChangedWhileLocked && meta.locked && (
-          <span className="pc-pill pc-pill-stale" title={zh ? '上游已变（已锁定跳过）' : 'Upstream changed (locked, skipped)'}>
-            {zh ? '上游已变(锁)' : 'Changed(locked)'}
-          </span>
-        )}
-        {meta?.proposal?.kind === 'create' && (
-          <span className="pc-pill pc-pill-proposal">{zh ? 'AI 提案' : 'Proposal'}</span>
-        )}
-        {meta?.locked && (
-          <span className="pc-pill pc-pill-lock" title={zh ? '已锁定：Agent 不会覆盖' : 'Locked against silent AI overwrite'}>
-            🔒
-          </span>
-        )}
-      </div>
+    <div className={`pc-slot-empty is-${visualType}`}>
+      <span className="pc-slot-label">{zh ? labels[visualType][0] : labels[visualType][1]}</span>
     </div>
   );
 }
 
-function cardClassName(node: CanvasNode, selected: boolean): string {
-  const proposal = node['x-pi']?.proposal;
-  const reviewStatus = node['x-pi']?.gateReview?.status;
-  const classes = ['pc-card'];
+function cardClassName(node: CanvasNode, selected?: boolean, extra?: string): string {
+  const meta = node['x-pi'];
+  const classes = ['pc-node-card'];
+  if (extra) classes.push(extra);
   if (selected) classes.push('is-selected');
-  if (proposal?.kind === 'create') classes.push('is-proposal');
-  else if (proposal) classes.push('is-conflict');
-  if (reviewStatus === 'pass') classes.push('is-gate-pass');
-  else if (reviewStatus === 'revise') classes.push('is-gate-revise');
+  if (meta?.proposal?.kind === 'create') classes.push('is-proposal');
+  else if (meta?.proposal) classes.push('is-conflict');
   return classes.join(' ');
 }
 
 export const TextCardNode: React.FC<NodeProps<CanvasFlowNode>> = ({ data, selected }) => {
   const node = data.canvasNode as CanvasTextNode;
   const [editing, setEditing] = useState(false);
-  const [draftText, setDraftText] = useState(node.text);
+  const [draft, setDraft] = useState(node.text);
 
   useEffect(() => {
-    if (!editing) setDraftText(node.text);
+    if (!editing) setDraft(node.text);
   }, [node.text, editing]);
 
-  const startEdit = () => {
-    setDraftText(node.text);
-    setEditing(true);
-    data.callbacks.onEditingChange(true);
-  };
-
-  const commitEdit = () => {
+  const finishEdit = () => {
     setEditing(false);
     data.callbacks.onEditingChange(false);
-    if (draftText !== node.text) {
-      data.callbacks.onUpdateNode(node.id, (prev) => ({
-        ...(prev as CanvasTextNode),
-        text: draftText,
-        'x-pi': { ...(prev['x-pi'] ?? {}), origin: 'human' },
-      }));
+    if (draft !== node.text) {
+      data.callbacks.onUpdateNode(node.id, (prev) => (prev.type === 'text' ? { ...prev, text: draft } : prev));
     }
   };
 
   return (
-    <div className={cardClassName(node, selected)} data-node-id={node.id}>
+    <div className={cardClassName(node, selected, 'is-text-node')} data-node-id={node.id}>
+      <ExternalLabel node={node} typeTag={data.locale === 'zh' ? '文本' : 'Text'} locale={data.locale} />
+      <FloatingNodeActions data={data} node={node} visible={Boolean(selected && data.singleSelected && !editing)} />
       <NodeResizer isVisible={selected} minWidth={180} minHeight={96} color="var(--pc-accent)" />
       <FourSideHandles />
-      <CardHeader
-        node={node}
-        locale={data.locale}
-        safeZoneActive={data.safeZoneActive}
-        onToggleSafeZone={() => data.callbacks.onToggleSafeZone(node.id)}
-      />
-      <div className="pc-card-body-wrap">
+      <QuickBranchOrbs nodeId={node.id} callbacks={data.callbacks} locale={data.locale} />
+      <div className="pc-node-surface">
         {editing ? (
           <textarea
             className="pc-card-editor nodrag nowheel"
-            value={draftText}
+            value={draft}
             autoFocus
-            onChange={(e) => setDraftText(e.target.value)}
-            onBlur={commitEdit}
+            onChange={(e) => setDraft(e.target.value)}
+            onBlur={finishEdit}
             onKeyDown={(e) => {
-              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') commitEdit();
+              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') finishEdit();
               if (e.key === 'Escape') {
-                setDraftText(node.text);
+                setDraft(node.text);
                 setEditing(false);
                 data.callbacks.onEditingChange(false);
               }
             }}
           />
         ) : (
-          <div className="pc-card-body nowheel" onDoubleClick={startEdit}>
+          <div
+            className="pc-card-body nowheel"
+            onDoubleClick={(e) => {
+              e.stopPropagation();
+              setEditing(true);
+              data.callbacks.onEditingChange(true);
+            }}
+          >
             <MiniMarkdown text={node.text} />
           </div>
         )}
-        {data.safeZoneActive && !editing && <SafeZoneOverlay nodeId={node.id} />}
+        <ProposalFooter node={node} callbacks={data.callbacks} locale={data.locale} />
       </div>
-      <ProductionLinksRow node={node} callbacks={data.callbacks} locale={data.locale} />
-      <GateReviewFooter node={node} callbacks={data.callbacks} locale={data.locale} />
-      <ProposalFooter node={node} callbacks={data.callbacks} locale={data.locale} />
     </div>
   );
 };
 
 export const FileCardNode: React.FC<NodeProps<CanvasFlowNode>> = ({ data, selected }) => {
   const node = data.canvasNode as CanvasFileNode;
-  const mediaKind = classifyFileMediaKind(node.file || '');
+  const filePath = node.file || '';
+  const mediaKind = classifyFileMediaKind(filePath);
+  const visualType = inferVisualNodeType(filePath, node['x-pi']?.pluginHint);
   const { asset, loading, onStreamError } = useWorkspaceMediaAsset(
-    node.file,
+    filePath,
     mediaKind,
     data.workspaceAssetBase,
   );
 
   const posterUrl = node['x-pi']?.poster ? buildWorkspaceAssetUrl(data.workspaceAssetBase, node['x-pi'].poster) : null;
+  const zh = data.locale === 'zh';
+
+  const typeTags: Record<VisualNodeType, string> = {
+    image: zh ? '图片' : 'Image',
+    video: zh ? '视频' : 'Video',
+    audio: zh ? '音频' : 'Audio',
+    doc: 'Docs',
+    excalidraw: 'Excalidraw',
+    scene3d: '3D',
+    sheet: 'Sheets',
+    design: 'Design',
+    file: zh ? '文件' : 'File',
+  };
+
+  const isFrameless = visualType === 'image' || visualType === 'video' || visualType === 'audio';
+
+  const renderContent = () => {
+    if (visualType === 'image' && (asset?.url || posterUrl)) {
+      return (
+        <img
+          src={asset?.url || posterUrl!}
+          alt={nodeDisplayName(node)}
+          className="pc-media-bleed-el"
+          draggable={false}
+          onError={onStreamError}
+        />
+      );
+    }
+
+    if (visualType === 'video' && asset?.url && !asset.missing) {
+      return <VideoLivePlayer url={asset.url} posterUrl={posterUrl} onError={onStreamError} />;
+    }
+
+    if (visualType === 'audio' && asset?.url && !asset.missing) {
+      return <AudioWavePlayer url={asset.url} onError={onStreamError} />;
+    }
+
+    // Poster image takes priority for 3D / Design / Video if available
+    if (posterUrl && (visualType === 'scene3d' || visualType === 'design' || visualType === 'video')) {
+      return <img src={posterUrl} alt={nodeDisplayName(node)} className="pc-media-bleed-el" draggable={false} />;
+    }
+
+    if (asset?.text !== undefined && !asset.missing) {
+      if (visualType === 'excalidraw') return <ExcalidrawLivePreview text={asset.text} locale={data.locale} />;
+      if (visualType === 'sheet') return <SheetLivePreview text={asset.text} isCsv={filePath.toLowerCase().endsWith('.csv')} locale={data.locale} />;
+      if (visualType === 'scene3d') return <Scene3dLivePreview text={asset.text} locale={data.locale} />;
+      if (visualType === 'doc') return <DocLivePreview text={asset.text} isPidoc={filePath.toLowerCase().endsWith('.pidoc')} />;
+    }
+
+    if (loading) {
+      return <div className="pc-live-empty">{zh ? '加载中…' : 'Loading…'}</div>;
+    }
+
+    return <EmptySlotCover visualType={visualType} locale={data.locale} />;
+  };
 
   return (
     <div
-      className={cardClassName(node, selected)}
+      className={cardClassName(node, selected, isFrameless ? `is-frameless is-kind-${visualType}` : `is-plugin-card is-kind-${visualType}`)}
       data-node-id={node.id}
       onDoubleClick={(e) => {
-        if (!node.file || !data.callbacks.onOpenResource) return;
+        if (!filePath || !data.callbacks.onOpenResource) return;
         e.stopPropagation();
         data.callbacks.onOpenResource(node);
       }}
     >
-      <NodeResizer isVisible={selected} minWidth={200} minHeight={120} color="var(--pc-accent)" />
+      <ExternalLabel node={node} typeTag={typeTags[visualType]} locale={data.locale} />
+      <FloatingNodeActions data={data} node={node} visible={Boolean(selected && data.singleSelected)} />
+      <NodeResizer isVisible={selected} minWidth={visualType === 'audio' ? 220 : 160} minHeight={visualType === 'audio' ? 56 : 110} color="var(--pc-accent)" />
       <FourSideHandles />
-      <CardHeader
-        node={node}
-        locale={data.locale}
-        safeZoneActive={data.safeZoneActive}
-        onToggleSafeZone={() => data.callbacks.onToggleSafeZone(node.id)}
-        onTogglePinMode={data.callbacks.onTogglePinMode ? () => data.callbacks.onTogglePinMode!(node.id) : undefined}
-      />
-      <div className="pc-media-wrap nowheel">
-        <div className="pc-media-stage">
-          {mediaKind === 'file' && posterUrl && (
-            <img src={posterUrl} alt={nodeDisplayName(node)} className="pc-media-img" draggable={false} />
-          )}
-          {mediaKind === 'image' && asset?.url && (
-            <img
-              src={asset.url}
-              alt={nodeDisplayName(node)}
-              className="pc-media-img"
-              draggable={false}
-              onError={onStreamError}
-            />
-          )}
-          {mediaKind === 'video' && asset?.url && (
-            <video
-              src={asset.url}
-              controls
-              playsInline
-              muted
-              className="pc-media-video nodrag"
-              onError={onStreamError}
-            />
-          )}
-          {mediaKind === 'audio' && asset?.url && (
-            <audio src={asset.url} controls className="pc-media-audio nodrag" onError={onStreamError} />
-          )}
-          {mediaKind === 'markdown' && asset?.text !== undefined && (
-            <div style={{ flex: 1, minHeight: 0, overflow: 'auto', width: '100%' }}>
-              <MiniMarkdown text={asset.text.slice(0, 6000)} />
-            </div>
-          )}
-          {!asset && loading && <div className="pc-md-empty">{data.locale === 'zh' ? '加载工作区资产…' : 'Loading workspace asset…'}</div>}
-          {asset?.error && <div className="pc-md-empty">{asset.error}</div>}
-          {!isHosted && !asset && (
-            <div className="pc-md-empty">
-              {mediaKind.toUpperCase()} {data.locale === 'zh' ? '资产预览（接入宿主工作区后自动加载）' : 'asset preview (loads when hosted)'}
-            </div>
-          )}
-          {data.safeZoneActive && (mediaKind === 'image' || mediaKind === 'video') && (
-            <SafeZoneOverlay nodeId={node.id} />
-          )}
-        </div>
-        <div className="pc-media-path" title={node.file}>
-          {node.file || (data.locale === 'zh' ? '(未关联文件)' : '(no file linked)')}
-        </div>
+      <QuickBranchOrbs nodeId={node.id} callbacks={data.callbacks} locale={data.locale} />
+      <div className="pc-node-surface nowheel">
+        {renderContent()}
+        {data.safeZoneActive && (visualType === 'image' || visualType === 'video') && <SafeZoneOverlay nodeId={node.id} />}
+        <ProposalFooter node={node} callbacks={data.callbacks} locale={data.locale} />
       </div>
-      <ProductionLinksRow node={node} callbacks={data.callbacks} locale={data.locale} />
-      <GateReviewFooter node={node} callbacks={data.callbacks} locale={data.locale} />
-      <ProposalFooter node={node} callbacks={data.callbacks} locale={data.locale} />
     </div>
   );
 };
@@ -793,15 +740,17 @@ export const FileCardNode: React.FC<NodeProps<CanvasFlowNode>> = ({ data, select
 export const LinkCardNode: React.FC<NodeProps<CanvasFlowNode>> = ({ data, selected }) => {
   const node = data.canvasNode as CanvasLinkNode;
   return (
-    <div className={cardClassName(node, selected)} data-node-id={node.id}>
-      <NodeResizer isVisible={selected} minWidth={180} minHeight={84} color="var(--pc-accent)" />
+    <div className={cardClassName(node, selected, 'is-text-node')} data-node-id={node.id}>
+      <ExternalLabel node={node} typeTag="Link" locale={data.locale} />
+      <FloatingNodeActions data={data} node={node} visible={Boolean(selected && data.singleSelected)} />
+      <NodeResizer isVisible={selected} minWidth={180} minHeight={72} color="var(--pc-accent)" />
       <FourSideHandles />
-      <CardHeader node={node} locale={data.locale} />
-      <div className="pc-card-body">
-        <div style={{ fontSize: 12, color: 'var(--pc-accent)', wordBreak: 'break-all' }}>{node.url}</div>
+      <QuickBranchOrbs nodeId={node.id} callbacks={data.callbacks} locale={data.locale} />
+      <div className="pc-node-surface">
+        <div className="pc-card-body">
+          <div style={{ fontSize: 12.5, color: 'var(--pc-accent)', wordBreak: 'break-all' }}>{node.url}</div>
+        </div>
       </div>
-      <GateReviewFooter node={node} callbacks={data.callbacks} locale={data.locale} />
-      <ProposalFooter node={node} callbacks={data.callbacks} locale={data.locale} />
     </div>
   );
 };
@@ -817,23 +766,27 @@ export const GroupCardNode: React.FC<NodeProps<CanvasFlowNode>> = ({ data, selec
 
   return (
     <div
-      className="pc-group"
+      className={`pc-group ${selected ? 'is-selected' : ''}`}
+      data-node-id={node.id}
       style={{
-        background: `color-mix(in srgb, ${accent} 6%, transparent)`,
-        borderColor: selected ? 'var(--pc-accent)' : `color-mix(in srgb, ${accent} 32%, var(--pc-border))`,
+        borderColor: selected ? accent : 'var(--pc-border-strong)',
+        background: `color-mix(in srgb, ${accent} 3.5%, transparent)`,
       }}
     >
-      <NodeResizer isVisible={selected} minWidth={220} minHeight={140} color={accent} />
+      <NodeResizer isVisible={selected} minWidth={200} minHeight={140} color={accent} />
       <FourSideHandles />
-      <div className="pc-group-header" style={{ color: accent }}>
+      <div className="pc-group-header">
         <input
           className="pc-group-input nodrag"
           value={label}
           onChange={(e) => setLabel(e.target.value)}
           onBlur={() => {
             if (label !== node.label) {
-              data.callbacks.onUpdateNode(node.id, (prev) => ({ ...(prev as CanvasGroupNode), label }));
+              data.callbacks.onUpdateNode(node.id, (prev) => (prev.type === 'group' ? { ...prev, label } : prev));
             }
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
           }}
         />
       </div>

@@ -168,6 +168,30 @@
           "createDirectory": "scenes"
         },
         {
+          "extension": ".excalidraw",
+          "binary": false,
+          "maxBytes": 4194304,
+          "createDirectory": "diagrams"
+        },
+        {
+          "extension": ".pisheet",
+          "binary": false,
+          "maxBytes": 4194304,
+          "createDirectory": "sheets"
+        },
+        {
+          "extension": ".csv",
+          "binary": false,
+          "maxBytes": 4194304,
+          "createDirectory": "sheets"
+        },
+        {
+          "extension": ".pidoc",
+          "binary": false,
+          "maxBytes": 4194304,
+          "createDirectory": "docs"
+        },
+        {
           "extension": ".json",
           "binary": false,
           "maxBytes": 4194304,
