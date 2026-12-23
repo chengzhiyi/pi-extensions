@@ -23,6 +23,17 @@ const fontCspPlugin = {name:'excalidraw-csp-full-fonts', setup(build) {
     urlPatches++;
     return {contents:source.replace(fallback,'if(!r.length)throw new Error("Local Excalidraw font asset path is required");return r'),loader:'js'};
   });
+  let unloadPatches = 0;
+  build.onLoad({filter:/[/\\]@excalidraw[/\\]excalidraw[/\\]dist[/\\]prod[/\\]index\.js$/}, async ({path}) => {
+    const source = await readFile(path, 'utf8');
+    const needle = 'Ae(window,"unload",this.onUnload,!1)';
+    if (createHash('sha256').update(source).digest('hex') !== '7f651063487849c79a8cdedc3aa6bd04c6b0c717ee63959116f1f12dbc0a51b8' || source.split(needle).length !== 2) {
+      throw new Error('Excalidraw unload listener source changed; review pagehide patch');
+    }
+    unloadPatches++;
+    // Hosted iframes forbid deprecated `unload` via Permissions-Policy; `pagehide` preserves cleanup without browser console errors.
+    return {contents:source.replace(needle,'Ae(window,"pagehide",this.onUnload,!1)'),loader:'js'};
+  });
   let downloads = 0;
   build.onLoad({filter:/[/\\]dist[/\\]file-save-3189631c\.js$/}, async ({path}) => {
     if (createHash('sha256').update(await readFile(path)).digest('hex') !== '3453a5d0851d7c16c8942ad8f0411ab796c3bd7839c992ba3448591f249733ca') throw new Error('File-save fallback changed; review download adapter');
@@ -38,7 +49,7 @@ const fontCspPlugin = {name:'excalidraw-csp-full-fonts', setup(build) {
       }`, resolveDir:fileURLToPath(new URL('../src/client/', import.meta.url)),loader:'js'};
   });
   build.onEnd(() => { if (downloads !== 1) throw new Error(`Expected one download adapter, got ${downloads}`); });
-  build.onEnd(() => {if (replacements !== 1 || urlPatches !== 1) throw new Error(`Expected one font adapter and URL patch, got ${replacements}/${urlPatches}`);});
+  build.onEnd(() => {if (replacements !== 1 || urlPatches !== 1 || unloadPatches !== 1) throw new Error(`Expected one font adapter, URL patch and unload patch, got ${replacements}/${urlPatches}/${unloadPatches}`);});
 }};
 await rm('dist', {recursive:true, force:true}); await mkdir('dist');
 await build({entryPoints:['src/server/runtime.ts'], outfile:'dist/runtime.js', bundle:true, platform:'node', format:'esm', target:'node22'});

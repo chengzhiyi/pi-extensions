@@ -37,7 +37,23 @@ async function run(label, csp) {
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const origin = `http://127.0.0.1:${server.address().port}`;
-  const browser = await chromium.launch({ args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
+  const launchArgs = ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'];
+  let browser;
+  try {
+    browser = await chromium.launch({
+      headless: true,
+      ...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH
+        ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH }
+        : {}),
+      args: launchArgs,
+    });
+  } catch (err) {
+    if (!process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH && /Executable doesn't exist/i.test(String(err))) {
+      browser = await chromium.launch({ headless: true, channel: 'chrome', args: launchArgs });
+    } else {
+      throw err;
+    }
+  }
   const result = { label, csp, violations: [], pageErrors: [], consoleErrors: [], external: [] };
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });

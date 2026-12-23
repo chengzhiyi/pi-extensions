@@ -32,7 +32,7 @@ const run = (item) => { if (!item.disabled) item.action?.(); };
 
 <template>
   <div class="op-menubar">
-    <MenubarRoot style="display: flex; gap: 0.125rem">
+    <MenubarRoot class="op-menubar-root">
       <MenubarMenu v-for="menu in menus" :key="menu.label">
         <MenubarTrigger class="op-menubar-trigger" :data-testid="`menubar-${menu.label}`">{{ menu.label }}</MenubarTrigger>
         <MenubarPortal>

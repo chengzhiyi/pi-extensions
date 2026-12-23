@@ -269,6 +269,8 @@ async function handleHostRequest(method: string, input: unknown): Promise<unknow
         ...(patch.locale ? { locale: patch.locale } : {}),
         ...(typeof patch.visible === 'boolean' ? { visible: patch.visible } : {}),
         ...(typeof patch.contentId === 'string' ? { contentId: patch.contentId } : {}),
+        ...(typeof patch.filePath === 'string' ? { filePath: patch.filePath } : {}),
+        ...(typeof patch.title === 'string' ? { title: patch.title } : {}),
         ...(safeAreaInsets ? { safeAreaInsets } : {}),
         ...(workspaceAssetBase ? { workspaceAssetBase } : {}),
       };

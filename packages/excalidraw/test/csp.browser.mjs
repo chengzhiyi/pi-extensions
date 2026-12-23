@@ -33,15 +33,23 @@ const resources=new Map(manifest.files.map(f=>['/'+f.path.slice(2),f]));
 const served=new Set();
 const server=createServer(async(req,res)=>{
  const url=new URL(req.url,'http://localhost');
+ if(url.pathname==='/favicon.ico'){res.writeHead(204);res.end();return;}
  if(url.pathname==='/') {res.setHeader('Content-Type','text/html');res.end('<!doctype html><iframe style="width:1100px;height:850px"></iframe>');return;}
  res.setHeader('Content-Security-Policy',CSP);
+ res.setHeader('Permissions-Policy','unload=()');
  const file=resources.get(url.pathname);
  if(!file){res.writeHead(404);res.end();return;}
  served.add(url.pathname);res.setHeader('Content-Type',file.mime);res.end(await readFile(join(root,file.path)));
 });
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
 const origin=`http://127.0.0.1:${server.address().port}`;
-const browser=await chromium.launch({headless:true});
+let browser;
+try {
+ browser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH?{executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH}:{})});
+} catch (err) {
+ if(!process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH&&/Executable doesn't exist/i.test(String(err))) browser=await chromium.launch({headless:true,channel:'chrome'});
+ else throw err;
+}
 const errors=[],unexpected=[],violations=[],consoleErrors=[],policy=[];
 const text='中文流程图：开始 → 完成 CSP fonts';
 const element={id:'chinese',type:'text',x:100,y:100,width:600,height:50,angle:0,strokeColor:'#1e1e1e',backgroundColor:'transparent',fillStyle:'solid',strokeWidth:1,strokeStyle:'solid',roughness:1,opacity:100,groupIds:[],frameId:null,index:'a0',roundness:null,seed:1,version:1,versionNonce:1,isDeleted:false,boundElements:null,updated:1,link:null,locked:false,text,originalText:text,fontSize:28,fontFamily:5,textAlign:'left',verticalAlign:'top',containerId:null,autoResize:true,lineHeight:1.25};

@@ -1537,6 +1537,7 @@ export async function renderScene3d(options) {
  */
 export function createScene3dJobManager() {
   const jobs = new Map();
+  const TERMINAL_STATES = new Set(['done', 'completed', 'cancelled', 'failed']);
 
   function jobFilePath(cwd, folder, jobId) {
     const cwdAbs = resolve(cwd);
@@ -1545,9 +1546,25 @@ export function createScene3dJobManager() {
     return join(jobsDir, `${jobId}.json`);
   }
 
-  async function persistSnapshot(entry) {
-    if (!entry.persistPath) return;
-    await writeAtomicText(entry.persistPath, `${JSON.stringify(toView(entry), null, 2)}\n`).catch(() => {});
+  function persistSnapshot(entry, { isProgress = false } = {}) {
+    if (!entry.persistPath) return Promise.resolve();
+    const run = (entry.persistQueue ?? Promise.resolve())
+      .catch(() => {})
+      .then(async () => {
+        if (isProgress && (entry.persistedTerminal || TERMINAL_STATES.has(entry.state))) {
+          return;
+        }
+        const view = toView(entry);
+        if (entry.persistedTerminal && !TERMINAL_STATES.has(view.state)) {
+          return;
+        }
+        await writeAtomicText(entry.persistPath, `${JSON.stringify(view, null, 2)}\n`).catch(() => {});
+        if (TERMINAL_STATES.has(view.state)) {
+          entry.persistedTerminal = true;
+        }
+      });
+    entry.persistQueue = run;
+    return run;
   }
 
   function toView(entry) {
@@ -1609,9 +1626,11 @@ export function createScene3dJobManager() {
       error: null,
       result: null,
       waiters: [],
+      persistQueue: Promise.resolve(),
+      persistedTerminal: false,
     };
     jobs.set(jobId, entry);
-    void persistSnapshot(entry);
+    void persistSnapshot(entry, { isProgress: true });
 
     const runner = typeof options?.renderFn === 'function' ? options.renderFn : renderScene3d;
     entry.promise = (async () => {
@@ -1627,11 +1646,12 @@ export function createScene3dJobManager() {
             entry.cacheHits = p.cacheHits ?? entry.cacheHits;
             entry.cacheMisses = p.cacheMisses ?? entry.cacheMisses;
             entry.currentShotId = p.currentShotId ?? entry.currentShotId;
-            void persistSnapshot(entry);
+            void persistSnapshot(entry, { isProgress: true });
           },
         });
-        if (controller.signal.aborted) {
+        if (controller.signal.aborted || entry.state === 'cancelled') {
           entry.state = 'cancelled';
+          entry.progress = null;
           entry.output = 'Render job cancelled';
         } else {
           entry.state = 'done';
@@ -1651,7 +1671,7 @@ export function createScene3dJobManager() {
             : `Previewed ${res.totalFrames} frame(s)`;
         }
       } catch (error) {
-        if (controller.signal.aborted || error?.code === 'cancelled') {
+        if (controller.signal.aborted || entry.state === 'cancelled' || error?.code === 'cancelled') {
           entry.state = 'cancelled';
           entry.progress = null;
           entry.output = 'Render job cancelled';
@@ -1662,7 +1682,7 @@ export function createScene3dJobManager() {
           entry.output = entry.error;
         }
       } finally {
-        entry.finishedAt = Date.now();
+        if (!entry.finishedAt) entry.finishedAt = Date.now();
         await persistSnapshot(entry);
         notifyWaiters(entry);
       }
@@ -1725,6 +1745,7 @@ export function createScene3dJobManager() {
       if (entry.promise) {
         await Promise.race([entry.promise.catch(() => {}), new Promise((r) => setTimeout(r, 1500))]);
       }
+      await (entry.persistQueue ?? Promise.resolve()).catch(() => {});
       return toView(entry);
     }
     const persisted = await findPersistedJob(jobId, cwd, folder);

@@ -128,9 +128,10 @@ input, select, textarea { font: inherit; color: inherit; }
 .op-docname { flex: 1; min-width: 0; padding: 0.125rem 0.25rem; border-radius: 0.25rem; font-size: 0.75rem; cursor: default; }
 .op-docname:hover { background: var(--color-hover); }
 .op-docname-input { flex: 1; min-width: 0; padding: 0.125rem 0.25rem; border: 1px solid var(--color-accent); border-radius: 0.25rem; background: var(--color-input); font-size: 0.75rem; outline: none; }
-.op-menubar { display: flex; align-items: center; gap: 0.125rem; padding: 0 0.25rem 0.25rem; border-bottom: 1px solid var(--color-border); overflow-x: auto; scrollbar-width: none; }
+.op-menubar { display: flex; align-items: center; padding: 0 0.25rem 0.25rem; border-bottom: 1px solid var(--color-border); }
+.op-menubar-root { display: flex; flex-wrap: wrap; align-items: center; gap: 0.0625rem; width: 100%; min-width: 0; }
 .op-menubar-trigger {
-  display: flex; align-items: center; padding: 0.25rem 0.375rem; border: 0; border-radius: 0.25rem;
+  display: flex; align-items: center; padding: 0.2rem 0.25rem; border: 0; border-radius: 0.25rem; white-space: nowrap; flex-shrink: 0;
   background: transparent; font-size: var(--text-2xs); color: color-mix(in srgb, var(--color-surface) 80%, transparent); cursor: pointer; user-select: none;
 }
 .op-menubar-trigger:hover, .op-menubar-trigger[data-state='open'] { background: var(--color-hover); color: var(--color-surface); }

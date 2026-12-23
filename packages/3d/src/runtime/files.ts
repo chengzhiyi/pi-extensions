@@ -223,6 +223,11 @@ export function createWorkspaceIO(broker: HostedBroker): SceneWorkspaceIO {
         throw new Scene3DError(`场景文件不是有效 JSON：${path}`, 400, 'invalid_scene');
       }
       const norm = normalizeSceneWithDiagnostics(parsed, { basePath: path });
+      const rawTitle = isRecord(parsed) && typeof parsed.title === 'string' ? parsed.title.trim() : '';
+      if (!rawTitle) {
+        const stem = (path.split('/').pop() ?? '').replace(/\.pi3d$/i, '').trim();
+        if (stem) norm.doc.title = stem;
+      }
       return {
         scene: norm.doc,
         warnings: norm.warnings,

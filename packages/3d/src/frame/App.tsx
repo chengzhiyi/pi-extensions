@@ -6,6 +6,7 @@
  * - Interactive 3D Axis Gizmo, collapsible Outliner/Inspector/Timeline, HD PNG & deterministic `pi-video` export
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { flushSync } from 'react-dom';
 import { parseHostedFileContentId } from '@chengzhiyi/pi-web-protocol';
 import { setCameraLock, setObjectLock } from '../contract/merge.ts';
 import type { WorkspaceAssetCategory, WorkspaceAssetEntry } from '../contract/paths.ts';
@@ -624,9 +625,15 @@ const PRIMITIVE_DEFAULTS: Record<
 };
 
 function extractEditorFilePath(m: ExtendedHostedViewMount | null | undefined): string | null {
-  if (!m || m.kind !== 'editor') return null;
+  if (!m || m.kind === 'controller') return null;
   if (typeof m.filePath === 'string' && m.filePath.trim()) return m.filePath.trim();
   return parseHostedFileContentId(m.contentId);
+}
+
+function fileBaseTitle(path: string | null | undefined): string | null {
+  if (!path) return null;
+  const base = path.split('/').pop()?.replace(/\.pi3d$/i, '').trim();
+  return base || null;
 }
 
 function extractEditorSceneId(m: ExtendedHostedViewMount | null | undefined): string | null {
@@ -1080,21 +1087,34 @@ export function App() {
   );
 
   const openedMountFileRef = useRef<string | null>(null);
+  const openingMountFileRef = useRef<string | null>(null);
 
   const openMountedFile = useCallback(
     async (filePath: string) => {
       if (!isHosted) return;
+      if (openingMountFileRef.current === filePath) return;
+      openingMountFileRef.current = filePath;
       try {
         const loaded = await invokeAction<Scene3DRecord>('open_file', { path: filePath });
         openedMountFileRef.current = filePath;
-        setRecord(loaded);
         recordRef.current = loaded;
+        // Commit title & object count to DOM synchronously before heavy WebGL scene build runs
+        flushSync(() => {
+          setRecord(loaded);
+        });
         engineRef.current?.setSceneWorkspacePath(loaded.workspacePath ?? filePath);
         engineRef.current?.applyDocument(loaded.scene, false);
         const after = await invokeAction<{ focusedId: string | null; scenes: Scene3DSummary[] }>('list', {});
         setSummaries(after.scenes);
       } catch (err) {
+        if (openingMountFileRef.current === filePath) {
+          openingMountFileRef.current = null;
+        }
         showToast(err instanceof Error ? err.message : String(err), true);
+      } finally {
+        if (openingMountFileRef.current === filePath) {
+          openingMountFileRef.current = null;
+        }
       }
     },
     [showToast],
@@ -1105,6 +1125,9 @@ export function App() {
       if (!isHosted) return;
       try {
         const requestedFile = extractEditorFilePath(hostState.mount);
+        if (requestedFile && openingMountFileRef.current === requestedFile) {
+          return;
+        }
         if (requestedFile && openedMountFileRef.current !== requestedFile) {
           await openMountedFile(requestedFile);
           return;
@@ -2409,6 +2432,12 @@ export function App() {
   }
 
   const scene = record?.scene ?? null;
+  const mountedFilePath = extractEditorFilePath(mount);
+  const stageDisplayTitle =
+    (record?.title && record.title !== 'Untitled 3D Stage' ? record.title : null) ||
+    fileBaseTitle(record?.workspacePath ?? mountedFilePath) ||
+    record?.title ||
+    t.untitled;
   const cameraLocked = Boolean(scene?.humanEdits.cameraLocked);
   const duration = scene?.timeline.duration ?? 6;
   const interactions = scene?.interactions ?? [];
@@ -2491,27 +2520,6 @@ export function App() {
         onPointerDown={() => notifyHostPointerActivity()}
       />
 
-      {/* Tasteful Empty-Stage Quick-Start Card */}
-      {scene && scene.objects.length === 0 && !busyOverlay && (
-        <div className="pi3d-empty-hint-wrap">
-          <div className="pi3d-empty-hint pi3d-glass">
-            <div className="pi3d-empty-hint-title">{t.emptyTitle}</div>
-            <div className="pi3d-empty-hint-sub">{t.emptySub}</div>
-            <div className="pi3d-empty-hint-actions">
-              <span className="pi3d-empty-hint-label">{t.tryExample}</span>
-              <button className="pi3d-btn pi3d-btn-primary" onClick={() => void handleCreatePreset('palm-light')}>
-                <Icon name="film" size={12} />
-                <span>{t.presetPalmLight}</span>
-              </button>
-              <button className="pi3d-btn pi3d-btn-subtle" onClick={() => void handleCreatePreset('ev-showroom')}>
-                <Icon name="cube" size={12} />
-                <span>{t.presetEvShowroom}</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* DOM-Only Viewport Safe-Zone Guide HUD (never painted onto WebGL canvas or included in exports) */}
       {safeZone !== 'off' && safeFrameDims && (
         <div className="pi3d-safe-zone-hud" data-safe-zone-overlay={safeZone} aria-hidden="true">
@@ -2583,9 +2591,9 @@ export function App() {
             <button
               className="pi3d-btn"
               onClick={() => setOpenMenu((m) => (m === 'stage' ? null : 'stage'))}
-              title={record?.title || t.untitled}
+              title={record?.workspacePath ? `${stageDisplayTitle} (${record.workspacePath})` : stageDisplayTitle}
             >
-              <span className="pi3d-title-trigger">{record?.title || t.untitled}</span>
+              <span className="pi3d-title-trigger">{stageDisplayTitle}</span>
               <Icon name="chevron-down" size={12} />
             </button>
 

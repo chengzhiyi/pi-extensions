@@ -3,9 +3,25 @@ import assert from 'node:assert/strict';
 import { build } from 'esbuild';
 import { chromium } from '@playwright/test';
 
+async function launchBrowser() {
+  try {
+    return await chromium.launch({
+      headless: true,
+      ...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH
+        ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH }
+        : {}),
+    });
+  } catch (err) {
+    if (!process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH && /Executable doesn't exist/i.test(String(err))) {
+      return await chromium.launch({ headless: true, channel: 'chrome' });
+    }
+    throw err;
+  }
+}
+
 test('materialization preserves bare shapes, groups and arrow bindings without phantom labels', async () => {
   const { outputFiles } = await build({ entryPoints: ['src/client/scene-adapter.ts'], bundle: true, write: false, format: 'iife', globalName: 'adapter', platform: 'browser', loader: { '.css': 'empty' }, define: { 'process.env.NODE_ENV': '"production"' } });
-  const browser = await chromium.launch({ headless: true });
+  const browser = await launchBrowser();
   try {
     const page = await browser.newPage();
     await page.addScriptTag({ content: outputFiles[0].text });

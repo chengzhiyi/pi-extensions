@@ -112,6 +112,7 @@
   },
   "scripts": {
     "build": "node scripts/build.mjs",
+    "check": "node scripts/check.mjs",
     "test": "node --test test/*.test.mjs",
     "probe": "node scripts/node-probe.mjs",
     "test:csp": "node test/csp.browser.mjs",
