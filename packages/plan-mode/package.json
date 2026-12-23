@@ -71,7 +71,7 @@
     "micromark-util-types": "^2.0.2"
   },
   "piRelease": {
-    "fingerprint": "faec727b27d5ce6216185ece393529846e83753fcd039af284be898ed36178cb",
-    "source": "e7bcb260cfc80930931083f3fb118b80f325bf8d"
+    "source": "e7bcb260cfc80930931083f3fb118b80f325bf8d",
+    "fingerprint": "faec727b27d5ce6216185ece393529846e83753fcd039af284be898ed36178cb"
   }
 }

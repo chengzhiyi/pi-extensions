@@ -169,7 +169,7 @@
     "vite": "8.3.6"
   },
   "piRelease": {
-    "fingerprint": "516d8969aaf346e9c368f3ea04a92a917cd1a0c711a8747b94d2da20daff6fcb",
-    "source": "e7bcb260cfc80930931083f3fb118b80f325bf8d"
+    "source": "e7bcb260cfc80930931083f3fb118b80f325bf8d",
+    "fingerprint": "516d8969aaf346e9c368f3ea04a92a917cd1a0c711a8747b94d2da20daff6fcb"
   }
 }
