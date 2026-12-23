@@ -22,6 +22,7 @@ import {
 } from '../contract/paths.ts';
 import { SCENE3D_GUIDE_TEXT } from '../contract/tools.ts';
 import {
+  createGlbPreviewScene,
   createStarterScene,
   isRecord,
   normalizeCameraRules,
@@ -40,7 +41,7 @@ import {
   type Scene3DSummary,
   type StarterPresetId,
 } from '../contract/types.ts';
-import { defaultExportPath, defaultImportedModelPath, defaultScenePath, type SceneWorkspaceIO } from './files.ts';
+import { assertRelativePath, defaultExportPath, defaultImportedModelPath, defaultScenePath, type SceneWorkspaceIO } from './files.ts';
 import { isBundledPresetId, isStarterPresetId, loadBundledPresetScene, readBundledGlbAsset } from './presets.ts';
 
 export interface Scene3DLookRenderRequest {
@@ -202,11 +203,15 @@ export function normalizeCheckpoint(raw: unknown): StoreCheckpoint {
       const warnings = Array.isArray(item.warnings)
         ? item.warnings.filter((w): w is string => typeof w === 'string').slice(0, 32)
         : [];
+      const sourceModelPath = typeof item.sourceModelPath === 'string' && item.sourceModelPath.trim()
+        ? item.sourceModelPath.trim()
+        : null;
       scenes.push({
         sceneId: item.sceneId,
         title: typeof item.title === 'string' && item.title.trim() ? item.title.trim() : scene.title,
         revision: typeof item.revision === 'number' && Number.isSafeInteger(item.revision) && item.revision >= 1 ? item.revision : 1,
         workspacePath: typeof item.workspacePath === 'string' ? item.workspacePath : null,
+        ...(sourceModelPath ? { sourceModelPath } : {}),
         fileHash: typeof item.fileHash === 'string' ? item.fileHash : null,
         updatedAt: typeof item.updatedAt === 'string' ? item.updatedAt : nowIso(),
         scene,
@@ -263,6 +268,7 @@ export class Scene3DStore {
     workspacePath: string | null = null,
     fileHash: string | null = null,
     warnings: string[] = [],
+    sourceModelPath: string | null = null,
   ): Scene3DRecord {
     const sceneId = `s3d-${randomUUID().slice(0, 8)}`;
     const record: Scene3DRecord = {
@@ -270,6 +276,7 @@ export class Scene3DStore {
       title: scene.title,
       revision: 1,
       workspacePath,
+      ...(sourceModelPath ? { sourceModelPath } : {}),
       fileHash,
       updatedAt: nowIso(),
       scene,
@@ -422,6 +429,7 @@ export class Scene3DStore {
         const expectedHash = targetPath === rec.workspacePath ? rec.fileHash : null;
         const saved = await this.io.saveScene(targetPath, rec.scene, expectedHash, guard);
         rec.workspacePath = saved.path;
+        rec.sourceModelPath = null;
         rec.fileHash = saved.hash;
         rec.updatedAt = nowIso();
         return {
@@ -874,6 +882,25 @@ export class Scene3DStore {
       }
 
       case 'open_file': {
+        if (typeof input.path === 'string' && input.path.trim().toLowerCase().endsWith('.glb')) {
+          const relPath = assertRelativePath(input.path, new Set(['.glb']));
+          const loaded = await this.io.readBinary(relPath);
+          const existing = [...this.scenes.values()].find(
+            (r) => r.workspacePath === null && r.sourceModelPath === loaded.path,
+          );
+          if (existing) {
+            this.focusedId = existing.sceneId;
+            if (existing.fileHash === loaded.hash) {
+              return existing;
+            }
+            existing.fileHash = loaded.hash;
+            existing.revision += 1;
+            existing.updatedAt = nowIso();
+            return existing;
+          }
+          const previewScene = createGlbPreviewScene(loaded.path);
+          return this.createDraft(previewScene, null, loaded.hash, [], loaded.path);
+        }
         const loaded = await this.io.readScene(input.path);
         const existing = [...this.scenes.values()].find((r) => r.workspacePath === loaded.path);
         if (existing) {
@@ -901,6 +928,7 @@ export class Scene3DStore {
         const expectedHash = targetPath === rec.workspacePath ? rec.fileHash : null;
         const saved = await this.io.saveScene(targetPath, rec.scene, expectedHash, guard);
         rec.workspacePath = saved.path;
+        rec.sourceModelPath = null;
         rec.fileHash = saved.hash;
         rec.updatedAt = nowIso();
         return rec;

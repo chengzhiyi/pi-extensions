@@ -1287,6 +1287,20 @@ export class Stage3DEngine {
     this.glbCache.set(assetPath, buffer.slice(0));
   }
 
+  invalidateGlbCache(assetPath: string) {
+    this.glbCache.delete(assetPath);
+    this.assetBufferCache.delete(assetPath);
+    const suffix = `::${assetPath}`;
+    for (const key of [...this.glbCache.keys()]) {
+      if (key.endsWith(suffix)) this.glbCache.delete(key);
+    }
+    for (const key of [...this.assetBufferCache.keys()]) {
+      if (key.endsWith(suffix)) this.assetBufferCache.delete(key);
+    }
+    // Force next `applyDocument` to rebuild GLB holders cleanly from fresh disk bytes.
+    this.lastStructureKey = '';
+  }
+
   setCameraView(preset: CameraViewPreset) {
     const target = this.orbit.target.clone();
     const dist = Math.max(3.5, this.camera.position.distanceTo(target));
@@ -1313,10 +1327,11 @@ export class Stage3DEngine {
     );
   }
 
-  focusObject(targetId: string | null) {
+  focusObject(targetId: string | null, options: { commit?: boolean } = {}) {
     const targetObj = targetId ? this.resolveTargetObject3D(targetId) : this.contentGroup;
     const box = new THREE.Box3();
     if (targetObj) {
+      targetObj.updateMatrixWorld(true);
       box.setFromObject(targetObj);
     }
     if (box.isEmpty()) {
@@ -1325,20 +1340,30 @@ export class Stage3DEngine {
     }
     const center = box.getCenter(new THREE.Vector3());
     const size = box.getSize(new THREE.Vector3());
-    const maxDim = Math.max(0.8, size.x, size.y, size.z);
+    const sphere = box.getBoundingSphere(new THREE.Sphere());
+    const maxDim = Math.max(0.05, size.x, size.y, size.z);
+    const radius = Math.max(0.025, sphere.radius);
     const dir = this.camera.position.clone().sub(this.orbit.target);
     if (dir.lengthSq() < 0.001) dir.set(1, 0.65, 1.2);
     dir.normalize();
-    const fitDist = Math.max(2.4, maxDim * 2.1);
+    const halfFovRad = THREE.MathUtils.degToRad(Math.max(10, Math.min(120, this.camera.fov)) * 0.5);
+    const fovDist = (radius / Math.sin(halfFovRad)) * 1.18;
+    const fitDist = Math.max(0.3, fovDist, maxDim * 1.5);
+    this.camera.near = Math.min(0.1, Math.max(0.002, fitDist * 0.008));
+    this.camera.far = Math.max(200, fitDist * 40);
+    this.camera.updateProjectionMatrix();
     this.orbit.target.copy(center);
     this.camera.position.copy(center).addScaledVector(dir, fitDist);
     this.orbit.update();
     this.emitCameraAxes(true);
-    this.callbacks.onCameraCommit?.(
-      [round3(this.camera.position.x), round3(this.camera.position.y), round3(this.camera.position.z)],
-      [round3(this.orbit.target.x), round3(this.orbit.target.y), round3(this.orbit.target.z)],
-      round3(this.camera.fov),
-    );
+    if (!this.exporting) this.renderCurrentFrame();
+    if (options.commit !== false) {
+      this.callbacks.onCameraCommit?.(
+        [round3(this.camera.position.x), round3(this.camera.position.y), round3(this.camera.position.z)],
+        [round3(this.orbit.target.x), round3(this.orbit.target.y), round3(this.orbit.target.z)],
+        round3(this.camera.fov),
+      );
+    }
   }
 
   async prepareLocalModel(file: File): Promise<PreparedLocalModel> {

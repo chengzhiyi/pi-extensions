@@ -103,7 +103,7 @@ const server = createServer(async (req, res) => {
             URL.revokeObjectURL(url);
           }
         };
-        window.__mountFrame = async (iframeId, kind, mountId) => {
+        window.__mountFrame = async (iframeId, kind, mountId, extraMount = {}) => {
           const iframe = document.getElementById(iframeId);
           const origin = location.origin;
           const channel = new MessageChannel();
@@ -154,6 +154,7 @@ const server = createServer(async (req, res) => {
             hostUi: { downloadFile: true },
             safeAreaInsets: { bottom: 48 },
             workspaceAssetBase: '/workspace-assets',
+            ...extraMount,
           });
         };
       </script>
@@ -605,8 +606,43 @@ try {
   assert.match(handoff.details.filmHtml, /<video src="assets\//);
   assert.match(handoff.details.filmSceneHtml, /stage-engine\.js/);
 
-  // Close main stage page before launching standalone offline stage-engine.js check so SwiftShader has full headroom
+  // Close main stage page before launching direct `.glb` file-tab & standalone stage-engine.js checks so SwiftShader has full headroom
   await page.close();
+
+  // 6b. Direct `.glb` file-tab mount verification under strict HOSTED_FRAME_CSP (clicking a `.glb` in file tree)
+  const glbPage = await context.newPage();
+  glbPage.on('request', (req) => {
+    const u = req.url();
+    if (!u.startsWith(baseUrl) && !u.startsWith('data:') && !u.startsWith('blob:')) {
+      externalRequests.push(u);
+    }
+  });
+  glbPage.on('pageerror', (err) => pageErrors.push(`glbPage: ${err.message}`));
+  glbPage.on('console', (msg) => {
+    if (msg.type() === 'error') consoleErrors.push(`glbPage: ${msg.text()}`);
+  });
+  const glbHitsBefore = streamedAssetHits.filter((p) => p === 'characters/streamed-actor.glb').length;
+  await glbPage.goto(`${baseUrl}/host.html`);
+  await glbPage.evaluate(() =>
+    window.__mountFrame('stage', 'editor', 'mount-glb-file-1', {
+      contentId: 'file:characters/streamed-actor.glb',
+      filePath: 'characters/streamed-actor.glb',
+      title: 'streamed-actor.glb',
+    }),
+  );
+  const glbStage = glbPage.frameLocator('#stage');
+  await glbStage.locator('.pi3d-root[data-object-count="1"]').waitFor({ state: 'visible', timeout: 15_000 });
+  const glbTitle = (await glbStage.locator('.pi3d-title-trigger').innerText()).trim();
+  assert.equal(glbTitle, 'streamed-actor', `GLB preview tab should display model stem title, got "${glbTitle}"`);
+  for (let i = 0; i < 40 && streamedAssetHits.filter((p) => p === 'characters/streamed-actor.glb').length <= glbHitsBefore; i++) {
+    await glbPage.waitForTimeout(100);
+  }
+  assert.ok(
+    streamedAssetHits.filter((p) => p === 'characters/streamed-actor.glb').length > glbHitsBefore,
+    'Opening a `.glb` file tab should stream the `.glb` asset cleanly into Stage3DEngine',
+  );
+  assert.equal(await glbStage.locator('[data-asset-error-banner="true"]').count(), 0, 'GLB preview must load with zero asset errors');
+  await glbPage.close();
 
   // 7. Standalone offline `dist/stage-engine.js` verification under strict HOSTED_FRAME_CSP!
   const enginePage = await context.newPage();

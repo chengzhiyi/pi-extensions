@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import type { HostedBroker } from '@chengzhiyi/pi-web-protocol';
 import { setCameraLock, setObjectLock } from '../src/contract/merge.ts';
@@ -642,4 +643,143 @@ test('relative-to-scene resolution and portable scene3d_bundle export/import wit
   );
 
   await runtime.dispose();
+});
+
+test('open_file opens a workspace .glb as a studio preview scene without overwriting the .glb on save', async () => {
+  const { broker, files } = createFakeBroker();
+  const putBin = (path: string, content: string) => {
+    const buf = Buffer.from(content, 'utf8');
+    files.set(path, {
+      base64: buf.toString('base64'),
+      hash: createHash('sha256').update(buf).digest('hex'),
+    });
+  };
+  putBin('assets/characters/amo/amo-head.glb', 'FAKE_GLB_HEAD_V1');
+  putBin('assets/characters/amo/amo-body.glb', 'FAKE_GLB_BODY_V1');
+  files.set('assets/notes.txt', {
+    text: 'plain text',
+    hash: createHash('sha256').update('plain text').digest('hex'),
+  });
+
+  const runtime = await createRuntime({ pluginId: '@chengzhiyi/pi-3d', version: '0.1.9', generation: 1, broker }, { renderBridge: null });
+
+  // 1. Open `.glb` directly -> creates a clean studio preview scene referencing the asset with `workspacePath: null`
+  const headRec = (await runtime.invoke({
+    requestId: 'g1',
+    generation: 1,
+    scope: SCOPE,
+    kind: 'action',
+    action: 'open_file',
+    input: { path: 'assets/characters/amo/amo-head.glb' },
+  })) as Scene3DRecord;
+  assert.equal(headRec.title, 'amo-head');
+  assert.equal(headRec.workspacePath, null);
+  assert.equal(headRec.sourceModelPath, 'assets/characters/amo/amo-head.glb');
+  assert.equal(headRec.fileHash, files.get('assets/characters/amo/amo-head.glb')!.hash);
+  assert.equal(headRec.scene.objects.length, 1);
+  assert.equal(headRec.scene.objects[0]!.type, 'glb');
+  assert.equal(headRec.scene.objects[0]!.geometry?.assetPath, 'assets/characters/amo/amo-head.glb');
+
+  // 2. Re-opening the unchanged `.glb` reuses the existing preview draft (no duplicate scenes)
+  const headReopen = (await runtime.invoke({
+    requestId: 'g2',
+    generation: 1,
+    scope: SCOPE,
+    kind: 'action',
+    action: 'open_file',
+    input: { path: 'assets/characters/amo/amo-head.glb' },
+  })) as Scene3DRecord;
+  assert.equal(headReopen.sceneId, headRec.sceneId);
+  assert.equal(headReopen.revision, headRec.revision);
+
+  // 3. Opening a second `.glb` creates a distinct preview draft
+  const bodyRec = (await runtime.invoke({
+    requestId: 'g3',
+    generation: 1,
+    scope: SCOPE,
+    kind: 'action',
+    action: 'open_file',
+    input: { path: 'assets/characters/amo/amo-body.glb' },
+  })) as Scene3DRecord;
+  assert.notEqual(bodyRec.sceneId, headRec.sceneId);
+  assert.equal(bodyRec.title, 'amo-body');
+  assert.equal(bodyRec.workspacePath, null);
+  assert.equal(bodyRec.sourceModelPath, 'assets/characters/amo/amo-body.glb');
+
+  // 4. Updating `.glb` bytes on disk bumps revision & updates fileHash on re-open
+  putBin('assets/characters/amo/amo-head.glb', 'FAKE_GLB_HEAD_V2');
+  const headUpdated = (await runtime.invoke({
+    requestId: 'g4',
+    generation: 1,
+    scope: SCOPE,
+    kind: 'action',
+    action: 'open_file',
+    input: { path: 'assets/characters/amo/amo-head.glb' },
+  })) as Scene3DRecord;
+  assert.equal(headUpdated.sceneId, headRec.sceneId);
+  assert.equal(headUpdated.revision, headRec.revision + 1);
+  assert.equal(headUpdated.fileHash, files.get('assets/characters/amo/amo-head.glb')!.hash);
+
+  // 5. Saving the preview draft writes a `.pi3d` scene and NEVER overwrites the source `.glb`
+  const saved = (await runtime.invoke({
+    requestId: 'g5',
+    generation: 1,
+    scope: SCOPE,
+    kind: 'action',
+    action: 'save_file',
+    input: { sceneId: headRec.sceneId },
+  })) as Scene3DRecord;
+  assert.equal(saved.workspacePath, 'scenes/amo-head.pi3d');
+  assert.equal(saved.sourceModelPath ?? null, null);
+  assert.ok(files.has('scenes/amo-head.pi3d'));
+  assert.equal(
+    Buffer.from(files.get('assets/characters/amo/amo-head.glb')!.base64!, 'base64').toString('utf8'),
+    'FAKE_GLB_HEAD_V2',
+  );
+
+  // 6. Fail-closed errors for missing `.glb`, traversal paths, and unsupported extensions
+  await assert.rejects(
+    runtime.invoke({
+      requestId: 'g6',
+      generation: 1,
+      scope: SCOPE,
+      kind: 'action',
+      action: 'open_file',
+      input: { path: 'assets/characters/amo/missing.glb' },
+    }),
+    /不存在/,
+  );
+  await assert.rejects(
+    runtime.invoke({
+      requestId: 'g7',
+      generation: 1,
+      scope: SCOPE,
+      kind: 'action',
+      action: 'open_file',
+      input: { path: '../escape.glb' },
+    }),
+    /非法|不能包含/,
+  );
+  await assert.rejects(
+    runtime.invoke({
+      requestId: 'g8',
+      generation: 1,
+      scope: SCOPE,
+      kind: 'action',
+      action: 'open_file',
+      input: { path: 'assets/notes.txt' },
+    }),
+    /扩展名/,
+  );
+
+  await runtime.dispose();
+});
+
+test('package.json registers both .pi3d and .glb as default editor fileHandlers', () => {
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
+    piWebapp: { contribution: { fileHandlers: Array<{ extensions: string[]; mode: string; panelKind: string }> } };
+  };
+  assert.deepEqual(pkg.piWebapp.contribution.fileHandlers, [
+    { extensions: ['.pi3d', '.glb'], mode: 'default', panelKind: 'editor' },
+  ]);
 });
