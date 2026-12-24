@@ -52,12 +52,12 @@ test('passive drop onto ground reports joint limit & penetration telemetry with 
     dropHeightM: 0.25,
     durationSec: 1.0,
     extraBodies: [
-      // Low ground-level prop placed right in the drop path so non-adjacent body contact is observed too
+      // Side prop offset to right foot so both ground contact (y=0) and non-adjacent body contact are observed
       {
         id: 'prop_ground_bumper',
         mode: 'static',
-        collider: { shape: 'box', halfExtents: [0.35, 0.08, 0.35] },
-        position: [0, 0.08, 0],
+        collider: { shape: 'box', halfExtents: [0.10, 0.06, 0.12] },
+        position: [0.12, 0.06, 0],
       },
     ],
   });

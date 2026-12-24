@@ -567,6 +567,10 @@ interface InternalJoint {
   spec: PhysicsJointSpec;
   axisNorm: Vec3;
   telemetry: PhysicsJointTelemetry;
+  /** Per-step accumulated motor impulse (local frame, N·m·s) for PGS clamping. */
+  motorImpulseAccum: Vec3;
+  /** Per-step accumulated limit impulse (local frame, N·m·s) for PGS clamping. */
+  limitImpulseAccum: Vec3;
 }
 
 class BuiltinPhysicsWorld implements PhysicsWorldHandle {
@@ -697,6 +701,8 @@ class BuiltinPhysicsWorld implements PhysicsWorldHandle {
           maxTorque: scaledSpec.motor?.maxTorque ?? 0,
           saturated: false,
         },
+        motorImpulseAccum: [0, 0, 0],
+        limitImpulseAccum: [0, 0, 0],
       };
       this.joints.set(scaledSpec.id, ij);
       this.jointOrder.push(ij);
@@ -748,9 +754,17 @@ class BuiltinPhysicsWorld implements PhysicsWorldHandle {
     this._simTimeSec = this._stepCount * dt;
     this.lastStepContacts = [];
 
-    // 1. Apply external forces, gravity, and joint motors (purely torque/impulse-driven!)
+    // 1. Apply external forces, gravity, and damping (motors solved implicitly inside PGS joint solver!)
     for (const j of this.jointOrder) {
-      this.applyJointMotorTorque(j, dt);
+      j.motorImpulseAccum = [0, 0, 0];
+      j.limitImpulseAccum = [0, 0, 0];
+      j.telemetry.commandedTorque = [0, 0, 0];
+      j.telemetry.appliedTorque = [0, 0, 0];
+      j.telemetry.appliedImpulse = [0, 0, 0];
+      j.telemetry.appliedTorqueMagnitude = 0;
+      j.telemetry.saturated = false;
+      j.telemetry.limitClamped = false;
+      j.telemetry.maxTorque = j.spec.motor?.maxTorque ?? 0;
     }
 
     for (const b of this.bodyOrder) {
@@ -780,18 +794,7 @@ class BuiltinPhysicsWorld implements PhysicsWorldHandle {
       b.torqueAccum = [0, 0, 0];
     }
 
-    // 2. Semi-implicit position & orientation integration BEFORE contact/constraint resolution
-    for (const b of this.bodyOrder) {
-      if (b.mode !== 'dynamic') continue;
-      b.position = vecAdd(b.position, vecScale(b.linearVelocity, dt));
-      const omegaMag = vecLen(b.angularVelocity);
-      if (omegaMag > 1e-10) {
-        const dq = quatFromAxisAngle(b.angularVelocity, omegaMag * dt);
-        b.rotation = quatNormalize(quatMultiply(dq, b.rotation));
-      }
-    }
-
-    // 3. Iterative constraint & contact solver (joints + ground + body-body collisions)
+    // 2. Iterative constraint & contact velocity solver (joints, implicit motors, limits, ground, body-body)
     const contactMap = new Map<string, PhysicsContactEvent>();
     for (let iter = 0; iter < this.solverIterations; iter++) {
       for (const j of this.jointOrder) {
@@ -833,21 +836,33 @@ class BuiltinPhysicsWorld implements PhysicsWorldHandle {
       }
     }
 
-    this.lastStepContacts = [...contactMap.values()];
+    // 3. Semi-implicit position & orientation integration using solved constraint velocities
+    for (const b of this.bodyOrder) {
+      if (b.mode !== 'dynamic') continue;
+      b.position = vecAdd(b.position, vecScale(b.linearVelocity, dt));
+      const omegaMag = vecLen(b.angularVelocity);
+      if (omegaMag > 1e-10) {
+        const dq = quatFromAxisAngle(b.angularVelocity, omegaMag * dt);
+        b.rotation = quatNormalize(quatMultiply(dq, b.rotation));
+      }
+    }
 
-    // 4. Post-solve position correction for ground rest & sleep detection
+    // 4. Post-integration ground check for newly-arriving contacts + sleep detection
     for (const b of this.bodyOrder) {
       if (b.mode !== 'dynamic') continue;
       if (this.groundY !== null) {
-        const extentY = colliderSupportExtentY(b.collider, b.rotation);
-        const minY = this.groundY + extentY;
-        if (b.position[1] < minY) {
-          b.position[1] = minY;
-          if (b.linearVelocity[1] < 0) b.linearVelocity[1] = 0;
+        const ev = this.solveGroundContact(b, this.groundY, dt, true);
+        if (ev) {
+          const key = `${b.id}\0__ground__`;
+          const prev = contactMap.get(key);
+          if (!prev) contactMap.set(key, ev);
+          else {
+            prev.normalImpulse += ev.normalImpulse;
+            prev.penetrationM = Math.max(prev.penetrationM, ev.penetrationM);
+          }
         }
       }
 
-      // Sleep detection for clean resting convergence
       const speed = vecLen(b.linearVelocity);
       const angSpeed = vecLen(b.angularVelocity);
       if (speed < 0.015 && angSpeed < 0.03) {
@@ -863,8 +878,13 @@ class BuiltinPhysicsWorld implements PhysicsWorldHandle {
       }
     }
 
-    // 5. Refresh joint telemetry after solve
+    this.lastStepContacts = [...contactMap.values()];
+
+    // 5. Finalize joint telemetry (convert accumulated motor impulses -> appliedTorque = impulse / dt)
     for (const j of this.jointOrder) {
+      j.telemetry.appliedImpulse = [...j.motorImpulseAccum] as Vec3;
+      j.telemetry.appliedTorque = vecScale(j.motorImpulseAccum, 1 / dt);
+      j.telemetry.appliedTorqueMagnitude = vecLen(j.telemetry.appliedTorque);
       this.refreshJointAngles(j);
     }
 
@@ -1053,76 +1073,155 @@ class BuiltinPhysicsWorld implements PhysicsWorldHandle {
       }
     }
 
-    // 2. Angular constraints (fixed orientation lock, revolute non-hinge axis lock + limits, spherical limits)
+    // 2. Angular constraints, implicit soft PD joint motors (Erin Catto / Rapier soft constraint), and PGS angular limits
     const qRel = quatNormalize(quatMultiply(quatConjugate(parent.rotation), child.rotation));
     const relEuler = quatToEulerXYZ(qRel);
-    const relOmegaWorld = vecSub(child.angularVelocity, parent.angularVelocity);
 
-    const applyAngularCorrectionLocalAxis = (localAxis: Vec3, errorAngle: number, clampOneSide: boolean): void => {
+    const applyAngularCorrectionLocalAxis = (localAxis: Vec3, errorAngle: number, baumgarteGain = 0.35): void => {
       const worldAxis = quatRotateVec3(parent.rotation, localAxis);
       const effInvI = this.effectiveInvInertiaAlong(parent, worldAxis) + this.effectiveInvInertiaAlong(child, worldAxis);
       if (effInvI <= 1e-12) return;
-      const relW = vecDot(relOmegaWorld, worldAxis);
-      let jAng = -(relW + (0.3 / dt) * errorAngle) / effInvI;
-      if (clampOneSide && errorAngle > 0 && jAng > 0) jAng = 0;
-      if (clampOneSide && errorAngle < 0 && jAng < 0) jAng = 0;
+      const relW = vecDot(vecSub(child.angularVelocity, parent.angularVelocity), worldAxis);
+      const jAng = -(relW + (baumgarteGain / dt) * errorAngle) / effInvI;
       const imp = vecScale(worldAxis, jAng);
       if (parent.mode === 'dynamic') this.applyWorldAngularImpulse(parent, vecScale(imp, -1));
       if (child.mode === 'dynamic') this.applyWorldAngularImpulse(child, imp);
     };
 
+    const solveImplicitMotorAxis = (
+      localAxis: Vec3,
+      axisSlot: 0 | 1 | 2,
+      currentAngle: number,
+      targetAngle: number,
+      targetVel: number,
+      stiffness: number,
+      damping: number,
+      maxTorque: number,
+    ): void => {
+      const worldAxis = quatRotateVec3(parent.rotation, localAxis);
+      const effInvI = this.effectiveInvInertiaAlong(parent, worldAxis) + this.effectiveInvInertiaAlong(child, worldAxis);
+      if (effInvI <= 1e-12 || maxTorque <= 0) return;
+
+      const err = wrapAngleRad(targetAngle - currentAngle);
+      const relW = vecDot(vecSub(child.angularVelocity, parent.angularVelocity), worldAxis);
+      const denomStiff = damping + dt * stiffness;
+      const gamma = denomStiff > 1e-9 ? 1 / (dt * denomStiff) : 0;
+      const beta = denomStiff > 1e-9 ? (dt * stiffness) / denomStiff : 0;
+      const effMass = 1 / (effInvI + gamma);
+
+      const maxImp = maxTorque * dt;
+      const prevImp = ij.motorImpulseAccum[axisSlot];
+      // Implicit PD constraint: drives relW toward targetVel + (beta/dt)*err, with compliance gamma
+      const rawDelta = effMass * ((targetVel - relW) + (beta / dt) * err - gamma * prevImp);
+      const unclamped = prevImp + rawDelta;
+      const clamped = Math.max(-maxImp, Math.min(maxImp, unclamped));
+      const appliedDelta = clamped - prevImp;
+      ij.motorImpulseAccum[axisSlot] = clamped;
+
+      if (Math.abs(unclamped) > maxImp + 1e-9) {
+        ij.telemetry.saturated = true;
+      }
+      ij.telemetry.commandedTorque[axisSlot] = unclamped / dt;
+
+      if (Math.abs(appliedDelta) > 1e-12) {
+        const impWorld = vecScale(worldAxis, appliedDelta);
+        if (parent.mode === 'dynamic') this.applyWorldAngularImpulse(parent, vecScale(impWorld, -1));
+        if (child.mode === 'dynamic') this.applyWorldAngularImpulse(child, impWorld);
+      }
+    };
+
+    const solveAngularLimitAxis = (
+      localAxis: Vec3,
+      axisSlot: 0 | 1 | 2,
+      angle: number,
+      lo: number,
+      hi: number,
+    ): boolean => {
+      if (angle >= lo && angle <= hi) return false;
+      const worldAxis = quatRotateVec3(parent.rotation, localAxis);
+      const effInvI = this.effectiveInvInertiaAlong(parent, worldAxis) + this.effectiveInvInertiaAlong(child, worldAxis);
+      if (effInvI <= 1e-12) return false;
+      const relW = vecDot(vecSub(child.angularVelocity, parent.angularVelocity), worldAxis);
+      const prev = ij.limitImpulseAccum[axisSlot];
+      let next = prev;
+      if (angle < lo) {
+        const bias = (0.5 / dt) * (lo - angle);
+        const delta = (bias - relW) / effInvI;
+        next = Math.max(0, prev + delta);
+      } else {
+        const bias = (0.5 / dt) * (hi - angle);
+        const delta = (bias - relW) / effInvI;
+        next = Math.min(0, prev + delta);
+      }
+      const applied = next - prev;
+      ij.limitImpulseAccum[axisSlot] = next;
+      if (Math.abs(applied) > 1e-12) {
+        const imp = vecScale(worldAxis, applied);
+        if (parent.mode === 'dynamic') this.applyWorldAngularImpulse(parent, vecScale(imp, -1));
+        if (child.mode === 'dynamic') this.applyWorldAngularImpulse(child, imp);
+      }
+      return true;
+    };
+
     if (ij.spec.kind === 'fixed') {
-      applyAngularCorrectionLocalAxis([1, 0, 0], relEuler[0], false);
-      applyAngularCorrectionLocalAxis([0, 1, 0], relEuler[1], false);
-      applyAngularCorrectionLocalAxis([0, 0, 1], relEuler[2], false);
-      ij.telemetry.limitClamped = false;
+      applyAngularCorrectionLocalAxis([1, 0, 0], relEuler[0], 0.4);
+      applyAngularCorrectionLocalAxis([0, 1, 0], relEuler[1], 0.4);
+      applyAngularCorrectionLocalAxis([0, 0, 1], relEuler[2], 0.4);
     } else if (ij.spec.kind === 'revolute') {
-      // Lock the two axes orthogonal to hinge axis
       const a = ij.axisNorm;
       const ref: Vec3 = Math.abs(a[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
       const perp1 = vecNorm(vecCross(a, ref));
       const perp2 = vecNorm(vecCross(a, perp1));
-      const e1 = vecDot(relEuler, perp1);
-      const e2 = vecDot(relEuler, perp2);
-      applyAngularCorrectionLocalAxis(perp1, e1, false);
-      applyAngularCorrectionLocalAxis(perp2, e2, false);
+      applyAngularCorrectionLocalAxis(perp1, vecDot(relEuler, perp1), 0.4);
+      applyAngularCorrectionLocalAxis(perp2, vecDot(relEuler, perp2), 0.4);
 
-      // Hinge limits
+      const proj = qRel[0] * a[0] + qRel[1] * a[1] + qRel[2] * a[2];
+      const angle = wrapAngleRad(2 * Math.atan2(proj, qRel[3]));
+
+      const motor = ij.spec.motor;
+      if (motor && motor.enabled && motor.maxTorque > 0) {
+        const targetScalar = typeof motor.targetAngleRad === 'number' ? motor.targetAngleRad : motor.targetAngleRad[0];
+        const targetVel = typeof motor.targetVelocityRad === 'number' ? motor.targetVelocityRad : (motor.targetVelocityRad?.[0] ?? 0);
+        ij.telemetry.targetAngleRad = vecScale(a, targetScalar);
+        ij.telemetry.trackingErrorRad = Math.abs(wrapAngleRad(targetScalar - angle));
+        solveImplicitMotorAxis(a, 0, angle, targetScalar, targetVel, motor.stiffness, motor.damping, motor.maxTorque);
+      }
+
       if (Array.isArray(ij.spec.limitsRad)) {
         const [lo, hi] = ij.spec.limitsRad;
-        const proj = qRel[0] * a[0] + qRel[1] * a[1] + qRel[2] * a[2];
-        const angle = wrapAngleRad(2 * Math.atan2(proj, qRel[3]));
-        if (angle < lo) {
-          applyAngularCorrectionLocalAxis(a, angle - lo, true);
+        if (solveAngularLimitAxis(a, 0, angle, lo, hi)) {
           ij.telemetry.limitClamped = true;
-        } else if (angle > hi) {
-          applyAngularCorrectionLocalAxis(a, angle - hi, true);
-          ij.telemetry.limitClamped = true;
-        } else {
-          ij.telemetry.limitClamped = false;
         }
       }
     } else if (ij.spec.kind === 'spherical') {
-      const lim = ij.spec.limitsRad;
-      let clamped = false;
-      if (lim && !Array.isArray(lim)) {
-        const axes: Array<[Vec3, number, [number, number] | undefined]> = [
-          [[1, 0, 0], relEuler[0], lim.x],
-          [[0, 1, 0], relEuler[1], lim.y],
-          [[0, 0, 1], relEuler[2], lim.z],
-        ];
-        for (const [axisVec, angle, range] of axes) {
-          if (!range) continue;
-          if (angle < range[0]) {
-            applyAngularCorrectionLocalAxis(axisVec, angle - range[0], true);
-            clamped = true;
-          } else if (angle > range[1]) {
-            applyAngularCorrectionLocalAxis(axisVec, angle - range[1], true);
-            clamped = true;
-          }
-        }
+      const motor = ij.spec.motor;
+      if (motor && motor.enabled && motor.maxTorque > 0) {
+        const targetVec: Vec3 = Array.isArray(motor.targetAngleRad)
+          ? [...motor.targetAngleRad] as Vec3
+          : [motor.targetAngleRad, 0, 0];
+        const targetVelVec: Vec3 = Array.isArray(motor.targetVelocityRad)
+          ? [...motor.targetVelocityRad] as Vec3
+          : [motor.targetVelocityRad ?? 0, 0, 0];
+        ij.telemetry.targetAngleRad = targetVec;
+        ij.telemetry.trackingErrorRad = vecLen([
+          wrapAngleRad(targetVec[0] - relEuler[0]),
+          wrapAngleRad(targetVec[1] - relEuler[1]),
+          wrapAngleRad(targetVec[2] - relEuler[2]),
+        ]);
+        const perAxisCap = motor.maxTorque / Math.sqrt(3);
+        solveImplicitMotorAxis([1, 0, 0], 0, relEuler[0], targetVec[0], targetVelVec[0], motor.stiffness, motor.damping, perAxisCap);
+        solveImplicitMotorAxis([0, 1, 0], 1, relEuler[1], targetVec[1], targetVelVec[1], motor.stiffness, motor.damping, perAxisCap);
+        solveImplicitMotorAxis([0, 0, 1], 2, relEuler[2], targetVec[2], targetVelVec[2], motor.stiffness, motor.damping, perAxisCap);
       }
-      ij.telemetry.limitClamped = clamped;
+
+      const lim = ij.spec.limitsRad;
+      if (lim && !Array.isArray(lim)) {
+        let clamped = false;
+        if (lim.x && solveAngularLimitAxis([1, 0, 0], 0, relEuler[0], lim.x[0], lim.x[1])) clamped = true;
+        if (lim.y && solveAngularLimitAxis([0, 1, 0], 1, relEuler[1], lim.y[0], lim.y[1])) clamped = true;
+        if (lim.z && solveAngularLimitAxis([0, 0, 1], 2, relEuler[2], lim.z[0], lim.z[1])) clamped = true;
+        if (clamped) ij.telemetry.limitClamped = true;
+      }
     }
   }
 
