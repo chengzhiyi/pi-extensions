@@ -174,5 +174,9 @@
     "react-dom": "^19.3.1",
     "typescript": "7.0.2",
     "vite": "8.3.6"
+  },
+  "piRelease": {
+    "source": "f16f21432aba9951260bac9dd4d1bd94463342d8",
+    "fingerprint": "58c218a1f9e2598525f442f3c341ef65f65d194723a0e0862bfa10ea5c4f09aa"
   }
 }
