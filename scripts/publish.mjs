@@ -82,18 +82,42 @@ export function buildDependencyGraph(plan) {
   return graph;
 }
 
+export function parsePositiveIntEnv(value, fallback) {
+  if (value === undefined || value === null || String(value).trim() === '') return fallback;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed >= 1 ? Math.floor(parsed) : fallback;
+}
+
+export function parseNonNegativeIntEnv(value, fallback) {
+  if (value === undefined || value === null || String(value).trim() === '') return fallback;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : fallback;
+}
+
 export async function confirmPublication(item, { lookup = readPublishedPackage, wait = setTimeout, attempts = 120, intervalMs = 15000 } = {}) {
   // npm accepts a publish before asynchronous processing exposes its metadata.
   // Large packages can take 20+ minutes to index; poll up to 120 times (30 min)
   // while tolerating transient registry HTTP/network blips, never advancing without the exact receipt.
-  for (let attempt = 0; attempt < attempts; attempt++) {
+  const totalAttempts = Number.isFinite(attempts) && attempts >= 1 ? Math.floor(attempts) : 1;
+  const delayMs = Number.isFinite(intervalMs) && intervalMs >= 0 ? Math.floor(intervalMs) : 15000;
+  let errorCount = 0;
+  let lastError = null;
+  for (let attempt = 0; attempt < totalAttempts; attempt++) {
     try {
       const current = await lookup(item.name);
       if (matches(item, current)) return current;
-    } catch {
+    } catch (error) {
       /* Tolerate transient registry errors while waiting for async publish indexing. */
+      errorCount++;
+      lastError = error;
+      if (errorCount === 1 || errorCount % 10 === 0) {
+        console.warn(`Registry lookup error #${errorCount} while confirming ${item.name}@${item.version}: ${formatError(error)}`);
+      }
     }
-    if (attempt < attempts - 1) await wait(intervalMs);
+    if (attempt < totalAttempts - 1) await wait(delayMs);
+  }
+  if (lastError) {
+    console.warn(`Giving up confirming ${item.name}@${item.version} after ${totalAttempts} attempt(s) (${errorCount} lookup error(s)); last error: ${formatError(lastError)}`);
   }
   return null;
 }
@@ -206,10 +230,17 @@ export async function publishInOrder(plan, publish, confirm, stage = null, optio
     }
 
     // A non-auth failed command can still have reached npm. Confirm before recording failure.
+    // Isolate per-item confirm exceptions so one unexpected error never aborts sibling confirmations or manifest sync.
     const confirmations = await Promise.all(
-      pendingConfirm.map(async entry => ({ ...entry, receipt: await confirm(entry.item) })),
+      pendingConfirm.map(async entry => {
+        try {
+          return { ...entry, receipt: await confirm(entry.item), confirmError: null };
+        } catch (confirmError) {
+          return { ...entry, receipt: null, confirmError };
+        }
+      }),
     );
-    for (const { item, failure, receipt } of confirmations) {
+    for (const { item, failure, receipt, confirmError } of confirmations) {
       if (matches(item, receipt)) {
         published.push({
           name: item.name,
@@ -218,10 +249,15 @@ export async function publishInOrder(plan, publish, confirm, stage = null, optio
           receipt,
         });
       } else {
+        const errorDetail = failure
+          ? formatError(failure)
+          : confirmError
+            ? formatError(confirmError)
+            : `Publication not confirmed for ${item.name}@${item.version}`;
         failed.push({
           name: item.name,
           version: item.version,
-          error: failure ? formatError(failure) : `Publication not confirmed for ${item.name}@${item.version}`,
+          error: errorDetail,
           authError: false,
         });
         blocked.set(item.name, 'publish-failed');
@@ -404,8 +440,8 @@ export async function runRelease(mode, root = process.cwd()) {
     return plan;
   }
   const archives = new Map(tarballs.map(item => [item.name, item.path]));
-  const confirmAttempts = Number(process.env.PI_PUBLISH_CONFIRM_ATTEMPTS) || 120;
-  const confirmIntervalMs = Number(process.env.PI_PUBLISH_CONFIRM_INTERVAL_MS) || 15000;
+  const confirmAttempts = parsePositiveIntEnv(process.env.PI_PUBLISH_CONFIRM_ATTEMPTS, 120);
+  const confirmIntervalMs = parseNonNegativeIntEnv(process.env.PI_PUBLISH_CONFIRM_INTERVAL_MS, 15000);
   const result = await publishInOrder(plan, item => {
     assert(item.latest, 'New package names must use staged publication');
     const env = publicationEnvironment(item);

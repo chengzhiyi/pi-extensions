@@ -9,6 +9,8 @@ import {
   confirmPublication,
   formatReleaseSummary,
   isNonRetryableAuthError,
+  parseNonNegativeIntEnv,
+  parsePositiveIntEnv,
   partitionPublishWaves,
   publicationEnvironment,
   publishInOrder,
@@ -429,4 +431,51 @@ test('publishInOrder with parallelWaves isolates Wave 0 failures so independent 
     [sheetsItem.name, 'dependency-not-published', [protocolItem.name]],
     [docsNewItem.name, 'dependency-not-published', [protocolItem.name]],
   ]);
+});
+
+test('publishInOrder with parallelWaves isolates unexpected confirm() rejections so siblings still publish', async () => {
+  const result = await publishInOrder(
+    [protocolItem, videoItem, sheetsItem],
+    () => {},
+    async item => {
+      if (item.name === protocolItem.name) throw new Error('unexpected confirm socket crash');
+      return receipt(item);
+    },
+    null,
+    { parallelWaves: true },
+  );
+  assert.equal(result.status, 'partial-failure');
+  assert.deepEqual(result.published.map(p => p.name), [videoItem.name]);
+  assert.equal(result.failed.length, 1);
+  assert.equal(result.failed[0].name, protocolItem.name);
+  assert.match(result.failed[0].error, /unexpected confirm socket crash/);
+  assert.deepEqual(result.skipped.map(s => [s.name, s.reason, s.blockedBy]), [
+    [sheetsItem.name, 'dependency-not-published', [protocolItem.name]],
+  ]);
+});
+
+test('confirmPublication and env parsers reject non-positive/non-finite bounds safely', async () => {
+  assert.equal(parsePositiveIntEnv(undefined, 120), 120);
+  assert.equal(parsePositiveIntEnv('', 120), 120);
+  assert.equal(parsePositiveIntEnv('-5', 120), 120);
+  assert.equal(parsePositiveIntEnv('0', 120), 120);
+  assert.equal(parsePositiveIntEnv('Infinity', 120), 120);
+  assert.equal(parsePositiveIntEnv('45.9', 120), 45);
+  assert.equal(parseNonNegativeIntEnv(undefined, 15000), 15000);
+  assert.equal(parseNonNegativeIntEnv('-1', 15000), 15000);
+  assert.equal(parseNonNegativeIntEnv('0', 15000), 0);
+  assert.equal(parseNonNegativeIntEnv('2500', 15000), 2500);
+
+  let calls = 0;
+  const confirmed = await confirmPublication(protocolItem, {
+    attempts: -1,
+    intervalMs: -10,
+    lookup: async () => {
+      calls++;
+      return receipt(protocolItem);
+    },
+    wait: async () => {},
+  });
+  assert.equal(calls, 1, 'non-positive attempts must still perform at least one confirmation lookup');
+  assert.deepEqual(confirmed, receipt(protocolItem));
 });
