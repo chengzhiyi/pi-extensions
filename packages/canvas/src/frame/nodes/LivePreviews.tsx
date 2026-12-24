@@ -1,15 +1,50 @@
 /**
- * Real in-canvas visual preview renderers for plugin & media nodes:
- * - Excalidraw (.excalidraw) -> live SVG vector preview of actual shapes/arrows/text
- * - Sheets (.pisheet / .csv) -> real mini spreadsheet data grid
- * - 3D Stage (.pi3d) -> live isometric 2.5D projection of actual scene objects when poster is absent
- * - Docs (.md / .pidoc) -> clean paper typography preview
- * - Video & Audio -> frameless inline player & compact waveform bar
+ * High-craft interactive in-canvas micro-stages for `@chengzhiyi/pi-canvas`:
+ * - 3D Stage (.pi3d) -> Real interactive orbit-drag 3D perspective renderer with Lambertian face shading & ground grid
+ * - Excalidraw (.excalidraw) -> Crisp dot-paper vector renderer with clean arrows & typography
+ * - Sheets (.pisheet / .csv) -> Notion/Linear-style mini data grid with auto status pills & tabular numbers
+ * - Docs (.md / .pidoc) -> Editorial paper preview with reading header & smooth bottom fade mask
+ * - GeneratingShimmerCard -> Real-time Lovart/LibTV animated generation placeholder card
+ * - Video & Audio -> Frameless inline player & waveform pill
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { IconSparkles } from '../icons.tsx';
 import { MiniMarkdown } from '../markdown.tsx';
 
-// ---------------- Excalidraw Live Vector Preview ----------------
+// ---------------- Real-Time Shimmer Generating Placeholder ----------------
+export const GeneratingShimmerCard: React.FC<{ prompt?: string; locale: 'zh' | 'en'; onCancel?: () => void }> = ({
+  prompt,
+  locale,
+  onCancel,
+}) => {
+  const zh = locale === 'zh';
+  return (
+    <div className="pc-gen-card">
+      <div className="pc-gen-shimmer" aria-hidden="true" />
+      <div className="pc-gen-center">
+        <div className="pc-gen-orb">
+          <IconSparkles size={16} />
+        </div>
+        <div className="pc-gen-status">{zh ? 'Agent 正在创作…' : 'Agent creating…'}</div>
+        {prompt && <div className="pc-gen-prompt">{prompt}</div>}
+        {onCancel && (
+          <button
+            type="button"
+            className="pc-gen-cancel nodrag"
+            onClick={(e) => {
+              e.stopPropagation();
+              onCancel();
+            }}
+          >
+            {zh ? '取消占位' : 'Dismiss'}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+};
+
+// ---------------- Excalidraw Live Vector Stage ----------------
 interface ExcalidrawEl {
   id?: string;
   type?: string;
@@ -61,11 +96,11 @@ export const ExcalidrawLivePreview: React.FC<{ text: string; locale: 'zh' | 'en'
         }
       }
 
-      const pad = 28;
+      const pad = 34;
       const vbX = minX - pad;
       const vbY = minY - pad;
-      const vbW = Math.max(120, maxX - minX + pad * 2);
-      const vbH = Math.max(80, maxY - minY + pad * 2);
+      const vbW = Math.max(140, maxX - minX + pad * 2);
+      const vbH = Math.max(96, maxY - minY + pad * 2);
       const bg = typeof json.appState?.viewBackgroundColor === 'string' && json.appState.viewBackgroundColor !== 'transparent'
         ? json.appState.viewBackgroundColor
         : undefined;
@@ -85,7 +120,7 @@ export const ExcalidrawLivePreview: React.FC<{ text: string; locale: 'zh' | 'en'
   }
 
   return (
-    <div className="pc-live-excalidraw" style={parsed.bg ? { background: parsed.bg } : undefined}>
+    <div className="pc-live-excalidraw" style={parsed.bg && parsed.bg !== '#ffffff' ? { background: parsed.bg } : undefined}>
       <svg viewBox={parsed.viewBox} preserveAspectRatio="xMidYMid meet" className="pc-live-svg">
         {parsed.elements.map((el, idx) => {
           const x = Number(el.x ?? 0);
@@ -94,12 +129,12 @@ export const ExcalidrawLivePreview: React.FC<{ text: string; locale: 'zh' | 'en'
           const h = Number(el.height ?? 0);
           const stroke = el.strokeColor && el.strokeColor !== 'transparent' ? el.strokeColor : '#1e293b';
           const fill = el.backgroundColor && el.backgroundColor !== 'transparent' ? el.backgroundColor : 'none';
-          const sw = Math.max(1.2, Number(el.strokeWidth ?? 1.6));
-          const opacity = Math.min(1, Math.max(0.15, Number(el.opacity ?? 100) / 100));
+          const sw = Math.max(1.4, Number(el.strokeWidth ?? 1.8));
+          const opacity = Math.min(1, Math.max(0.18, Number(el.opacity ?? 100) / 100));
           const key = el.id || `el-${idx}`;
 
           if (el.type === 'rectangle') {
-            return <rect key={key} x={x} y={y} width={Math.abs(w)} height={Math.abs(h)} rx={8} fill={fill} stroke={stroke} strokeWidth={sw} opacity={opacity} />;
+            return <rect key={key} x={x} y={y} width={Math.abs(w)} height={Math.abs(h)} rx={10} fill={fill} stroke={stroke} strokeWidth={sw} opacity={opacity} />;
           }
           if (el.type === 'ellipse') {
             return <ellipse key={key} cx={x + w / 2} cy={y + h / 2} rx={Math.abs(w) / 2} ry={Math.abs(h) / 2} fill={fill} stroke={stroke} strokeWidth={sw} opacity={opacity} />;
@@ -130,9 +165,9 @@ export const ExcalidrawLivePreview: React.FC<{ text: string; locale: 'zh' | 'en'
             const lines = String(el.text).split('\n').slice(0, 4);
             const fs = Math.max(12, Math.min(28, Number(el.fontSize ?? 16)));
             return (
-              <text key={key} x={x} y={y + fs} fill={stroke} fontSize={fs} fontFamily="system-ui, -apple-system, sans-serif" opacity={opacity}>
+              <text key={key} x={x} y={y + fs * 0.92} fill={stroke} fontSize={fs} fontWeight="500" fontFamily="-apple-system, BlinkMacSystemFont, sans-serif" opacity={opacity}>
                 {lines.map((line, li) => (
-                  <tspan key={li} x={x} dy={li === 0 ? 0 : fs * 1.25}>{line}</tspan>
+                  <tspan key={li} x={x} dy={li === 0 ? 0 : fs * 1.28}>{line}</tspan>
                 ))}
               </text>
             );
@@ -144,14 +179,14 @@ export const ExcalidrawLivePreview: React.FC<{ text: string; locale: 'zh' | 'en'
   );
 };
 
-// ---------------- Sheets (.pisheet / .csv) Mini Table Preview ----------------
+// ---------------- Sheets (.pisheet / .csv) Notion-Grade Data Grid ----------------
 function parseCsvRows(text: string): string[][] {
   return text
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter(Boolean)
-    .slice(0, 8)
-    .map((line) => line.split(',').slice(0, 5).map((c) => c.trim().replace(/^"|"$/g, '')));
+    .slice(0, 14)
+    .map((line) => line.split(',').slice(0, 6).map((c) => c.trim().replace(/^"|"$/g, '')));
 }
 
 function parsePiSheetRows(text: string): string[][] {
@@ -166,14 +201,14 @@ function parsePiSheetRows(text: string): string[][] {
     const cellData = sheet?.cellData;
     if (!cellData) return [];
 
-    const rowIndexes = Object.keys(cellData).map(Number).filter(Number.isFinite).sort((a, b) => a - b).slice(0, 7);
+    const rowIndexes = Object.keys(cellData).map(Number).filter(Number.isFinite).sort((a, b) => a - b).slice(0, 12);
     let maxCol = 0;
     for (const r of rowIndexes) {
       for (const c of Object.keys(cellData[String(r)] ?? {}).map(Number).filter(Number.isFinite)) {
         if (c > maxCol) maxCol = c;
       }
     }
-    const cols = Math.min(4, Math.max(2, maxCol + 1));
+    const cols = Math.min(5, Math.max(2, maxCol + 1));
     return rowIndexes.map((r) => {
       const row = cellData[String(r)] ?? {};
       return Array.from({ length: cols }, (_, c) => {
@@ -189,6 +224,14 @@ function parsePiSheetRows(text: string): string[][] {
   }
 }
 
+function statusPillTone(value: string): 'ok' | 'warn' | 'info' | null {
+  const v = value.trim().toLowerCase();
+  if (['已锁定', '就绪', '完成', '通过', 'done', 'ready', 'locked', 'pass'].includes(v)) return 'ok';
+  if (['待渲染', '待更新', '待审', 'pending', 'stale', 'todo'].includes(v)) return 'warn';
+  if (['进行中', '运行中', 'active', 'running', 'wip'].includes(v)) return 'info';
+  return null;
+}
+
 export const SheetLivePreview: React.FC<{ text: string; isCsv?: boolean; locale: 'zh' | 'en' }> = ({ text, isCsv, locale }) => {
   const rows = useMemo(() => (isCsv ? parseCsvRows(text) : parsePiSheetRows(text)), [text, isCsv]);
 
@@ -201,14 +244,27 @@ export const SheetLivePreview: React.FC<{ text: string; isCsv?: boolean; locale:
   }
 
   return (
-    <div className="pc-live-sheet">
+    <div className="pc-live-sheet nowheel">
       <table className="pc-mini-table">
         <tbody>
           {rows.map((row, ri) => (
             <tr key={ri} className={ri === 0 ? 'is-head' : undefined}>
-              {row.map((cell, ci) => (
-                <td key={ci} title={cell}>{cell}</td>
-              ))}
+              {row.map((cell, ci) => {
+                const tone = ri > 0 ? statusPillTone(cell) : null;
+                const isNum = ri > 0 && /^-?\d+(\.\d+)?$/.test(cell.trim());
+                return (
+                  <td key={ci} title={cell} className={isNum ? 'is-num' : undefined}>
+                    {tone ? (
+                      <span className={`pc-sheet-pill is-${tone}`}>
+                        <span className="pc-sheet-dot" />
+                        {cell}
+                      </span>
+                    ) : (
+                      cell
+                    )}
+                  </td>
+                );
+              })}
             </tr>
           ))}
         </tbody>
@@ -217,7 +273,7 @@ export const SheetLivePreview: React.FC<{ text: string; isCsv?: boolean; locale:
   );
 };
 
-// ---------------- 3D Stage (.pi3d) Live Isometric Stage Preview ----------------
+// ---------------- 3D Stage (.pi3d) Real Interactive Orbit-Drag 3D Viewport ----------------
 interface Pi3dObject {
   id?: string;
   name?: string;
@@ -227,7 +283,20 @@ interface Pi3dObject {
   material?: { color?: string };
 }
 
+function shadeHex(hex: string, factor: number): string {
+  const clean = hex.replace('#', '');
+  if (clean.length !== 6) return hex;
+  const r = Math.min(255, Math.max(0, Math.round(parseInt(clean.slice(0, 2), 16) * factor)));
+  const g = Math.min(255, Math.max(0, Math.round(parseInt(clean.slice(2, 4), 16) * factor)));
+  const b = Math.min(255, Math.max(0, Math.round(parseInt(clean.slice(4, 6), 16) * factor)));
+  return `rgb(${r}, ${g}, ${b})`;
+}
+
 export const Scene3dLivePreview: React.FC<{ text: string; locale: 'zh' | 'en' }> = ({ text, locale }) => {
+  const [orbit, setOrbit] = useState({ yaw: 0.68, pitch: 0.44 });
+  const dragRef = useRef<{ x: number; y: number; yaw: number; pitch: number } | null>(null);
+  const [dragging, setDragging] = useState(false);
+
   const scene = useMemo(() => {
     try {
       const json = JSON.parse(text) as {
@@ -250,92 +319,158 @@ export const Scene3dLivePreview: React.FC<{ text: string; locale: 'zh' | 'en' }>
     );
   }
 
-  // Isometric projection helper (x, y, z) -> (sx, sy) centered in 280x170 viewport
-  const iso = (x: number, y: number, z: number): [number, number] => [
-    140 + (x - z) * 18,
-    108 + (x + z) * 9 - y * 20,
-  ];
+  // Real 3D camera perspective projection with interactive yaw & pitch
+  const cosY = Math.cos(orbit.yaw);
+  const sinY = Math.sin(orbit.yaw);
+  const cosP = Math.cos(orbit.pitch);
+  const sinP = Math.sin(orbit.pitch);
+  const camDist = 9.2;
+  const focal = 230;
 
-  const sorted = [...scene.objects].sort((a, b) => {
-    const pa = a.position ?? [0, 0, 0];
-    const pb = b.position ?? [0, 0, 0];
-    return (pa[0] + pa[2]) - (pb[0] + pb[2]);
-  });
+  const project = (x: number, y: number, z: number): { sx: number; sy: number; depth: number } => {
+    const rx = x * cosY - z * sinY;
+    const rz = x * sinY + z * cosY;
+    const ry = (y - 0.65) * cosP - rz * sinP;
+    const cz = (y - 0.65) * sinP + rz * cosP + camDist;
+    const scale = focal / Math.max(1.5, cz);
+    return { sx: 160 + rx * scale, sy: 108 - ry * scale, depth: cz };
+  };
+
+  interface FaceRender {
+    key: string;
+    points: string;
+    fill: string;
+    stroke: string;
+    depth: number;
+  }
+
+  const faces: FaceRender[] = [];
+  const spheres: Array<{ key: string; cx: number; cy: number; r: number; color: string; depth: number }> = [];
+
+  for (let oi = 0; oi < scene.objects.length; oi += 1) {
+    const obj = scene.objects[oi]!;
+    const [px, py, pz] = obj.position ?? [0, 0, 0];
+    const [sx, sy, sz] = obj.scale ?? [1, 1, 1];
+    const color = obj.material?.color || '#38bdf8';
+    const key = obj.id || `obj-${oi}`;
+
+    if (obj.type === 'sphere') {
+      const p = project(px, py, pz);
+      const r = Math.max(7, Math.min(34, ((sx + sy + sz) / 3) * (focal / Math.max(2, p.depth)) * 0.56));
+      spheres.push({ key, cx: p.sx, cy: p.sy, r, color, depth: p.depth });
+      continue;
+    }
+
+    const hx = Math.min(4.2, Math.max(0.2, sx / 2));
+    const hy = Math.min(3.5, Math.max(0.06, sy / 2));
+    const hz = Math.min(4.2, Math.max(0.2, sz / 2));
+
+    const v = [
+      project(px - hx, py - hy, pz - hz), // 0
+      project(px + hx, py - hy, pz - hz), // 1
+      project(px + hx, py + hy, pz - hz), // 2
+      project(px - hx, py + hy, pz - hz), // 3
+      project(px - hx, py - hy, pz + hz), // 4
+      project(px + hx, py - hy, pz + hz), // 5
+      project(px + hx, py + hy, pz + hz), // 6
+      project(px - hx, py + hy, pz + hz), // 7
+    ];
+
+    const quads: Array<{ idx: [number, number, number, number]; shade: number; name: string }> = [
+      { idx: [3, 2, 6, 7], shade: 1.08, name: 'top' },
+      { idx: [4, 5, 6, 7], shade: 0.88, name: 'front' },
+      { idx: [0, 1, 2, 3], shade: 0.72, name: 'back' },
+      { idx: [1, 5, 6, 2], shade: 0.94, name: 'right' },
+      { idx: [0, 4, 7, 3], shade: 0.66, name: 'left' },
+    ];
+
+    const isGroundPlane =
+      (sy <= 0.35 && py <= 0.15 && Math.max(sx, sz) >= 3) ||
+      /floor|ground|plane/i.test(`${obj.id ?? ''} ${obj.name ?? ''}`);
+    const depthBias = isGroundPlane ? 100 : 0;
+
+    for (const q of quads) {
+      const pts = q.idx.map((i) => v[i]!);
+      const avgDepth = pts.reduce((acc, p) => acc + p.depth, 0) / 4 + depthBias;
+      faces.push({
+        key: `${key}-${q.name}`,
+        points: pts.map((p) => `${p.sx.toFixed(1)},${p.sy.toFixed(1)}`).join(' '),
+        fill: shadeHex(color, q.shade),
+        stroke: isGroundPlane ? 'rgba(255,255,255,0.08)' : 'rgba(255,255,255,0.18)',
+        depth: avgDepth,
+      });
+    }
+  }
+
+  const drawList = [
+    ...faces.map((f) => ({ kind: 'face' as const, depth: f.depth, data: f })),
+    ...spheres.map((s) => ({ kind: 'sphere' as const, depth: s.depth, data: s })),
+  ].sort((a, b) => b.depth - a.depth);
+
+  const gridLines: Array<{ x1: number; y1: number; x2: number; y2: number; k: string }> = [];
+  for (let g = -4; g <= 4; g += 2) {
+    const a1 = project(g, 0, -4);
+    const a2 = project(g, 0, 4);
+    gridLines.push({ x1: a1.sx, y1: a1.sy, x2: a2.sx, y2: a2.sy, k: `gx-${g}` });
+    const b1 = project(-4, 0, g);
+    const b2 = project(4, 0, g);
+    gridLines.push({ x1: b1.sx, y1: b1.sy, x2: b2.sx, y2: b2.sy, k: `gz-${g}` });
+  }
 
   return (
-    <div className="pc-live-3d" style={{ background: `radial-gradient(circle at 50% 35%, color-mix(in srgb, ${scene.bg} 78%, #334155), ${scene.bg})` }}>
-      <svg viewBox="0 0 280 170" preserveAspectRatio="xMidYMid slice" className="pc-live-svg">
-        {/* Subtle isometric ground plane */}
-        <polygon
-          points={`${iso(-4, 0, -4).join(',')} ${iso(4, 0, -4).join(',')} ${iso(4, 0, 4).join(',')} ${iso(-4, 0, 4).join(',')}`}
-          fill="rgba(255,255,255,0.04)"
-          stroke="rgba(255,255,255,0.14)"
-          strokeWidth="0.9"
-        />
-        {[-2, 0, 2].map((g) => (
-          <g key={g} stroke="rgba(255,255,255,0.09)" strokeWidth="0.7">
-            <line x1={iso(g, 0, -4)[0]} y1={iso(g, 0, -4)[1]} x2={iso(g, 0, 4)[0]} y2={iso(g, 0, 4)[1]} />
-            <line x1={iso(-4, 0, g)[0]} y1={iso(-4, 0, g)[1]} x2={iso(4, 0, g)[0]} y2={iso(4, 0, g)[1]} />
-          </g>
+    <div
+      className={`pc-live-3d nodrag ${dragging ? 'is-orbiting' : ''}`}
+      style={{ background: `radial-gradient(circle at 50% 28%, color-mix(in srgb, ${scene.bg} 74%, #3b4a62), ${scene.bg})` }}
+      onPointerDown={(e) => {
+        if (e.button !== 0) return;
+        e.stopPropagation();
+        e.currentTarget.setPointerCapture(e.pointerId);
+        dragRef.current = { x: e.clientX, y: e.clientY, yaw: orbit.yaw, pitch: orbit.pitch };
+        setDragging(true);
+      }}
+      onPointerMove={(e) => {
+        if (!dragRef.current) return;
+        e.stopPropagation();
+        const dx = e.clientX - dragRef.current.x;
+        const dy = e.clientY - dragRef.current.y;
+        setOrbit({
+          yaw: dragRef.current.yaw + dx * 0.012,
+          pitch: Math.max(0.08, Math.min(1.25, dragRef.current.pitch + dy * 0.009)),
+        });
+      }}
+      onPointerUp={(e) => {
+        if (!dragRef.current) return;
+        e.stopPropagation();
+        dragRef.current = null;
+        setDragging(false);
+      }}
+    >
+      <svg viewBox="0 0 320 200" preserveAspectRatio="xMidYMid slice" className="pc-live-svg">
+        {gridLines.map((l) => (
+          <line key={l.k} x1={l.x1} y1={l.y1} x2={l.x2} y2={l.y2} stroke="rgba(255,255,255,0.11)" strokeWidth="0.8" />
         ))}
-
-        {sorted.map((obj, idx) => {
-          const [px, py, pz] = obj.position ?? [0, 0, 0];
-          const [sx, sy, sz] = obj.scale ?? [1, 1, 1];
-          const color = obj.material?.color || '#38bdf8';
-          const key = obj.id || `obj-${idx}`;
-
-          if (obj.type === 'sphere') {
-            const [cx, cy] = iso(px, py, pz);
-            const r = Math.max(6, Math.min(34, ((sx + sy + sz) / 3) * 14));
+        {drawList.map((item) => {
+          if (item.kind === 'sphere') {
+            const s = item.data;
             return (
-              <g key={key}>
-                <circle cx={cx} cy={cy} r={r} fill={color} fillOpacity="0.88" stroke="rgba(255,255,255,0.35)" strokeWidth="1" />
-                <circle cx={cx - r * 0.28} cy={cy - r * 0.28} r={r * 0.26} fill="rgba(255,255,255,0.38)" />
+              <g key={s.key}>
+                <circle cx={s.cx} cy={s.cy} r={s.r} fill={s.color} stroke="rgba(255,255,255,0.32)" strokeWidth="0.9" />
+                <circle cx={s.cx - s.r * 0.28} cy={s.cy - s.r * 0.3} r={s.r * 0.28} fill="rgba(255,255,255,0.42)" />
               </g>
             );
           }
-
-          // Isometric box projection
-          const hx = Math.min(4.2, Math.max(0.25, sx / 2));
-          const hy = Math.min(3.5, Math.max(0.08, sy / 2));
-          const hz = Math.min(4.2, Math.max(0.25, sz / 2));
-          const topPts = [
-            iso(px - hx, py + hy, pz - hz),
-            iso(px + hx, py + hy, pz - hz),
-            iso(px + hx, py + hy, pz + hz),
-            iso(px - hx, py + hy, pz + hz),
-          ].map((p) => p.join(',')).join(' ');
-          const leftPts = [
-            iso(px - hx, py + hy, pz + hz),
-            iso(px + hx, py + hy, pz + hz),
-            iso(px + hx, py - hy, pz + hz),
-            iso(px - hx, py - hy, pz + hz),
-          ].map((p) => p.join(',')).join(' ');
-          const rightPts = [
-            iso(px + hx, py + hy, pz - hz),
-            iso(px + hx, py + hy, pz + hz),
-            iso(px + hx, py - hy, pz + hz),
-            iso(px + hx, py - hy, pz - hz),
-          ].map((p) => p.join(',')).join(' ');
-
-          return (
-            <g key={key}>
-              <polygon points={leftPts} fill={color} fillOpacity="0.65" stroke="rgba(255,255,255,0.18)" strokeWidth="0.7" />
-              <polygon points={rightPts} fill={color} fillOpacity="0.82" stroke="rgba(255,255,255,0.18)" strokeWidth="0.7" />
-              <polygon points={topPts} fill={color} fillOpacity="0.96" stroke="rgba(255,255,255,0.32)" strokeWidth="0.8" />
-            </g>
-          );
+          const f = item.data;
+          return <polygon key={f.key} points={f.points} fill={f.fill} stroke={f.stroke} strokeWidth="0.7" strokeLinejoin="round" />;
         })}
       </svg>
-      <div className="pc-live-3d-tag">
-        {locale === 'zh' ? `3D · ${scene.objects.length} 物体` : `3D · ${scene.objects.length} objs`}
+      <div className="pc-live-3d-orbit-hint">
+        {locale === 'zh' ? '拖动旋转 · 双击进入' : 'Drag to orbit'}
       </div>
     </div>
   );
 };
 
-// ---------------- Docs (.md / .pidoc) Paper Preview ----------------
+// ---------------- Docs (.md / .pidoc) Editorial Paper Preview ----------------
 function extractPidocMarkdown(text: string): string {
   try {
     const json = JSON.parse(text) as { markdown?: string; content?: string; title?: string };
@@ -350,14 +485,22 @@ function extractPidocMarkdown(text: string): string {
 export const DocLivePreview: React.FC<{ text: string; isPidoc?: boolean }> = ({ text, isPidoc }) => {
   const md = useMemo(() => (isPidoc ? extractPidocMarkdown(text) : text), [text, isPidoc]);
   return (
-    <div className="pc-live-doc">
-      <MiniMarkdown text={md.slice(0, 4000)} />
+    <div className="pc-live-doc-wrap">
+      <div className="pc-live-doc nowheel">
+        <MiniMarkdown text={md.slice(0, 4000)} />
+      </div>
+      <div className="pc-doc-fade" aria-hidden="true" />
     </div>
   );
 };
 
 // ---------------- Frameless Inline Video Player ----------------
-export const VideoLivePlayer: React.FC<{ url: string; posterUrl?: string | null; onError: () => void }> = ({ url, posterUrl, onError }) => {
+export const VideoLivePlayer: React.FC<{
+  url: string;
+  posterUrl?: string | null;
+  onLoadedDimensions?: (w: number, h: number) => void;
+  onError: () => void;
+}> = ({ url, posterUrl, onLoadedDimensions, onError }) => {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [playing, setPlaying] = useState(false);
 
@@ -379,6 +522,12 @@ export const VideoLivePlayer: React.FC<{ url: string; posterUrl?: string | null;
         playsInline
         controls={playing}
         className="pc-media-bleed-el nodrag"
+        onLoadedMetadata={(e) => {
+          const v = e.currentTarget;
+          if (v.videoWidth > 0 && v.videoHeight > 0) {
+            onLoadedDimensions?.(v.videoWidth, v.videoHeight);
+          }
+        }}
         onPlay={() => setPlaying(true)}
         onPause={() => setPlaying(false)}
         onEnded={() => setPlaying(false)}
