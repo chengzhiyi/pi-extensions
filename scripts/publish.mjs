@@ -82,113 +82,196 @@ export function buildDependencyGraph(plan) {
   return graph;
 }
 
-export async function confirmPublication(item, { lookup = readPublishedPackage, wait = setTimeout, attempts = 60, intervalMs = 15000 } = {}) {
+export function parsePositiveIntEnv(value, fallback) {
+  if (value === undefined || value === null || String(value).trim() === '') return fallback;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed >= 1 ? Math.floor(parsed) : fallback;
+}
+
+export function parseNonNegativeIntEnv(value, fallback) {
+  if (value === undefined || value === null || String(value).trim() === '') return fallback;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : fallback;
+}
+
+export async function confirmPublication(item, { lookup = readPublishedPackage, wait = setTimeout, attempts = 120, intervalMs = 15000 } = {}) {
   // npm accepts a publish before asynchronous processing exposes its metadata.
-  // Poll up to 60 times, 15 seconds apart; never advance without the exact receipt.
-  for (let attempt = 0; attempt < attempts; attempt++) {
-    const current = await lookup(item.name);
-    if (matches(item, current)) return current;
-    if (attempt < attempts - 1) await wait(intervalMs);
+  // Large packages can take 20+ minutes to index; poll up to 120 times (30 min)
+  // while tolerating transient registry HTTP/network blips, never advancing without the exact receipt.
+  const totalAttempts = Number.isFinite(attempts) && attempts >= 1 ? Math.floor(attempts) : 1;
+  const delayMs = Number.isFinite(intervalMs) && intervalMs >= 0 ? Math.floor(intervalMs) : 15000;
+  let errorCount = 0;
+  let lastError = null;
+  for (let attempt = 0; attempt < totalAttempts; attempt++) {
+    try {
+      const current = await lookup(item.name);
+      if (matches(item, current)) return current;
+    } catch (error) {
+      /* Tolerate transient registry errors while waiting for async publish indexing. */
+      errorCount++;
+      lastError = error;
+      if (errorCount === 1 || errorCount % 10 === 0) {
+        console.warn(`Registry lookup error #${errorCount} while confirming ${item.name}@${item.version}: ${formatError(error)}`);
+      }
+    }
+    if (attempt < totalAttempts - 1) await wait(delayMs);
+  }
+  if (lastError) {
+    console.warn(`Giving up confirming ${item.name}@${item.version} after ${totalAttempts} attempt(s) (${errorCount} lookup error(s)); last error: ${formatError(lastError)}`);
   }
   return null;
+}
+
+/** Partition publishable items into topological waves so independent packages can confirm concurrently. */
+export function partitionPublishWaves(items, graph) {
+  const remaining = new Map(items.map(item => [item.name, item]));
+  const waves = [];
+  while (remaining.size > 0) {
+    const wave = [];
+    for (const item of items) {
+      if (!remaining.has(item.name)) continue;
+      const unmet = (graph.get(item.name) ?? []).filter(dep => remaining.has(dep));
+      if (unmet.length === 0) wave.push(item);
+    }
+    if (wave.length === 0) {
+      throw new Error(`Unable to partition publish waves due to dependency cycle among: ${[...remaining.keys()].join(', ')}`);
+    }
+    for (const item of wave) remaining.delete(item.name);
+    waves.push(wave);
+  }
+  return waves;
 }
 
 /**
  * Dependency-aware per-package isolated publication:
  * - Uninitialized packages without staging opt-in are skipped (`awaiting-first-package-setup`) and block only their dependents.
  * - Uninitialized packages with staging opt-in are staged and block only their dependents.
- * - Clear auth/OIDC errors fail fast without wasting 15 minutes polling `confirmPublication`, blocking only dependents.
+ * - Clear auth/OIDC errors fail fast without wasting 30 minutes polling `confirmPublication`, blocking only dependents.
  * - Independent packages continue publishing even when an unrelated package is skipped, staged, or fails.
+ * - When `parallelWaves` is enabled, independent packages in the same dependency wave confirm concurrently.
  */
 export async function publishInOrder(plan, publish, confirm, stage = null, options = {}) {
   const stageNewPackages = options.stageNewPackages ?? Boolean(stage);
+  const parallelWaves = Boolean(options.parallelWaves);
   const graph = buildDependencyGraph(plan);
   const published = [];
   const staged = [];
   const skipped = [];
   const failed = [];
   const blocked = new Map();
+  const publishable = plan.filter(entry => entry.publish);
 
-  for (const item of plan.filter(entry => entry.publish)) {
-    const blockedBy = (graph.get(item.name) ?? []).filter(dep => blocked.has(dep));
-    if (blockedBy.length > 0) {
-      skipped.push({
-        name: item.name,
-        version: item.version,
-        reason: 'dependency-not-published',
-        blockedBy,
-      });
-      blocked.set(item.name, 'dependency-not-published');
-      continue;
-    }
-
-    if (!item.latest) {
-      if (!stageNewPackages || !stage) {
+  const handleWave = async wave => {
+    const pendingConfirm = [];
+    for (const item of wave) {
+      const blockedBy = (graph.get(item.name) ?? []).filter(dep => blocked.has(dep));
+      if (blockedBy.length > 0) {
         skipped.push({
           name: item.name,
           version: item.version,
-          reason: 'awaiting-first-package-setup',
+          reason: 'dependency-not-published',
+          blockedBy,
         });
-        blocked.set(item.name, 'awaiting-first-package-setup');
+        blocked.set(item.name, 'dependency-not-published');
         continue;
       }
+
+      if (!item.latest) {
+        if (!stageNewPackages || !stage) {
+          skipped.push({
+            name: item.name,
+            version: item.version,
+            reason: 'awaiting-first-package-setup',
+          });
+          blocked.set(item.name, 'awaiting-first-package-setup');
+          continue;
+        }
+        try {
+          const receipt = await stage(item);
+          staged.push({
+            name: item.name,
+            version: item.version,
+            stageId: receipt?.stageId ?? null,
+            receipt,
+          });
+          blocked.set(item.name, 'awaiting-promotion');
+        } catch (error) {
+          failed.push({
+            name: item.name,
+            version: item.version,
+            error: formatError(error),
+            authError: isNonRetryableAuthError(error),
+          });
+          blocked.set(item.name, 'stage-failed');
+        }
+        continue;
+      }
+
+      let failure = null;
       try {
-        const receipt = await stage(item);
-        staged.push({
-          name: item.name,
-          version: item.version,
-          stageId: receipt?.stageId ?? null,
-          receipt,
-        });
-        blocked.set(item.name, 'awaiting-promotion');
+        await publish(item);
       } catch (error) {
+        failure = error;
+      }
+
+      const authError = failure ? isNonRetryableAuthError(failure) : false;
+      if (authError) {
         failed.push({
           name: item.name,
           version: item.version,
-          error: formatError(error),
-          authError: isNonRetryableAuthError(error),
+          error: formatError(failure),
+          authError: true,
         });
-        blocked.set(item.name, 'stage-failed');
+        blocked.set(item.name, 'publish-failed');
+        continue;
       }
-      continue;
-    }
 
-    let failure = null;
-    try {
-      await publish(item);
-    } catch (error) {
-      failure = error;
-    }
-
-    const authError = failure ? isNonRetryableAuthError(failure) : false;
-    if (authError) {
-      failed.push({
-        name: item.name,
-        version: item.version,
-        error: formatError(failure),
-        authError: true,
-      });
-      blocked.set(item.name, 'publish-failed');
-      continue;
+      pendingConfirm.push({ item, failure });
     }
 
     // A non-auth failed command can still have reached npm. Confirm before recording failure.
-    const receipt = await confirm(item);
-    if (matches(item, receipt)) {
-      published.push({
-        name: item.name,
-        version: item.version,
-        fingerprint: item.fingerprint,
-        receipt,
-      });
-    } else {
-      failed.push({
-        name: item.name,
-        version: item.version,
-        error: failure ? formatError(failure) : `Publication not confirmed for ${item.name}@${item.version}`,
-        authError: false,
-      });
-      blocked.set(item.name, 'publish-failed');
+    // Isolate per-item confirm exceptions so one unexpected error never aborts sibling confirmations or manifest sync.
+    const confirmations = await Promise.all(
+      pendingConfirm.map(async entry => {
+        try {
+          return { ...entry, receipt: await confirm(entry.item), confirmError: null };
+        } catch (confirmError) {
+          return { ...entry, receipt: null, confirmError };
+        }
+      }),
+    );
+    for (const { item, failure, receipt, confirmError } of confirmations) {
+      if (matches(item, receipt)) {
+        published.push({
+          name: item.name,
+          version: item.version,
+          fingerprint: item.fingerprint,
+          receipt,
+        });
+      } else {
+        const errorDetail = failure
+          ? formatError(failure)
+          : confirmError
+            ? formatError(confirmError)
+            : `Publication not confirmed for ${item.name}@${item.version}`;
+        failed.push({
+          name: item.name,
+          version: item.version,
+          error: errorDetail,
+          authError: false,
+        });
+        blocked.set(item.name, 'publish-failed');
+      }
+    }
+  };
+
+  if (parallelWaves) {
+    for (const wave of partitionPublishWaves(publishable, graph)) {
+      await handleWave(wave);
+    }
+  } else {
+    for (const item of publishable) {
+      await handleWave([item]);
     }
   }
 
@@ -357,17 +440,19 @@ export async function runRelease(mode, root = process.cwd()) {
     return plan;
   }
   const archives = new Map(tarballs.map(item => [item.name, item.path]));
+  const confirmAttempts = parsePositiveIntEnv(process.env.PI_PUBLISH_CONFIRM_ATTEMPTS, 120);
+  const confirmIntervalMs = parseNonNegativeIntEnv(process.env.PI_PUBLISH_CONFIRM_INTERVAL_MS, 15000);
   const result = await publishInOrder(plan, item => {
     assert(item.latest, 'New package names must use staged publication');
     const env = publicationEnvironment(item);
     console.log(`Publishing ${item.name}@${item.version}: Trusted Publishing (OIDC)`);
     runNpmPublish(root, archives.get(item.name), env);
-  }, item => confirmPublication(item), stageNewPackages ? item => {
+  }, item => confirmPublication(item, { attempts: confirmAttempts, intervalMs: confirmIntervalMs }), stageNewPackages ? item => {
     console.log(`Staging ${item.name}@${item.version}; human 2FA promotion is required before installation or dependent publishing`);
     return stageArchive(item, archives.get(item.name), { source, destination,
       runId: process.env.GITHUB_RUN_ID, runAttempt: process.env.GITHUB_RUN_ATTEMPT,
       environment: publicationEnvironment(item) });
-  } : null, { stageNewPackages });
+  } : null, { stageNewPackages, parallelWaves: true });
 
   const confirmedNames = new Set(result.published.map(entry => entry.name));
   const syncReport = await syncConfirmedManifests(root, plan, originalManifests, confirmedNames);

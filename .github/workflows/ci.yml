@@ -15,15 +15,24 @@ on:
 permissions:
   contents: read
 
+env:
+  NPM_CONFIG_AUDIT: 'false'
+  NPM_CONFIG_FUND: 'false'
+  NPM_CONFIG_UPDATE_NOTIFIER: 'false'
+
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: ${{ github.workflow }}-verify-${{ github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     outputs:
       publish_ready: ${{ steps.readiness.outputs.ready }}
     steps:
-      - uses: actions/checkout@v6
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v6
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: '24'
           cache: pnpm
@@ -46,6 +55,7 @@ jobs:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.verify.outputs.publish_ready == 'true'
     needs: verify
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     concurrency:
       group: pi-extensions-npm-publish
       cancel-in-progress: false
@@ -55,11 +65,11 @@ jobs:
     steps:
       # Read the latest main after acquiring the queue slot. Registry content
       # fingerprints include any commits accumulated while this run waited.
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: main
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v6
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: '24'
           registry-url: https://registry.npmjs.org
@@ -81,7 +91,7 @@ jobs:
           CI_STAGE_NEW_PACKAGES: ${{ github.event_name == 'workflow_dispatch' && inputs.stage_new_packages }}
       - name: Preserve exact release archives and publication or staging receipts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-${{ github.run_id }}-${{ github.run_attempt }}
           path: artifacts/release/
@@ -96,9 +106,21 @@ jobs:
           git add packages/*/package.json pnpm-lock.yaml
           if ! git diff --cached --quiet; then
             git commit -m "chore: sync npm release versions"
-            git fetch origin main
-            git rebase origin/main
-            git push origin HEAD:main
+            for attempt in 1 2 3; do
+              git fetch origin main
+              if ! git rebase origin/main; then
+                git rebase --abort || true
+                echo "::error::Failed to rebase confirmed release version sync onto origin/main; inspect artifacts/release/publication-result.json and sync versions manually."
+                exit 1
+              fi
+              if git push origin HEAD:main; then
+                break
+              fi
+              if [ "$attempt" -eq 3 ]; then
+                exit 1
+              fi
+              sleep 2
+            done
           fi
         # GITHUB_TOKEN pushes do not trigger another workflow. Fingerprints
         # also exclude version and receipt metadata to avoid release loops.
