@@ -5,9 +5,11 @@ import { join } from 'node:path';
 import test from 'node:test';
 import {
   assertStagingOptIn,
+  buildDependencyGraph,
   confirmPublication,
   formatReleaseSummary,
   isNonRetryableAuthError,
+  partitionPublishWaves,
   publicationEnvironment,
   publishInOrder,
   runRelease,
@@ -344,4 +346,87 @@ test('publishing outside the main GitHub Actions job fails before reading or cha
   process.env.GITHUB_REF = 'refs/heads/not-main';
   t.after(() => { if (previous === undefined) delete process.env.GITHUB_REF; else process.env.GITHUB_REF = previous; });
   await assert.rejects(runRelease('--publish', '/does-not-exist'), /restricted/);
+});
+
+test('confirmPublication tolerates transient registry errors and covers 25+ minute async indexing', async () => {
+  let calls = 0;
+  let elapsed = 0;
+  const result = await confirmPublication(protocolItem, {
+    lookup: async () => {
+      calls++;
+      if (calls === 1 || calls === 2) throw new Error('Registry lookup failed: HTTP 503');
+      if (elapsed < 26 * 60 * 1000) return null;
+      return receipt(protocolItem);
+    },
+    wait: async ms => { elapsed += ms; },
+  });
+  assert.deepEqual(result, receipt(protocolItem));
+  assert.equal(elapsed, 26 * 60 * 1000);
+});
+
+test('partitionPublishWaves groups independent packages by topological level and rejects cycles', () => {
+  const plan = [protocolItem, sheetsItem, videoItem, docsNewItem, docsDependentItem];
+  const graph = buildDependencyGraph(plan);
+  const waves = partitionPublishWaves(plan, graph);
+  assert.deepEqual(
+    waves.map(wave => wave.map(item => item.name)),
+    [
+      [protocolItem.name, videoItem.name],
+      [sheetsItem.name, docsNewItem.name],
+      [docsDependentItem.name],
+    ],
+  );
+  const cyclicA = { ...protocolItem, name: '@test/a', dependencies: ['@test/b'] };
+  const cyclicB = { ...videoItem, name: '@test/b', dependencies: ['@test/a'] };
+  assert.throws(() => partitionPublishWaves([cyclicA, cyclicB], buildDependencyGraph([cyclicA, cyclicB])), /cycle/i);
+});
+
+test('publishInOrder with parallelWaves confirms independent packages concurrently and still gates dependents', async () => {
+  const events = [];
+  let inFlightConfirms = 0;
+  let maxConcurrentConfirms = 0;
+  const pluginA = { ...sheetsItem, name: '@chengzhiyi/pi-3d', dependencyVersions: { '@chengzhiyi/pi-web-protocol': '0.3.1' } };
+  const pluginB = { ...sheetsItem, name: '@chengzhiyi/pi-sheets', dependencyVersions: { '@chengzhiyi/pi-web-protocol': '0.3.1' } };
+
+  const result = await publishInOrder(
+    [protocolItem, pluginA, pluginB, videoItem],
+    item => { events.push(`publish:${item.name}`); },
+    async item => {
+      events.push(`confirm-start:${item.name}`);
+      inFlightConfirms++;
+      maxConcurrentConfirms = Math.max(maxConcurrentConfirms, inFlightConfirms);
+      await new Promise(resolve => globalThis.setTimeout(resolve, 15));
+      inFlightConfirms--;
+      events.push(`confirm-end:${item.name}`);
+      return receipt(item);
+    },
+    null,
+    { parallelWaves: true },
+  );
+
+  assert.equal(result.status, 'published');
+  assert.deepEqual(result.published.map(p => p.name), [protocolItem.name, videoItem.name, pluginA.name, pluginB.name]);
+  assert.equal(maxConcurrentConfirms, 2, 'independent packages in the same wave must confirm concurrently');
+  const protocolConfirmedIdx = events.indexOf(`confirm-end:${protocolItem.name}`);
+  assert.ok(protocolConfirmedIdx < events.indexOf(`publish:${pluginA.name}`), 'wave 1 dependent must wait for wave 0 confirmation');
+  assert.ok(protocolConfirmedIdx < events.indexOf(`publish:${pluginB.name}`), 'wave 1 dependent must wait for wave 0 confirmation');
+});
+
+test('publishInOrder with parallelWaves isolates Wave 0 failures so independent siblings still publish while dependents skip', async () => {
+  const result = await publishInOrder(
+    [protocolItem, videoItem, sheetsItem, docsNewItem],
+    item => {
+      if (item.name === protocolItem.name) throw new Error('E403 OIDC failed');
+    },
+    item => receipt(item),
+    null,
+    { parallelWaves: true, stageNewPackages: false },
+  );
+  assert.equal(result.status, 'partial-failure');
+  assert.deepEqual(result.published.map(p => p.name), [videoItem.name]);
+  assert.deepEqual(result.failed.map(f => f.name), [protocolItem.name]);
+  assert.deepEqual(result.skipped.map(s => [s.name, s.reason, s.blockedBy]), [
+    [sheetsItem.name, 'dependency-not-published', [protocolItem.name]],
+    [docsNewItem.name, 'dependency-not-published', [protocolItem.name]],
+  ]);
 });
