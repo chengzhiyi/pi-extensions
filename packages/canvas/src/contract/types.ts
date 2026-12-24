@@ -49,6 +49,13 @@ export interface PiCanvasProposal {
   nextColor?: string;
 }
 
+export interface PiCanvasTouchPin {
+  id: string;
+  xPct: number;
+  yPct: number;
+  note: string;
+}
+
 export interface PiCanvasNodeMeta {
   title?: string;
   role?: PiCanvasNodeRole;
@@ -58,6 +65,10 @@ export interface PiCanvasNodeMeta {
   runState?: PiCanvasRunState;
   poster?: string;
   proposal?: PiCanvasProposal;
+  /** Lovart-style Touch Edit visual coordinate pins on media/visual nodes. */
+  pins?: PiCanvasTouchPin[];
+  /** Explicit media kind for empty/unpopulated Image/Video/Audio creation nodes. */
+  mediaKind?: 'image' | 'video' | 'audio';
   /** Generic workflow & asset orchestration fields (v2). */
   pluginHint?: string;
   runMode?: PiCanvasRunMode;
@@ -318,6 +329,7 @@ export function normalizeNodeMeta(raw: unknown): PiCanvasNodeMeta | undefined {
   if (typeof raw.prompt === 'string' && raw.prompt.trim()) meta.prompt = raw.prompt.slice(0, 4000);
   if (typeof raw.runState === 'string' && VALID_RUN_STATES.has(raw.runState as PiCanvasRunState)) meta.runState = raw.runState as PiCanvasRunState;
   if (typeof raw.poster === 'string' && raw.poster.trim()) meta.poster = raw.poster.trim().slice(0, 1024);
+  if (raw.mediaKind === 'image' || raw.mediaKind === 'video' || raw.mediaKind === 'audio') meta.mediaKind = raw.mediaKind;
   if (typeof raw.pluginHint === 'string' && raw.pluginHint.trim()) meta.pluginHint = raw.pluginHint.trim().slice(0, 160);
   if (typeof raw.runMode === 'string' && VALID_RUN_MODES.has(raw.runMode as PiCanvasRunMode)) meta.runMode = raw.runMode as PiCanvasRunMode;
   if (isRecord(raw.jobSpec) && typeof raw.jobSpec.pluginId === 'string' && raw.jobSpec.pluginId.trim() && typeof raw.jobSpec.action === 'string' && raw.jobSpec.action.trim()) {
@@ -338,6 +350,23 @@ export function normalizeNodeMeta(raw: unknown): PiCanvasNodeMeta | undefined {
   if (isRecord(raw.templateMeta)) meta.templateMeta = raw.templateMeta;
   const proposal = normalizeProposal(raw.proposal);
   if (proposal) meta.proposal = proposal;
+  if (Array.isArray(raw.pins)) {
+    const pins: PiCanvasTouchPin[] = [];
+    for (const item of raw.pins) {
+      if (!isRecord(item)) continue;
+      const xPct = typeof item.xPct === 'number' && Number.isFinite(item.xPct) ? Math.min(99, Math.max(1, Math.round(item.xPct * 10) / 10)) : null;
+      const yPct = typeof item.yPct === 'number' && Number.isFinite(item.yPct) ? Math.min(99, Math.max(1, Math.round(item.yPct * 10) / 10)) : null;
+      if (xPct === null || yPct === null) continue;
+      pins.push({
+        id: sanitizeId(item.id, 'pin'),
+        xPct,
+        yPct,
+        note: typeof item.note === 'string' ? item.note.trim().slice(0, 600) : '',
+      });
+      if (pins.length >= 24) break;
+    }
+    if (pins.length) meta.pins = pins;
+  }
   if (typeof raw.gate === 'number' && VALID_GATES.has(raw.gate as PiCanvasGate)) meta.gate = raw.gate as PiCanvasGate;
   const gateReview = normalizeGateReview(raw.gateReview);
   if (gateReview) meta.gateReview = gateReview;
@@ -364,7 +393,7 @@ export function normalizeNode(raw: unknown, fallbackIndex = 0): CanvasNode {
     x: finiteNumber(raw.x, fallbackIndex * 40),
     y: finiteNumber(raw.y, fallbackIndex * 40),
     width: finiteNumber(raw.width, defaultW, 140, 4000),
-    height: finiteNumber(raw.height, defaultH, 72, 4000),
+    height: finiteNumber(raw.height, defaultH, 54, 4000),
     ...(normalizeColor(raw.color) ? { color: normalizeColor(raw.color) } : {}),
   };
   const meta = normalizeNodeMeta(raw['x-pi']);

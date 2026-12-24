@@ -203,16 +203,12 @@ export function applyThemeTokens(mount: ExtendedMount | null) {
   root.style.setProperty('--pc-safe-right', px(insets?.right));
   root.style.setProperty('--pc-safe-bottom', px(insets?.bottom));
   root.style.setProperty('--pc-safe-left', px(insets?.left));
+  // Preserve studio canvas contrast & crisp interactive accent (avoid host flat #fff bg / pure #111 black selection borders)
   const p = mount?.palette;
   if (!p) return;
-  if (p.background) root.style.setProperty('--pc-bg', p.background);
   if (p.surface) root.style.setProperty('--pc-surface', p.surface);
   if (p.text) root.style.setProperty('--pc-text', p.text);
   if (p.muted) root.style.setProperty('--pc-muted', p.muted);
-  if (p.border) root.style.setProperty('--pc-border', p.border);
-  if (p.hover) root.style.setProperty('--pc-hover', p.hover);
-  if (p.accent) root.style.setProperty('--pc-accent', p.accent);
-  if (p.accentText) root.style.setProperty('--pc-accent-text', p.accentText);
   if (p.danger) root.style.setProperty('--pc-danger', p.danger);
 }
 

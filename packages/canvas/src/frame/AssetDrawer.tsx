@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import type { WorkspaceAssetSnapshot, WorkspaceAssetView } from '@chengzhiyi/pi-web-protocol';
+import { IconClose, IconPin } from './icons.tsx';
 
 export const ASSET_DRAG_MIME = 'application/x-pi-workspace-asset';
 
@@ -125,7 +126,7 @@ export const AssetDrawer: React.FC<AssetDrawerProps> = ({
             ↻
           </button>
           <button type="button" className="pc-icon-btn" onClick={onClose} title={zh ? '关闭' : 'Close'}>
-            ✕
+            <IconClose size={14} />
           </button>
         </div>
       </div>
@@ -204,7 +205,7 @@ export const AssetDrawer: React.FC<AssetDrawerProps> = ({
                       onInsertAssetRef(asset, 'pinned');
                     }}
                   >
-                    📌
+                    <IconPin size={12} />
                   </button>
                 </div>
               </div>
@@ -232,7 +233,7 @@ export const SnapshotsPopover: React.FC<SnapshotsPopoverProps> = ({
     <aside className="pc-float-panel pc-snap-popover" data-testid="workspace-snapshots-popover">
       <div className="pc-float-head">
         <span className="pc-float-title">{zh ? '历史快照' : 'Snapshots'}</span>
-        <button type="button" className="pc-icon-btn" onClick={onClose}>✕</button>
+        <button type="button" className="pc-icon-btn" onClick={onClose}><IconClose size={14} /></button>
       </div>
       <div className="pc-snap-body">
         <div className="pc-snap-form">
