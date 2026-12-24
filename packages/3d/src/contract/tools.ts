@@ -102,6 +102,10 @@ export function scene3dTools(): HostedToolDescriptor[] {
             type: 'object',
             description: 'Declarative acting repertoires, cueSheet, and bipedal locomotionRoutes (`{ repertoires?, cueSheet?, locomotionRoutes? }`). Pass `null` to clear.',
           },
+          updateAnimation: {
+            type: 'object',
+            description: 'Optional versioned character animation contract (`{ version: 1, space, timebase, rigs, clips?, contacts? }`). Pass `null` to clear.',
+          },
           updateCameraRules: {
             type: 'object',
             description: 'Declarative framing/containment QA rules (`{ keepScreenVisible?, stayInsideScreen?, minScreenMargin?, minSubtitleMargin?, maxScreenWidthFraction? }`).',

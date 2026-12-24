@@ -4,6 +4,7 @@
  * camera poses or object transforms; conflicts are surfaced as a reviewable candidate.
  */
 import { normalizeActingConfig, normalizeCharacterProfile } from './acting.ts';
+import { normalizeAnimationSpec } from './animation.ts';
 import {
   normalizeAmbientMotion,
   normalizeAudioRef,
@@ -274,6 +275,19 @@ export function applyScenePatch(
     mergeActing(applied);
     mergeActing(proposed);
     appliedSummary.push('updated acting config');
+  }
+
+  if (patch.updateAnimation !== undefined) {
+    const mergeAnimation = (target: Scene3DDocument) => {
+      if (patch.updateAnimation === null) {
+        target.animation = undefined;
+      } else {
+        target.animation = normalizeAnimationSpec(patch.updateAnimation);
+      }
+    };
+    mergeAnimation(applied);
+    mergeAnimation(proposed);
+    appliedSummary.push('updated animation contract');
   }
 
   if (patch.updateCameraRules !== undefined) {

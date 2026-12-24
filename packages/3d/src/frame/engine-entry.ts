@@ -89,6 +89,46 @@ export {
 } from '../contract/acting.ts';
 
 export {
+  ANIMATION_CONTRACT_VERSION,
+  evaluateCharacterAnimationAt,
+  LENGTH_UNIT_TO_METERS,
+  normalizeAnimationSpec,
+  resolveSampleTime,
+  SUPPORTED_SCENE_SCHEMA,
+  VALID_ANIMATION_LENGTH_UNITS,
+  validateSceneAnimation,
+  type AnimationCapabilityGap,
+  type AnimationClipSpec,
+  type AnimationDiagnostic,
+  type AnimationDiagnosticCode,
+  type AnimationLengthUnit,
+  type AnimationRootMotionMode,
+  type AnimationSampleRequest,
+  type AnimationSpaceSpec,
+  type AnimationTimebaseSpec,
+  type BipedSemanticSlot,
+  type CharacterRigDefinition,
+  type ContactIntentKind,
+  type ContactIntentSpec,
+  type ContactPhase,
+  type EvaluatedAnimationFrame,
+  type EvaluatedContactState,
+  type EvaluatedIkStageTrace,
+  type EvaluatedJointPose,
+  type EvaluatedRigAnimation,
+  type EvaluatedStageSnapshot,
+  type RigJointDefinition,
+  type Scene3DAnimationSpec,
+} from '../contract/animation.ts';
+
+export {
+  createInvalidAnimationFixture,
+  createNeutralBipedContactScene,
+  NEUTRAL_BIPED_PROPORTIONS,
+  type NeutralBipedProportionId,
+} from '../contract/animation-samples.ts';
+
+export {
   displayLocalToScreenPixel,
   displayLocalToWorld,
   DisplaySurfaceRuntime,
