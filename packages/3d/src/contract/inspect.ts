@@ -2,6 +2,7 @@
  * Pure deterministic world-space inspector & spatial QA evaluator for `.pi3d` scenes.
  * Runs identically in Node.js (hosted runtime) and browser without requiring WebGL or Three.js.
  */
+import type { EvaluatedAnimationFrame } from './animation.ts';
 import { evaluateSceneAt } from './timeline.ts';
 import type {
   NormalizeSceneDiagnostics,
@@ -136,6 +137,8 @@ export interface InspectedFrameSnapshot {
   };
   screenChecks: ScreenVisibilityCheck[];
   qaIssues: SpatialQAIssue[];
+  /** Optional evaluated character animation snapshot when `doc.animation` is configured. */
+  animation?: EvaluatedAnimationFrame;
 }
 
 export interface WorldInspectionReport {
@@ -1164,6 +1167,7 @@ export function inspectWorldFrame(
     },
     screenChecks,
     qaIssues,
+    ...(evaluated.animation ? { animation: evaluated.animation } : {}),
   };
 }
 

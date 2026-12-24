@@ -8,6 +8,11 @@ import {
   type CharacterProfile,
   type Scene3DActingConfig,
 } from './acting.ts';
+import {
+  normalizeAnimationSpec,
+  SUPPORTED_SCENE_SCHEMA,
+  type Scene3DAnimationSpec,
+} from './animation.ts';
 import { isSafeSceneAssetRef } from './paths.ts';
 
 export type Vec3 = [number, number, number];
@@ -717,6 +722,7 @@ export interface Scene3DDocument {
   constraints?: Scene3DConstraint[];
   characters?: CharacterProfile[];
   acting?: Scene3DActingConfig;
+  animation?: Scene3DAnimationSpec;
   cameraRules?: Scene3DCameraRules;
   lights: Scene3DLight[];
   objects: Scene3DObject[];
@@ -813,6 +819,7 @@ export interface Scene3DPatchInput {
   upsertCharacters?: CharacterProfile[];
   removeCharacterIds?: string[];
   updateActing?: Partial<Scene3DActingConfig> | null;
+  updateAnimation?: Scene3DAnimationSpec | null;
   updateCameraRules?: Partial<Scene3DCameraRules> | null;
   updateEnvironment?: Partial<Omit<Scene3DEnvironment, 'floor'>> & {
     floor?: Partial<Scene3DEnvironment['floor']>;
@@ -2229,7 +2236,11 @@ export function normalizeSceneWithDiagnostics(raw: unknown, options: NormalizeSc
     }
   }
   const acting = normalizeActingConfig(input.acting);
+  const animation = normalizeAnimationSpec(input.animation, warnings);
   const cameraRules = normalizeCameraRules(input.cameraRules);
+  if ('schema' in input && input.schema !== undefined && input.schema !== SUPPORTED_SCENE_SCHEMA) {
+    warnings.push(`Unsupported scene schema "${String(input.schema)}"; expected "${SUPPORTED_SCENE_SCHEMA}".`);
+  }
 
   let lights: Scene3DLight[];
   if (Array.isArray(input.lights) && input.lights.length > 0) {
@@ -2385,6 +2396,7 @@ export function normalizeSceneWithDiagnostics(raw: unknown, options: NormalizeSc
     ...(constraints.length > 0 ? { constraints } : {}),
     ...(characters.length > 0 ? { characters } : {}),
     ...(acting ? { acting } : {}),
+    ...(animation ? { animation } : {}),
     ...(cameraRules ? { cameraRules } : {}),
     lights,
     objects,

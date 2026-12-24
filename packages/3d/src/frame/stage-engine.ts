@@ -27,7 +27,14 @@ import {
   type Quat,
   type SpringSampleInput,
 } from '../contract/rig.ts';
-import { applyEasing, evaluateClipTracksAt, evaluateGlbClipTime, evaluateSceneAt, type EvaluatedSceneFrame } from '../contract/timeline.ts';
+import {
+  applyEasing,
+  evaluateClipTracksAt,
+  evaluateGlbClipTime,
+  evaluateSceneAt,
+  evaluateSceneBaseAt,
+  type EvaluatedSceneFrame,
+} from '../contract/timeline.ts';
 import type {
   EnvironmentPreset,
   RenderQualityPreset,
@@ -1235,6 +1242,21 @@ export class Stage3DEngine {
       target: [round3(this.orbit.target.x), round3(this.orbit.target.y), round3(this.orbit.target.z)],
       fov: round3(this.camera.fov),
     };
+  }
+
+  /** Read live Three.js world-space positions for scene objects (used for preview/headless parity verification). */
+  getObjectWorldPositions(objectIds?: readonly string[]): Record<string, Vec3> {
+    this.contentGroup.updateMatrixWorld(true);
+    const ids = objectIds && objectIds.length > 0 ? objectIds : [...this.objectMap.keys()];
+    const out: Record<string, Vec3> = {};
+    const v = new THREE.Vector3();
+    for (const id of ids) {
+      const node = this.objectMap.get(id);
+      if (!node) continue;
+      node.getWorldPosition(v);
+      out[id] = [v.x, v.y, v.z];
+    }
+    return out;
   }
 
   setSceneWorkspacePath(path: string | null) {
@@ -2848,7 +2870,7 @@ export class Stage3DEngine {
       if (!node) continue;
       const { objectId } = splitTargetId(c.targetId);
       const traj = getOrComputeSpringTrajectory(doc, c, (t): SpringSampleInput => {
-        const ev = evaluateSceneAt(doc, t);
+        const ev = evaluateSceneBaseAt(doc, t);
         const tr = ev.objects[objectId];
         return tr ? { position: tr.position, rotation: tr.rotation } : { position: [0, 0, 0], rotation: [0, 0, 0] };
       });

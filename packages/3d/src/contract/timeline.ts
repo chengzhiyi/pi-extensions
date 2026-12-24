@@ -11,11 +11,18 @@ import {
   type EvaluatedActingActorState,
 } from './acting.ts';
 import {
+  evaluateCharacterAnimationAt,
+  LENGTH_UNIT_TO_METERS,
+  type EvaluatedAnimationFrame,
+} from './animation.ts';
+import {
   clamp,
+  computeWorldPoses,
   evaluateAutoBlink,
   evaluateEventEnvelope,
   hashSeed,
   solveSceneObjectConstraints,
+  vec3Scale,
   type SpringSampleInput,
 } from './rig.ts';
 import type {
@@ -78,6 +85,8 @@ export interface EvaluatedSceneFrame {
   typingProgress: Record<string, number>;
   /** Evaluated declarative character acting & bipedal locomotion states keyed by objectId. */
   acting: Record<string, EvaluatedActingActorState>;
+  /** Evaluated versioned character animation pipeline frame (present only when `scene.animation` is configured). */
+  animation?: EvaluatedAnimationFrame;
 }
 
 /**
@@ -970,6 +979,38 @@ function evaluateSceneCore(
     }
   }
 
+  // Pass 5c: Evaluate versioned character animation pipeline (`scene.animation`, Stages 0 -> 1 -> 2)
+  let animationFrame: EvaluatedAnimationFrame | undefined;
+  if (!skipConstraints && scene.animation) {
+    const unitScale = LENGTH_UNIT_TO_METERS[scene.animation.space?.lengthUnit] ?? 1;
+    const prePoses = computeWorldPoses(scene.objects, objects);
+    const preTargetsM: Record<string, Vec3> = {};
+    for (const [objId, pose] of prePoses) {
+      preTargetsM[objId] = vec3Scale(pose.position, unitScale);
+    }
+    animationFrame = evaluateCharacterAnimationAt(
+      scene,
+      {
+        timeSec: time,
+        fps: scene.animation.timebase?.fps ?? scene.timeline.fps,
+        traceStages: false,
+      },
+      preTargetsM,
+    );
+    if (animationFrame.ok && animationFrame.unitScaleToMeters > 0) {
+      const invScale = 1 / animationFrame.unitScaleToMeters;
+      for (const rigEval of Object.values(animationFrame.rigs)) {
+        for (const joint of Object.values(rigEval.joints)) {
+          if (!joint.sceneObjectId) continue;
+          const tr = objects[joint.sceneObjectId];
+          if (!tr) continue;
+          tr.position = vec3Scale(joint.localPositionM, invScale);
+          tr.rotation = [joint.localRotation[0], joint.localRotation[1], joint.localRotation[2]];
+        }
+      }
+    }
+  }
+
   // Pass 6: Solve deterministic scene-object constraints (`spring`, `lookAt`, `twoBoneIk`)
   if (!skipConstraints && scene.constraints && scene.constraints.length > 0) {
     const sampleDrive = (objectId: string, t: number): SpringSampleInput => {
@@ -994,7 +1035,12 @@ function evaluateSceneCore(
     displayTimeOfDay,
     typingProgress,
     acting,
+    ...(animationFrame ? { animation: animationFrame } : {}),
   };
+}
+
+export function evaluateSceneBaseAt(scene: Scene3DDocument, rawTime: number): EvaluatedSceneFrame {
+  return evaluateSceneCore(scene, rawTime, true);
 }
 
 export function evaluateSceneAt(scene: Scene3DDocument, rawTime: number): EvaluatedSceneFrame {
