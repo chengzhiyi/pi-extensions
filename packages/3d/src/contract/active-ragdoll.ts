@@ -1,4 +1,4 @@
-// Active ragdoll controller built on PhysicalRigInstance (#49) + Joint Motors (#50) + Motion QA (#38).
+// Active ragdoll controller built on PhysicalRigInstance + Joint Motors + Motion QA.
 // Supports passive, active, and partial per-joint weighted driving with separated root support,
 // continuous mode transitions, lateral push response, and honest dual trajectory outputs
 // (raw dynamic body states + mapped render poses; never masks instability with animation overwrites).

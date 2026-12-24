@@ -1,5 +1,5 @@
-// Declarative performance sequence planner & deterministic validator (#62).
-// Composes versioned motion assets (#44), reversible emotion overlays (#60), and paired contact (#61)
+// Declarative performance sequence planner & deterministic validator.
+// Composes versioned motion assets, reversible emotion overlays, and paired contact
 // into 4 ordered checkable beats (approach -> notice -> hesitate -> handover) constrained strictly to
 // declared local assets (no invented capabilities, no external model service, no host modifications).
 
@@ -83,7 +83,7 @@ export interface SequencePreviewBeatEvent {
   endFrame: number;
   summary: string;
   previewFramesCount: number;
-  /** Anonymous visual-only beat cue suitable for #41 blind-review packets (zero script/intent leak!). */
+  /** Anonymous visual-only beat cue suitable for blind-review packets (zero script/intent leak!). */
   anonymousVisualBeat: string;
 }
 
@@ -274,7 +274,7 @@ export function evaluateSequencePlan(
       locked: Boolean(b.locked),
     });
 
-    // Generate lightweight deterministic preview telemetry reusing #60 and #61!
+    // Generate lightweight deterministic preview telemetry reusing acting-intent and paired-contact modules.
     let previewFramesCount = Math.max(1, endFrame - startFrame);
     if (b.emotionIntent) {
       const base = createNeutralApproachBaseTrajectory(previewFramesCount, fps);

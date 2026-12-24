@@ -186,7 +186,7 @@ test('shared texture invalidates all referencing shots; transitions, cancel, cac
     assert.equal(noCkpt.simulationRestartMode, 'full_recompute_from_start');
     assert.equal(noCkpt.simulationRecomputedFrames, 1125);
 
-    // 6. Verify #59 baked physics trajectory reader in pi-video
+    // 6. Verify baked physics trajectory reader in pi-video
     const frames = [{ frame: 0, timeSec: 0, simStepCount: 0, bodies: {}, joints: {} }];
     const checkpoints = [];
     const invalidationBoundary = { inputDigest: 'abc', cameraIndependent: true };

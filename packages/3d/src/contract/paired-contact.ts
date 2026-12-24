@@ -1,5 +1,5 @@
-// Two-character handshake & light-object handover contact coordinator (#61).
-// Reuses hand-contact (#55) and rigid 2-Bone IK across two different-height neutral bipeds.
+// Two-character handshake & light-object handover contact coordinator.
+// Reuses hand-contact and rigid 2-Bone IK across two different-height neutral bipeds.
 // Enforces opposing palm normals (not fist-bump!), <= 1 cm steady grip gap, single active prop owner
 // or explicit bounded two-hand transition with <= 1 cm handover continuity, and safe exit on failure.
 

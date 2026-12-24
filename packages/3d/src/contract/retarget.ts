@@ -1,5 +1,5 @@
 // Semantic biped retargeter with bind-pose alignment, root scaling, manual override table,
-// rigid 2-Bone IK contact preservation, and direct Motion QA (#38) verification (#57).
+// rigid 2-Bone IK contact preservation, and direct Motion QA verification.
 // Never mutates or stretches source/target bone lengths.
 
 import type { Vec3 } from './types.ts';

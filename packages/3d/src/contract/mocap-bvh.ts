@@ -1,4 +1,4 @@
-// Zero-network local BVH mocap parser, validator, unit/up-axis converter, and scene clip importer (#56).
+// Zero-network local BVH mocap parser, validator, unit/up-axis converter, and scene clip importer.
 // Preserves source skeleton hierarchy, arbitrary Euler rotation orders (ZXY, XYZ, YXZ, etc.),
 // source timebase, and root motion (worldRoot vs inPlace). Never mutates source BVH input.
 

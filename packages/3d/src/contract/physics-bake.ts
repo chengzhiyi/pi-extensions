@@ -1,7 +1,7 @@
 // Deterministic immutable physics trajectory baker, SHA-256 invalidation boundary,
-// backend-free O(1) random-access reader, and crash-safe atomic cache persistence (#59).
+// backend-free O(1) random-access reader, and crash-safe atomic cache persistence.
 // Bridges @chengzhiyi/pi-3d fixed-step physics & physical rigs cleanly into @chengzhiyi/pi-video
-// multi-worker headless rendering & #40 incremental render impact planning.
+// multi-worker headless rendering & incremental render impact planning.
 
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';

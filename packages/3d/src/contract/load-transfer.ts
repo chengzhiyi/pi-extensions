@@ -1,5 +1,5 @@
 // Bidirectional load transfer (two-handed lift, hold, short loaded carry, set-down, controlled release & overload failure).
-// Built on PhysicsWorldHandle (#43), Locomotion V2 (#52), rigid 2-Bone IK, and Motion QA (#38).
+// Built on PhysicsWorldHandle, Locomotion V2, rigid 2-Bone IK, and Motion QA.
 // Explicitly logs driveMode ('bidirectional_force' vs 'unidirectional_kinematic') so scripts never double-drive physics.
 
 import type { Vec3 } from './types.ts';

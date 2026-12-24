@@ -1,6 +1,6 @@
 // Balance-aware flat-ground bipedal locomotion (start, walk, jog, turn, hard-stop)
 // with heel-to-toe roll, zero bone stretch (rigid 2-Bone IK), <= 1% leg-length flat-stance drift,
-// and direct integration with Motion QA (#38) and Support/Balance (#42).
+// and direct integration with Motion QA and Support/Balance.
 
 import type { Vec3 } from './types.ts';
 import type { CharacterRigDefinition } from './animation.ts';

@@ -1,6 +1,6 @@
-// Review take selection, #37 generic host selection-reference bridge,
+// Review take selection, generic host selection-reference bridge,
 // dual-version synchronized playback (1x/0.5x/step/loop), partial shot candidate accept & undo,
-// stale-baseline conflict guard, and frame-aligned diagnostic overlay resolver (#39).
+// stale-baseline conflict guard, and frame-aligned diagnostic overlay resolver.
 // Zero runtime dependencies.
 
 import { createHash } from 'node:crypto';
@@ -101,7 +101,7 @@ export async function loadReviewSession(filePath) {
 }
 
 /**
- * Produces the exact `#37` host `attachSelectionRef` RPC payload (100% opaque locator).
+ * Produces the exact host `attachSelectionRef` RPC payload (100% opaque locator).
  */
 export function buildHostSelectionReferencePayload(session, selectionId, draftText = '') {
   const sel = session.selections.find((x) => x.selectionId === selectionId);
@@ -129,7 +129,7 @@ export function buildHostSelectionReferencePayload(session, selectionId, draftTe
 }
 
 /**
- * Handles the exact `#37` host `restoreSelection` RPC back into pi-video.
+ * Handles the exact host `restoreSelection` RPC back into pi-video.
  * Refuses silent relocation when version changed or selection locator is invalid!
  */
 export function handleHostRestoreSelection(session, restoreRequest) {

@@ -18,7 +18,7 @@ import {
   undoPartialAccept,
 } from '../src/server/review-take.js';
 
-test('persists [19.4, 27.4) selection, hand bounding box, locks & annotations across reopen and bridges #37 host selection ref/restore', async () => {
+test('persists [19.4, 27.4) selection, hand bounding box, locks & annotations across reopen and bridges host selection ref/restore', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'pivideo-review-'));
   const filePath = join(dir, 'review-session.json');
   try {
@@ -45,7 +45,7 @@ test('persists [19.4, 27.4) selection, hand bounding box, locks & annotations ac
     const reopened = await loadReviewSession(filePath);
     assert.deepEqual(reopened, session);
 
-    // Build exact #37 host attachSelectionRef payload
+    // Build exact host attachSelectionRef payload
     const hostPayload = buildHostSelectionReferencePayload(reopened, 'sel_hand_grip');
     assert.equal(hostPayload.workspacePath, 'films/demo/project.json');
     assert.equal(hostPayload.resourceVersion, 'rev-10');

@@ -1,4 +1,4 @@
-// Reversible, editable emotion-intent performance overlay layer (#60).
+// Reversible, editable emotion-intent performance overlay layer.
 // Reuses acting.ts cue envelopes & gaze controls with replaceable style profiles (zero hardcoded character styles).
 // Preserves locked timestamps, foot supports, and active grasp contacts strictly invariant;
 // intensity = 0 or disabled restores bit-exact base trajectory; degrades gracefully when facial channels are absent.

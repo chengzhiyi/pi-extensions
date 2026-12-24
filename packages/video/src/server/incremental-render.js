@@ -1,5 +1,5 @@
 // Deterministic shot/frame dependency analyzer, incremental render planner,
-// crash-safe atomic frame cache, and #59 baked physics trajectory reader for @chengzhiyi/pi-video.
+// crash-safe atomic frame cache, and baked physics trajectory reader for @chengzhiyi/pi-video.
 // Zero runtime dependencies. Guarantees lossless parity against clean full renders and
 // conservative range expansion whenever shared assets, transitions, or stateful boundaries apply.
 
@@ -27,7 +27,7 @@ async function writeAtomic(targetPath, data) {
 }
 
 /**
- * Backend-free verified reader for `@chengzhiyi/pi-3d` baked physics trajectories (`#59` bridge).
+ * Backend-free verified reader for `@chengzhiyi/pi-3d` baked physics trajectories.
  * Verifies schema and content SHA-256 so multi-worker `pi-video` renderers never read torn/corrupt bakes.
  */
 export async function readBakedPhysicsTrajectoryForVideo(filePath) {

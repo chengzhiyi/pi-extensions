@@ -128,6 +128,24 @@ export {
   type NeutralBipedProportionId,
 } from '../contract/animation-samples.ts';
 
+export * from '../contract/motion-qa.ts';
+export * from '../contract/physics-runtime.ts';
+export * from '../contract/physical-rig.ts';
+export * from '../contract/joint-motors.ts';
+export * from '../contract/active-ragdoll.ts';
+export * from '../contract/body-balance.ts';
+export * from '../contract/locomotion-v2.ts';
+export * from '../contract/load-transfer.ts';
+export * from '../contract/fall-recover.ts';
+export * from '../contract/hand-contact.ts';
+export * from '../contract/mocap-bvh.ts';
+export * from '../contract/retarget.ts';
+export * from '../contract/motion-assets.ts';
+export * from '../contract/motion-repair.ts';
+export * from '../contract/acting-intent.ts';
+export * from '../contract/paired-contact.ts';
+export * from '../contract/sequence-plan.ts';
+
 export {
   displayLocalToScreenPixel,
   displayLocalToWorld,

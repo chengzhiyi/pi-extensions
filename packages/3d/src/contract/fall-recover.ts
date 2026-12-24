@@ -1,6 +1,6 @@
 // Contact-gated destabilization, backward sit-fall, palm-heel brace, leg tuck,
-// forward CoM shift, hand unload, and stable standing recovery controller (#54).
-// Built on PhysicsWorldHandle (#43) and Balance/Support (#42).
+// forward CoM shift, hand unload, and stable standing recovery controller.
+// Built on PhysicsWorldHandle and Balance/Support.
 // Transitions are driven strictly by REAL sampled contact & state evidence (never timetable-only!),
 // zero root teleports, explicit blocked/timeout termination when support is removed or joints locked.
 

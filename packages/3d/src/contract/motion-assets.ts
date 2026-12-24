@@ -1,4 +1,4 @@
-// Cross-project portable versioned motion assets built directly on semantic retargeting (#57).
+// Cross-project portable versioned motion assets built directly on semantic retargeting.
 // Guarantees strictly relative paths (zero machine absolute paths), SHA-256 content addressing,
 // disconnected-project portability, instance isolation, explicit version upgrade & bit-exact rollback.
 
@@ -341,7 +341,7 @@ export class LocalMotionAssetLibrary {
     return { ok: true, entry, source: JSON.parse(raw) as RetargetSourceClipInput };
   }
 
-  /** Instantiate an asset onto a target rig by delegating directly to #57 `retargetMotionClip`. */
+  /** Instantiate an asset onto a target rig by delegating directly to `retargetMotionClip`. */
   instantiateAsset(params: {
     instanceId: string;
     assetId: string;

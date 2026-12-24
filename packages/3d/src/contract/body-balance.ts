@@ -1,5 +1,5 @@
 // Center-of-Mass (CoM), Support Polygon, Dynamic Capture Point (XCoM),
-// and bounded closed-loop active balance feedback controller built on Active Ragdoll (#51).
+// and bounded closed-loop active balance feedback controller built on Active Ragdoll.
 // Zero DOM / Three.js dependencies. Strictly separates geometric CoM estimation from dynamic response,
 // never applies static support rules during airborne states, and preserves legacy no-feedback mode.
 

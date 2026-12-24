@@ -1,4 +1,4 @@
-// Bounded local motion repair candidate generator & auto re-check loop built on Motion QA (#38).
+// Bounded local motion repair candidate generator & auto re-check loop built on Motion QA.
 // Fixes support-foot slip and hold-grasp detachment strictly within allowed frame/channel bounds
 // on an isolated copy, under invariant thresholds/coverage/contact intent (never cheats thresholds!).
 // Supports max-2-round bounded stop, unreachable detection without bone stretch, stale-version guard,
