@@ -40,7 +40,8 @@
       "workspace.assets",
       "browser.frames",
       "browser.media",
-      "tool.images"
+      "tool.images",
+      "selection.references"
     ],
     "display": {
       "name": "Video",
