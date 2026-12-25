@@ -888,3 +888,60 @@ test('jobs action dedupes underlying local broker and scene3d jobs represented b
   releaseScene3d();
   await mgr.getJob(startedS3d.jobId, { cwd: ws, folder: 'videos/ep1', waitMs: 2000 });
 });
+
+test('openfilm jobView does not fabricate heartbeatAt on unchanged polls when host omits heartbeatAt, advances on progress/output change, and passes finite host heartbeatAt verbatim', async () => {
+  let snapshot = {
+    jobId: 'r_stall_1',
+    command: 'render',
+    state: 'running',
+    folder: 'videos/stall',
+    progress: '10/100 frames',
+    output: '',
+    elapsedMs: 1000,
+  };
+  const b = makeBroker({
+    'jobs.status': () => ({ ...snapshot }),
+  });
+  const rt = createRuntime({ broker: b });
+  const scope = { cwd: '/ws', sessionId: 's-hb', workspaceId: 'w1' };
+  const poll = () => rt.invoke({ requestId: 'r', generation: 1, scope, kind: 'tool', action: 'job', input: { jobId: snapshot.jobId } });
+
+  // 1. First poll observes initial signature and records heartbeatAt
+  const p1 = await poll();
+  assert.equal(typeof p1.heartbeatAt, 'number');
+
+  // 2. Unchanged snapshot after delay MUST return the exact same heartbeatAt (so stall detection works!)
+  await new Promise((r) => setTimeout(r, 25));
+  const p2 = await poll();
+  assert.equal(p2.heartbeatAt, p1.heartbeatAt, 'unchanged running job without host heartbeatAt must keep stable heartbeatAt');
+
+  // 3. Progress change MUST advance heartbeatAt
+  await new Promise((r) => setTimeout(r, 15));
+  snapshot = { ...snapshot, progress: '25/100 frames', elapsedMs: 2000 };
+  const p3 = await poll();
+  assert(p3.heartbeatAt > p2.heartbeatAt, `expected heartbeatAt to advance on progress change (${p3.heartbeatAt} > ${p2.heartbeatAt})`);
+
+  // 4. Output change (even if progress string stays same) MUST advance heartbeatAt
+  await new Promise((r) => setTimeout(r, 15));
+  snapshot = { ...snapshot, output: 'rendering chunk 2\n', elapsedMs: 3000 };
+  const p4 = await poll();
+  assert(p4.heartbeatAt > p3.heartbeatAt, `expected heartbeatAt to advance on output change (${p4.heartbeatAt} > ${p3.heartbeatAt})`);
+
+  // 5. Another unchanged poll after output change keeps p4.heartbeatAt stable
+  await new Promise((r) => setTimeout(r, 20));
+  const p5 = await poll();
+  assert.equal(p5.heartbeatAt, p4.heartbeatAt, 'heartbeatAt must remain stable while state/progress/output are unchanged');
+
+  // 6. Explicit finite host heartbeatAt is passed through verbatim
+  const hostTs = 1_700_000_123_456;
+  snapshot = { ...snapshot, heartbeatAt: hostTs };
+  const p6 = await poll();
+  assert.equal(p6.heartbeatAt, hostTs, 'finite host heartbeatAt must be passed through verbatim');
+
+  // 7. Terminal state cleans up tracked entry cleanly
+  snapshot = { jobId: 'r_stall_1', command: 'render', state: 'done', folder: 'videos/stall', progress: null, output: 'done', elapsedMs: 4000, files: ['videos/stall/out.mp4'] };
+  const p7 = await poll();
+  assert.equal(p7.state, 'done');
+  assert.equal(p7.progressPercent, 100);
+  assert.equal(typeof p7.heartbeatAt, 'number');
+});

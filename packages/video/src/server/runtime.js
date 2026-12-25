@@ -719,6 +719,10 @@ export const createRuntime = (ctx, options = {}) => {
   const current = new Map();
   /** Workflow offload jobs dispatched via `workflow.jobs` (`jobId -> { folder, targetNode, action }`). */
   const offloadedJobs = new Map();
+  /** Tracks last observed state/progress/output signature for broker jobs when older hosts omit `heartbeatAt`. */
+  const observedBrokerHeartbeats = new Map();
+  const TERMINAL_BROKER_STATES = new Set(['done', 'completed', 'cancelled', 'failed', 'timed_out']);
+  const MAX_OBSERVED_HEARTBEATS = 64;
   const scene3dJobs = options.scene3dJobs ?? createScene3dJobManager();
   const folderOf = (sessionId, input, required = false) => {
     const f = input?.folder ?? (required ? undefined : current.get(sessionId));
@@ -754,6 +758,34 @@ export const createRuntime = (ctx, options = {}) => {
     return job;
   }
   const pick = (input, keys) => Object.fromEntries(keys.filter((k) => input?.[k] !== undefined).map((k) => [k, input[k]]));
+  const resolveBrokerHeartbeatAt = (job) => {
+    const jobId = typeof job.jobId === 'string' && job.jobId ? job.jobId : null;
+    if (typeof job.heartbeatAt === 'number' && Number.isFinite(job.heartbeatAt)) {
+      if (jobId && TERMINAL_BROKER_STATES.has(job.state)) {
+        observedBrokerHeartbeats.delete(jobId);
+      }
+      return job.heartbeatAt;
+    }
+    const now = Date.now();
+    if (!jobId) return now;
+    const sig = `${job.state ?? ''}|${job.progress ?? ''}|${job.output ?? ''}`;
+    const prev = observedBrokerHeartbeats.get(jobId);
+    const at = prev && prev.sig === sig ? prev.at : now;
+    if (TERMINAL_BROKER_STATES.has(job.state)) {
+      observedBrokerHeartbeats.delete(jobId);
+      return at;
+    }
+    if (!prev || prev.sig !== sig) {
+      observedBrokerHeartbeats.delete(jobId);
+      observedBrokerHeartbeats.set(jobId, { sig, at });
+      while (observedBrokerHeartbeats.size > MAX_OBSERVED_HEARTBEATS) {
+        const oldestKey = observedBrokerHeartbeats.keys().next().value;
+        if (!oldestKey) break;
+        observedBrokerHeartbeats.delete(oldestKey);
+      }
+    }
+    return at;
+  };
   const jobView = (job) => {
     const parsedPercent = parseFramePercent(job.progress);
     const progressPercent = typeof job.progressPercent === 'number' && Number.isFinite(job.progressPercent)
@@ -769,7 +801,7 @@ export const createRuntime = (ctx, options = {}) => {
       progress: job.progress,
       progressPercent,
       stageLabel: typeof job.stageLabel === 'string' && job.stageLabel ? job.stageLabel : inferStageLabel(job),
-      heartbeatAt: typeof job.heartbeatAt === 'number' && Number.isFinite(job.heartbeatAt) ? job.heartbeatAt : Date.now(),
+      heartbeatAt: resolveBrokerHeartbeatAt(job),
       elapsedMs: job.elapsedMs,
       files: job.files ?? [],
       ...(job.state === 'running' ? {} : { output: forAgent(job.output ?? '').slice(-4000) }),
