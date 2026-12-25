@@ -225,7 +225,7 @@
     "webm-muxer": "5.1.4"
   },
   "piRelease": {
-    "fingerprint": "f61fca097b75d1c15484dab593e34acaa6f83edf21c8607fed71afef969623a7",
-    "source": "e32c6e9425122dda50c83c25d4c9ffee1aabd8fa"
+    "source": "e32c6e9425122dda50c83c25d4c9ffee1aabd8fa",
+    "fingerprint": "f61fca097b75d1c15484dab593e34acaa6f83edf21c8607fed71afef969623a7"
   }
 }
