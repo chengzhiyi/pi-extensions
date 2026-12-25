@@ -58,7 +58,16 @@ h1, h2, p { margin: 0; }
 .error { color: var(--danger); overflow-wrap: anywhere; }
 @media (prefers-reduced-motion: reduce) { .film { transition: none; } .film:not(:disabled):hover { transform: none; } }
 
+.render-bar { display: flex; flex: none; align-items: center; gap: 8px; padding: 6px calc(10px + var(--safe-right, 0px)) 6px calc(10px + var(--safe-left, 0px)); background: var(--card); border-bottom: 1px solid var(--line); }
+#home:not([hidden]) ~ .render-bar { border-top: 1px solid var(--line); border-bottom: 0; }
+.render-bar label { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.render-bar select { font: inherit; font-size: 12px; padding: 3px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); min-width: 140px; max-width: 280px; }
+.render-bar select:hover { background: var(--hover); }
+.render-bar button.primary { font-size: 12px; padding: 4px 10px; background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+.render-error { color: var(--danger); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
 #studio { flex: 1; width: 100%; border: 0; }
 .job { display: flex; align-items: center; gap: 8px; }
+.job-node { flex: none; font-size: 11px; padding: 1px 6px; border-radius: 4px; border: 1px solid var(--line); background: var(--card); color: var(--muted); white-space: nowrap; }
 .job .what { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .job.failed .what { color: var(--danger); }
