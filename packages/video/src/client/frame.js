@@ -5,7 +5,13 @@
 const params = new URL(location.href).searchParams;
 const hosted = !!params.get('parentOrigin');
 const $ = (id) => document.getElementById(id);
-const state = { mount: null, url: null, phase: 'starting', films: [], seenCurrent: undefined, jobs: [], timers: new Set(), opening: false, listing: false };
+const state = {
+  mount: null, url: null, phase: 'starting', films: [], seenCurrent: undefined,
+  jobs: [], remotePeers: [], selectedRenderNode: 'local',
+  timers: new Set(), opening: false, listing: false, offloading: false,
+};
+let jobsTimer = null;
+let peersTimer = null;
 globalThis.__video = { errors: [], violations: [], studioLoaded: false, phase: () => state.phase };
 addEventListener('error', (e) => globalThis.__video.errors.push(String(e.message)));
 addEventListener('securitypolicyviolation', (e) => {
@@ -152,7 +158,11 @@ function labels() {
   $('new-title').textContent = t('新建视频', 'New film');
   $('new-hint').textContent = t('打开空白时间线', 'Open a blank timeline');
   $('ask-title').textContent = t('创作示例', 'Prompt starters');
+  $('render-node-label').textContent = t('渲染节点', 'Render node');
+  $('render-export').textContent = state.offloading ? t('正在提交…', 'Submitting…') : t('渲染导出', 'Export');
   renderStarters();
+  renderRenderBar();
+  if (state.jobs.length) renderJobs();
   syncStudioAppearance();
 }
 
@@ -164,10 +174,16 @@ function show(view) {
   $('home').hidden = view !== 'home';
   $('message').hidden = view !== 'message';
   $('studio').hidden = view !== 'studio';
+  renderRenderBar();
 }
 function message(text) { show('message'); $('message-text').textContent = text; }
 function later(fn, ms) { const id = setTimeout(() => { state.timers.delete(id); fn(); }, ms); state.timers.add(id); }
-function stopTimers() { for (const id of state.timers) clearTimeout(id); state.timers.clear(); }
+function stopTimers() {
+  for (const id of state.timers) clearTimeout(id);
+  state.timers.clear();
+  if (jobsTimer) { clearTimeout(jobsTimer); jobsTimer = null; }
+  if (peersTimer) { clearTimeout(peersTimer); peersTimer = null; }
+}
 
 /** The toolchain first: ffmpeg found, OpenFilm installed (with the person's go-ahead), then the films. */
 async function boot() {
@@ -222,6 +238,7 @@ async function home() {
   state.seenCurrent = current;
   show('home');
   renderHome();
+  void pollPeers();
   void pollJobs();
   later(() => void home(), 3000);
 }
@@ -308,7 +325,9 @@ async function openFilm(folder, create = false) {
       frame.src = embedded.href;
     } else syncStudioAppearance();
     show('studio');
+    void pollPeers();
     void pollJobs();
+    scheduleStudioPeersPoll();
   } catch (error) {
     if (state.phase === 'home') {
       homeError(error);
@@ -342,22 +361,139 @@ function briefPrompt(brief, folder) {
   );
 }
 
+// ── render node offload selector (hidden on single-machine hosts) ─────────────────────────────────
+let renderBarOptionsKey;
+function formatPeerOptionLabel(peer) {
+  const name = peer.name || peer.nodeId;
+  const tags = Array.isArray(peer.tags)
+    ? peer.tags.filter((tag) => typeof tag === 'string' && tag && tag.toLowerCase() !== 'local')
+    : [];
+  const tagText = tags.map((tag) => (tag.toLowerCase() === 'gpu' ? 'GPU' : tag)).slice(0, 2).join(', ');
+  const rttText = typeof peer.rttMs === 'number' && Number.isFinite(peer.rttMs) ? `${Math.round(peer.rttMs)}ms` : '';
+  const meta = [tagText, rttText].filter(Boolean).join(' · ');
+  return meta ? `${name} (${meta})` : name;
+}
+function peerDisplayName(nodeId) {
+  if (!nodeId || nodeId === 'local') return t('本机', 'This machine');
+  const match = state.remotePeers.find((p) => p.nodeId === nodeId);
+  return match?.name || nodeId;
+}
+function renderRenderBar() {
+  const bar = $('render-bar');
+  if (!bar) return;
+  const visible = state.remotePeers.length > 0
+    && (state.phase === 'studio' || (state.phase === 'home' && state.films.length > 0));
+  bar.hidden = !visible;
+  if (!visible) return;
+  const select = $('render-node');
+  const options = [
+    { value: 'local', label: t('本机', 'This machine') },
+    ...state.remotePeers.map((peer) => ({ value: peer.nodeId, label: formatPeerOptionLabel(peer) })),
+  ];
+  const validValues = new Set(options.map((o) => o.value));
+  if (!validValues.has(state.selectedRenderNode)) state.selectedRenderNode = 'local';
+  const key = JSON.stringify(options);
+  if (renderBarOptionsKey !== key) {
+    renderBarOptionsKey = key;
+    select.replaceChildren(...options.map((opt) => {
+      const el = document.createElement('option');
+      el.value = opt.value;
+      el.textContent = opt.label;
+      return el;
+    }));
+  }
+  select.value = state.selectedRenderNode;
+  const activeFolder = state.seenCurrent ?? state.films[0]?.folder;
+  $('render-export').disabled = state.offloading || !activeFolder;
+}
+async function pollPeers() {
+  let peers = [];
+  try {
+    const res = await action('peers');
+    peers = Array.isArray(res?.peers) ? res.peers : [];
+  } catch {
+    peers = [];
+  }
+  state.remotePeers = peers.filter((p) => p && !p.local && p.online);
+  renderRenderBar();
+  if (state.jobs.length) renderJobs();
+}
+function scheduleStudioPeersPoll() {
+  if (peersTimer) { clearTimeout(peersTimer); peersTimer = null; }
+  if (state.phase !== 'studio') return;
+  peersTimer = setTimeout(() => {
+    peersTimer = null;
+    if (state.phase !== 'studio') return;
+    void pollPeers();
+    scheduleStudioPeersPoll();
+  }, 15_000);
+}
+$('render-node').addEventListener('change', (e) => {
+  state.selectedRenderNode = e.target.value || 'local';
+});
+$('render-export').addEventListener('click', async () => {
+  const activeFolder = state.seenCurrent ?? state.films[0]?.folder;
+  if (!activeFolder || state.offloading) return;
+  const errEl = $('render-error');
+  errEl.hidden = true;
+  errEl.textContent = '';
+  state.offloading = true;
+  $('render-export').disabled = true;
+  $('render-export').textContent = t('正在提交…', 'Submitting…');
+  const targetNode = $('render-node').value || state.selectedRenderNode || 'local';
+  try {
+    await action('render_offload', { folder: activeFolder, targetNode });
+    void pollJobs();
+  } catch (error) {
+    errEl.textContent = String(error?.message ?? error);
+    errEl.hidden = false;
+  } finally {
+    state.offloading = false;
+    $('render-export').textContent = t('渲染导出', 'Export');
+    renderRenderBar();
+  }
+});
+
 // ── render jobs ───────────────────────────────────────────────────────────────────────────────────
-async function pollJobs() {
-  let jobs = [];
-  try { ({ jobs } = await action('jobs')); } catch { /* host busy: next round */ }
-  state.jobs = jobs;
+function formatJobSummary(job) {
+  const folder = job.folder ?? '';
+  const hasPct = typeof job.progressPercent === 'number' && Number.isFinite(job.progressPercent);
+  const pct = hasPct ? `${Math.round(job.progressPercent)}%` : '';
+  if (job.state === 'queued') {
+    return `${t('排队中', 'Queued')} ${folder}${pct ? ` · ${pct}` : ''}`.trim();
+  }
+  if (job.state === 'running') {
+    const detail = pct && job.progress
+      ? (job.progress.includes('%') ? job.progress : `${pct} · ${job.progress}`)
+      : pct || job.progress || job.stageLabel || t('准备中', 'starting');
+    return `${t('正在渲染', 'Rendering')} ${folder} · ${detail}`;
+  }
+  if (job.state === 'done') {
+    const outPath = (job.files ?? [])[0] ?? folder;
+    const matValues = job.materialization && typeof job.materialization === 'object' ? Object.values(job.materialization) : [];
+    const remoteOnly = matValues.length > 0 && matValues.every((m) => m?.state === 'remote_only');
+    return `${t('已渲染', 'Rendered')} ${outPath}${remoteOnly ? ` (${t('远端', 'remote')})` : ''}`;
+  }
+  return `${t('渲染', 'Render')} ${folder}: ${job.state}${job.error ? ` · ${job.error}` : ''}`;
+}
+function renderJobs() {
   const box = $('jobs');
+  const jobs = state.jobs;
   box.replaceChildren(...jobs.slice(0, 5).map((job) => {
     const row = document.createElement('div');
     row.className = `job ${job.state}`;
+    if (job.targetNode && job.targetNode !== 'local') {
+      const badge = document.createElement('span');
+      badge.className = 'job-node';
+      badge.textContent = peerDisplayName(job.targetNode);
+      badge.title = job.targetNode;
+      row.append(badge);
+    }
     const what = document.createElement('span');
     what.className = 'what';
-    what.textContent = job.state === 'running' ? `${t('正在渲染', 'Rendering')} ${job.folder} · ${job.progress ?? t('准备中', 'starting')}`
-      : job.state === 'done' ? `${t('已渲染', 'Rendered')} ${(job.files ?? [])[0] ?? job.folder}`
-      : `${t('渲染', 'Render')} ${job.folder}: ${job.state}`;
+    what.textContent = formatJobSummary(job);
     row.append(what);
-    if (job.state === 'running') {
+    if (job.state === 'queued' || job.state === 'running') {
       const cancel = document.createElement('button');
       cancel.type = 'button'; cancel.textContent = t('取消', 'Cancel');
       cancel.onclick = async () => { cancel.disabled = true; await action('cancel', { jobId: job.jobId }).catch(() => {}); void pollJobs(); };
@@ -366,7 +502,16 @@ async function pollJobs() {
     return row;
   }));
   box.hidden = !jobs.length;
-  if (jobs.some((j) => j.state === 'running')) setTimeout(() => void pollJobs(), 2000);
+}
+async function pollJobs() {
+  if (jobsTimer) { clearTimeout(jobsTimer); jobsTimer = null; }
+  let jobs = [];
+  try { ({ jobs } = await action('jobs')); } catch { /* host busy: next round */ }
+  state.jobs = Array.isArray(jobs) ? jobs : [];
+  renderJobs();
+  if (state.jobs.some((j) => j.state === 'queued' || j.state === 'running')) {
+    jobsTimer = setTimeout(() => { jobsTimer = null; void pollJobs(); }, 2000);
+  }
 }
 
 if (hosted) {

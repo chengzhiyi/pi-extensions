@@ -1567,6 +1567,33 @@ export function createScene3dJobManager() {
     return run;
   }
 
+  function resolveScene3dStage(p, entry) {
+    const raw = p?.stageLabel ?? p?.phase;
+    if (raw === 'encoding' || (typeof p?.progress === 'string' && /\bencoding\b/i.test(p.progress))) {
+      return 'encoding';
+    }
+    if (raw === 'rendering' || entry.totalFrames > 0 || entry.completedFrames > 0) {
+      return 'rendering';
+    }
+    if (raw === 'starting') return 'starting';
+    return entry.stageLabel || 'starting';
+  }
+
+  function computeScene3dProgressPercent(stageLabel, completedFrames, totalFrames, explicitPercent) {
+    if (stageLabel === 'done') return 100;
+    if (typeof explicitPercent === 'number' && Number.isFinite(explicitPercent)) {
+      return clamp(Math.round(explicitPercent), 0, 100);
+    }
+    if (stageLabel === 'encoding') {
+      if (totalFrames <= 0 || completedFrames >= totalFrames) return 95;
+      return clamp(Math.round((completedFrames / totalFrames) * 100), 0, 95);
+    }
+    if (totalFrames > 0) {
+      return clamp(Math.round((completedFrames / totalFrames) * 100), 0, 95);
+    }
+    return 0;
+  }
+
   function toView(entry) {
     const elapsedMs = entry.finishedAt
       ? entry.finishedAt - entry.startedAt
@@ -1578,6 +1605,9 @@ export function createScene3dJobManager() {
       state: entry.state,
       folder: entry.folder ?? null,
       progress: entry.progress ?? null,
+      progressPercent: entry.progressPercent ?? 0,
+      stageLabel: entry.stageLabel ?? 'starting',
+      heartbeatAt: entry.heartbeatAt ?? entry.startedAt,
       completedFrames: entry.completedFrames ?? 0,
       totalFrames: entry.totalFrames ?? 0,
       cacheHits: entry.cacheHits ?? 0,
@@ -1603,14 +1633,18 @@ export function createScene3dJobManager() {
     const jobId = `s3d_${Date.now().toString(36)}_${randomBytes(4).toString('hex')}`;
     const controller = new AbortController();
     const persistPath = options?.cwd ? jobFilePath(options.cwd, options.folder, jobId) : null;
+    const now = Date.now();
     const entry = {
       jobId,
       folder: options?.folder ?? null,
       persistPath,
       controller,
       state: 'running',
-      startedAt: Date.now(),
+      startedAt: now,
       finishedAt: null,
+      heartbeatAt: now,
+      stageLabel: 'starting',
+      progressPercent: 0,
       progress: 'Starting scene3d render...',
       completedFrames: 0,
       totalFrames: 0,
@@ -1646,15 +1680,26 @@ export function createScene3dJobManager() {
             entry.cacheHits = p.cacheHits ?? entry.cacheHits;
             entry.cacheMisses = p.cacheMisses ?? entry.cacheMisses;
             entry.currentShotId = p.currentShotId ?? entry.currentShotId;
+            entry.stageLabel = resolveScene3dStage(p, entry);
+            entry.progressPercent = computeScene3dProgressPercent(
+              entry.stageLabel,
+              entry.completedFrames,
+              entry.totalFrames,
+              p.progressPercent,
+            );
+            entry.heartbeatAt = Date.now();
             void persistSnapshot(entry, { isProgress: true });
           },
         });
         if (controller.signal.aborted || entry.state === 'cancelled') {
           entry.state = 'cancelled';
+          entry.stageLabel = 'cancelled';
           entry.progress = null;
           entry.output = 'Render job cancelled';
         } else {
           entry.state = 'done';
+          entry.stageLabel = 'done';
+          entry.progressPercent = 100;
           entry.result = res;
           entry.files = res.files ?? (res.outputPath ? [res.outputPath] : []);
           entry.outputPath = res.outputPath ?? null;
@@ -1673,16 +1718,20 @@ export function createScene3dJobManager() {
       } catch (error) {
         if (controller.signal.aborted || entry.state === 'cancelled' || error?.code === 'cancelled') {
           entry.state = 'cancelled';
+          entry.stageLabel = 'cancelled';
           entry.progress = null;
           entry.output = 'Render job cancelled';
         } else {
           entry.state = 'failed';
+          entry.stageLabel = 'failed';
           entry.progress = null;
           entry.error = String(error?.message ?? error);
           entry.output = entry.error;
         }
       } finally {
-        if (!entry.finishedAt) entry.finishedAt = Date.now();
+        const endedAt = Date.now();
+        if (!entry.finishedAt) entry.finishedAt = endedAt;
+        entry.heartbeatAt = endedAt;
         await persistSnapshot(entry);
         notifyWaiters(entry);
       }
@@ -1734,10 +1783,13 @@ export function createScene3dJobManager() {
     const entry = jobs.get(jobId);
     if (entry) {
       if (entry.state === 'running') {
+        const now = Date.now();
         entry.state = 'cancelled';
+        entry.stageLabel = 'cancelled';
         entry.progress = null;
         entry.output = 'Render job cancelled';
-        entry.finishedAt = Date.now();
+        entry.finishedAt = now;
+        entry.heartbeatAt = now;
         entry.controller.abort();
         await persistSnapshot(entry);
         notifyWaiters(entry);
@@ -1750,7 +1802,14 @@ export function createScene3dJobManager() {
     }
     const persisted = await findPersistedJob(jobId, cwd, folder);
     if (persisted) {
-      const next = { ...persisted.data, state: 'cancelled', progress: null, output: 'Render job cancelled' };
+      const next = {
+        ...persisted.data,
+        state: 'cancelled',
+        stageLabel: 'cancelled',
+        progress: null,
+        heartbeatAt: Date.now(),
+        output: 'Render job cancelled',
+      };
       await writeAtomicText(persisted.path, `${JSON.stringify(next, null, 2)}\n`).catch(() => {});
       return next;
     }

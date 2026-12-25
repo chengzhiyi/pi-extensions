@@ -28,6 +28,12 @@
   </div>
 </main>
 <section id="message" class="center" hidden><p id="message-text"></p></section>
+<div id="render-bar" class="render-bar" hidden>
+  <label id="render-node-label" for="render-node"></label>
+  <select id="render-node"></select>
+  <button id="render-export" type="button" class="primary"></button>
+  <span id="render-error" class="render-error" role="alert" hidden></span>
+</div>
 <iframe id="studio" title="OpenFilm Studio" hidden allow="microphone; clipboard-write; fullscreen"></iframe>
 <footer id="jobs" hidden></footer>
 <script type="module" src="./frame.js"></script>

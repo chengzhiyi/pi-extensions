@@ -1,8 +1,9 @@
 // pi-video backend. Thin host broker layer for OpenFilm commands plus local zero-dependency
 // audio profile/TTS/mixer, broadcast QA, and headless .pi3d scene bridge utilities.
 
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { randomBytes } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { lstat, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { createHash, randomBytes } from 'node:crypto';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {
   DEFAULT_AUDIO_PROFILE,
@@ -227,6 +228,120 @@ const WAIT_MS = 25_000;
 const BUDGET_MS = 48_000;
 /** How long a tool waits for a first-time install before telling the agent to come back. */
 const INSTALL_WAIT_MS = 30_000;
+/** Bounded project input collection caps for workflow offload. */
+const MAX_OFFLOAD_INPUT_FILES = 256;
+const MAX_OFFLOAD_INPUT_FILE_BYTES = 128 * 1024 * 1024;
+const SKIP_OFFLOAD_DIRS = new Set(['node_modules', 'exports']);
+
+export function parseFramePercent(progress) {
+  if (typeof progress !== 'string') return null;
+  const m = /(\d+)\s*\/\s*(\d+)\s*frames/i.exec(progress);
+  if (!m) return null;
+  const done = Number(m[1]);
+  const total = Number(m[2]);
+  if (!Number.isFinite(done) || !Number.isFinite(total) || total <= 0) return null;
+  return Math.max(0, Math.min(100, Math.round((done / total) * 100)));
+}
+
+export function inferStageLabel(job) {
+  if (job?.state === 'done' || job?.state === 'cancelled' || job?.state === 'failed') {
+    return job.state;
+  }
+  if (job?.state === 'running' && typeof job.progress === 'string' && job.progress.trim()) {
+    return 'rendering';
+  }
+  return 'starting';
+}
+
+function sha256File(filePath) {
+  return new Promise((resolveHash, rejectHash) => {
+    const hash = createHash('sha256');
+    const stream = createReadStream(filePath);
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('error', rejectHash);
+    stream.on('end', () => resolveHash(hash.digest('hex')));
+  });
+}
+
+async function resolveConfinedDirectory(cwd, rawFolder) {
+  const target = resolveWorkspacePath(cwd, rawFolder, { label: 'folder' });
+  const cwdAbs = resolve(cwd);
+  let cwdReal;
+  try {
+    cwdReal = await realpath(cwdAbs);
+  } catch (error) {
+    fail(`Workspace cwd is inaccessible: ${error?.message ?? error}`, 'invalid_scope', 400);
+  }
+  const relSegments = target.relative === '.' ? [] : target.relative.split('/').filter(Boolean);
+  let cursor = cwdAbs;
+  for (const segment of relSegments) {
+    cursor = join(cursor, segment);
+    let st;
+    try {
+      st = await lstat(cursor);
+    } catch (error) {
+      if (error?.code === 'ENOENT') fail(`Film folder not found: ${target.relative}`, 'file_not_found', 404);
+      throw error;
+    }
+    if (st.isSymbolicLink()) {
+      fail('folder must not be or traverse a symlink', 'invalid_input', 400);
+    }
+  }
+  let dirStat;
+  try {
+    dirStat = await lstat(target.absolute);
+  } catch (error) {
+    if (error?.code === 'ENOENT') fail(`Film folder not found: ${target.relative}`, 'file_not_found', 404);
+    throw error;
+  }
+  if (dirStat.isSymbolicLink()) {
+    fail('folder must not be or traverse a symlink', 'invalid_input', 400);
+  }
+  if (!dirStat.isDirectory()) {
+    fail(`folder must be a directory: ${target.relative}`, 'invalid_input', 400);
+  }
+  const targetReal = await realpath(target.absolute);
+  const realRel = relative(cwdReal, targetReal);
+  if (realRel === '..' || realRel.startsWith(`..${sep}`) || isAbsolute(realRel)) {
+    fail('folder must stay inside the workspace', 'invalid_input', 400);
+  }
+  return target;
+}
+
+async function collectOffloadInputs(cwdAbs, folderAbs) {
+  const inputs = [];
+  async function walk(dirAbs) {
+    if (inputs.length >= MAX_OFFLOAD_INPUT_FILES) return;
+    const entries = await readdir(dirAbs, { withFileTypes: true });
+    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const entry of entries) {
+      if (inputs.length >= MAX_OFFLOAD_INPUT_FILES) return;
+      if (entry.name.startsWith('.')) continue;
+      if (entry.isSymbolicLink()) continue;
+      const fullPath = join(dirAbs, entry.name);
+      if (entry.isDirectory()) {
+        if (SKIP_OFFLOAD_DIRS.has(entry.name)) continue;
+        await walk(fullPath);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      let st;
+      try {
+        st = await lstat(fullPath);
+      } catch {
+        continue;
+      }
+      if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_OFFLOAD_INPUT_FILE_BYTES) continue;
+      const sha256 = await sha256File(fullPath);
+      inputs.push({
+        path: relative(cwdAbs, fullPath).split(sep).join('/'),
+        sha256,
+      });
+    }
+  }
+  await walk(folderAbs);
+  return inputs;
+}
 
 export const RULES = `A film is a folder: film.html (tracks of clips) plus pages (*.html) that set window.film = { frame(t), duration }. video_manual prints OpenFilm's full manual; read its "edit" skill before your first film.
 Edit film.html and pages with your own file tools. The person edits the same film in Studio (the Video panel) at any moment, and their edits win:
@@ -602,6 +717,8 @@ export const createRuntime = (ctx, options = {}) => {
   const installWaitMs = options.installWaitMs ?? INSTALL_WAIT_MS, pollMs = options.pollMs ?? 2000;
   /** The film each session works on (in memory: the agent names it again after a restart). */
   const current = new Map();
+  /** Workflow offload jobs dispatched via `workflow.jobs` (`jobId -> { folder, targetNode, action }`). */
+  const offloadedJobs = new Map();
   const scene3dJobs = options.scene3dJobs ?? createScene3dJobManager();
   const folderOf = (sessionId, input, required = false) => {
     const f = input?.folder ?? (required ? undefined : current.get(sessionId));
@@ -637,8 +754,27 @@ export const createRuntime = (ctx, options = {}) => {
     return job;
   }
   const pick = (input, keys) => Object.fromEntries(keys.filter((k) => input?.[k] !== undefined).map((k) => [k, input[k]]));
-  const jobView = (job) => ({ jobId: job.jobId, command: job.command, state: job.state, folder: job.folder, progress: job.progress, elapsedMs: job.elapsedMs, files: job.files ?? [],
-    ...(job.state === 'running' ? {} : { output: forAgent(job.output).slice(-4000) }) });
+  const jobView = (job) => {
+    const parsedPercent = parseFramePercent(job.progress);
+    const progressPercent = typeof job.progressPercent === 'number' && Number.isFinite(job.progressPercent)
+      ? Math.max(0, Math.min(100, Math.round(job.progressPercent)))
+      : job.state === 'done'
+        ? 100
+        : parsedPercent;
+    return {
+      jobId: job.jobId,
+      command: job.command,
+      state: job.state,
+      folder: job.folder,
+      progress: job.progress,
+      progressPercent,
+      stageLabel: typeof job.stageLabel === 'string' && job.stageLabel ? job.stageLabel : inferStageLabel(job),
+      heartbeatAt: typeof job.heartbeatAt === 'number' && Number.isFinite(job.heartbeatAt) ? job.heartbeatAt : Date.now(),
+      elapsedMs: job.elapsedMs,
+      files: job.files ?? [],
+      ...(job.state === 'running' ? {} : { output: forAgent(job.output ?? '').slice(-4000) }),
+    };
+  };
 
   async function invoke(request) {
     const { action, input, scope } = request;
@@ -659,8 +795,15 @@ export const createRuntime = (ctx, options = {}) => {
         return result(content, { folder: job.folder, state: job.state, images: (job.images ?? []).map((i) => i.path), elapsedMs: job.elapsedMs });
       }
       case 'render': {
-        const job = await withToolchain(() => broker.call('jobs.start', { command: 'render', folder: folderOf(sessionId, input), args: pick(input, ['range', 'fps', 'workers', 'uhd']), waitMs: 2000 }));
-        return jobView(job);
+        const isWorkflowJob = Boolean(input?._workflowJob);
+        const job = await withToolchain(() => broker.call('jobs.start', {
+          command: 'render',
+          folder: folderOf(sessionId, input),
+          args: pick(input, ['range', 'fps', 'workers', 'uhd']),
+          waitMs: isWorkflowJob ? 0 : 2000,
+        }));
+        const view = jobView(job);
+        return isWorkflowJob ? { ...view, asyncJobId: job.jobId } : view;
       }
       case 'job': {
         if (typeof input?.jobId !== 'string') fail('jobId is required');
@@ -1076,11 +1219,15 @@ export const createRuntime = (ctx, options = {}) => {
         };
         const runner = typeof options.renderScene3d === 'function' ? options.renderScene3d : renderScene3d;
 
+        if (mode === 'render' && input?._workflowJob) {
+          const started = scene3dJobs.startJob({ ...renderOptions, renderFn: runner });
+          return { ...started, asyncJobId: started.jobId };
+        }
         if (input?.background === true && mode === 'render') {
           const started = scene3dJobs.startJob({ ...renderOptions, renderFn: runner });
           return result(
             [text(`Started background scene3d render job ${started.jobId} (poll with video_job, cancel with video_cancel).`)],
-            started,
+            { ...started, asyncJobId: started.jobId },
           );
         }
 
@@ -1200,13 +1347,97 @@ export const createRuntime = (ctx, options = {}) => {
         current.set(sessionId, studio.folder);
         return { open: true, url: studio.url, origin: studio.origin, folder: studio.folder };
       }
+      case 'peers': {
+        try {
+          const res = await broker.call('peers.list', {});
+          return { peers: Array.isArray(res?.peers) ? res.peers : [] };
+        } catch {
+          return { peers: [] };
+        }
+      }
+      case 'render_offload': {
+        const rawFolder = folderOf(sessionId, input);
+        const folderTarget = await resolveConfinedDirectory(scope.cwd, rawFolder);
+        if (input?.kind !== undefined && input.kind !== 'openfilm' && input.kind !== 'scene3d') {
+          fail('kind must be "openfilm" or "scene3d"');
+        }
+        const kind = input?.kind === 'scene3d' ? 'scene3d' : 'openfilm';
+        const dispatchAction = kind === 'scene3d' ? 'render_scene3d' : 'render';
+        const targetNode = typeof input?.targetNode === 'string' && input.targetNode.trim() ? input.targetNode.trim() : 'local';
+        const renderParams = kind === 'scene3d'
+          ? pick(input, [
+              'scenePath', 'manifestPath', 'shots', 'shotIds', 'startSec', 'endSec', 'cameraId',
+              'workers', 'resume', 'width', 'height', 'fps', 'audioPath', 'subtitlesPath',
+              'outputPath', 'cacheDir', 'qualityPreset', 'supersample', 'crf', 'preferHardware', 'softwareGl',
+            ])
+          : pick(input, ['range', 'fps', 'workers', 'uhd']);
+        if (kind === 'scene3d') {
+          for (const key of ['scenePath', 'manifestPath', 'outputPath', 'audioPath', 'subtitlesPath', 'cacheDir']) {
+            if (typeof renderParams[key] === 'string' && renderParams[key].trim()) {
+              resolveWorkspacePath(scope.cwd, renderParams[key], { folder: folderTarget.relative, label: key });
+            }
+          }
+        }
+        const inputs = await collectOffloadInputs(resolve(scope.cwd), folderTarget.absolute);
+        const job = await broker.call('jobs.dispatch', {
+          pluginId: '@chengzhiyi/pi-video',
+          action: dispatchAction,
+          targetNode,
+          params: { folder: folderTarget.relative, ...renderParams },
+          inputs,
+        });
+        if (typeof job?.jobId === 'string' && job.jobId) {
+          offloadedJobs.set(job.jobId, {
+            folder: folderTarget.relative,
+            targetNode: job.targetNode ?? targetNode,
+            action: job.action ?? dispatchAction,
+          });
+          while (offloadedJobs.size > 32) {
+            const oldestKey = offloadedJobs.keys().next().value;
+            if (!oldestKey) break;
+            offloadedJobs.delete(oldestKey);
+          }
+        }
+        return job;
+      }
       case 'jobs': {
+        const workflowJobs = [];
+        for (const [jobId, meta] of [...offloadedJobs.entries()].reverse()) {
+          try {
+            const job = await broker.call('jobs.status', { jobId });
+            const outputAssets = Array.isArray(job?.outputAssets) ? job.outputAssets : [];
+            const materialization = job?.materialization ?? null;
+            workflowJobs.push({
+              jobId: job?.jobId ?? jobId,
+              kind: 'workflow',
+              command: job?.action ?? meta.action,
+              state: job?.state ?? 'running',
+              folder: meta.folder,
+              targetNode: job?.targetNode ?? meta.targetNode,
+              progress: job?.progress ?? null,
+              progressPercent: job?.progressPercent ?? null,
+              stageLabel: job?.stageLabel ?? null,
+              files: outputAssets.map((a) => materialization?.[a.path]?.localPath ?? a.path),
+              outputAssets,
+              materialization,
+              error: job?.error ?? null,
+            });
+          } catch (error) {
+            if (error?.status === 404 || error?.code === 'not_found') {
+              offloadedJobs.delete(jobId);
+            }
+          }
+        }
         const brokerJobs = await broker.call('jobs.list', {}).then((r) => r.jobs.filter((j) => j.command === 'render').map(jobView)).catch(() => []);
         const localJobs = scene3dJobs.listJobs();
-        return { jobs: [...localJobs, ...brokerJobs] };
+        return { jobs: [...workflowJobs, ...localJobs, ...brokerJobs] };
       }
       case 'cancel': {
         if (typeof input?.jobId !== 'string') fail('jobId is required');
+        if (input.jobId.startsWith('wfjob_')) {
+          const cancelled = await broker.call('jobs.cancel', { jobId: input.jobId });
+          return { jobId: cancelled.jobId, state: cancelled.state };
+        }
         if (scene3dJobs.hasJob(input.jobId)) {
           const folder = typeof input?.folder === 'string' && input.folder.trim() ? input.folder.trim() : current.get(sessionId);
           const cancelled = await scene3dJobs.cancelJob(input.jobId, { cwd: scope.cwd, folder });
