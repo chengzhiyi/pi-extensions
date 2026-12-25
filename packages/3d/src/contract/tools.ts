@@ -116,7 +116,7 @@ export function scene3dTools(): HostedToolDescriptor[] {
           },
           updateRender: {
             type: 'object',
-            description: 'Partial render quality & post-FX settings `{ qualityPreset: "draft"|"studio"|"cinema", supersample: 1|1.5|2, dof, ao, bloom, grade }`.',
+            description: 'Partial render quality, backend & post-FX settings `{ backend?: "three-webgl2"|"blender-cycles"|"blender-eevee", qualityPreset?: "draft"|"studio"|"cinema", supersample?: 1|1.5|2, samples?: number, denoise?: boolean, device?: "auto"|"metal"|"cuda"|"optix"|"hip"|"cpu", dof?, ao?, bloom?, grade? }`.',
           },
           upsertLights: { type: 'array', items: { type: 'object' } },
           removeLightIds: { type: 'array', items: { type: 'string' } },
@@ -269,6 +269,26 @@ export function scene3dTools(): HostedToolDescriptor[] {
             enum: ['draft', 'studio', 'cinema'],
             description: 'Optional quality preset override.',
           },
+          backend: {
+            type: 'string',
+            enum: ['three-webgl2', 'blender-cycles', 'blender-eevee'],
+            description: 'Optional render backend override (defaults to scene.render.backend or `three-webgl2`).',
+          },
+          samples: {
+            type: 'integer',
+            minimum: 1,
+            maximum: 512,
+            description: 'Optional sample count when rendering via Blender Cycles/EEVEE.',
+          },
+          denoise: {
+            type: 'boolean',
+            description: 'Enable OpenImageDenoise when rendering via Blender Cycles (default `true`).',
+          },
+          device: {
+            type: 'string',
+            enum: ['auto', 'metal', 'cuda', 'optix', 'hip', 'cpu'],
+            description: 'Compute device preference for Blender Cycles (default `auto`).',
+          },
           compareWithPath: {
             type: 'string',
             description: 'Optional workspace `.pi3d` or `.png`/`.jpg`/`.webp` path to diff/compare against.',
@@ -311,6 +331,53 @@ export function scene3dTools(): HostedToolDescriptor[] {
         },
       },
     },
+    {
+      name: 'scene3d_render',
+      label: 'Offline 3D Render Backend',
+      description:
+        'Detect available local render backends (`three-webgl2`, optional `blender-cycles` / `blender-eevee` requiring Blender >= 4.2), render offline PNG frames or PNG/MP4 sequences via the host-verified Blender toolchain, poll job progress, or cancel a running render job.',
+      action: 'render_offline',
+      readonly: false,
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['mode'],
+        properties: {
+          mode: {
+            type: 'string',
+            enum: ['status', 'frame', 'sequence', 'job_status', 'cancel'],
+            description: '`status` probes backends; `frame` renders a single PNG; `sequence` renders PNG frames (+ optional MP4 for pi-video); `job_status` polls a running job; `cancel` stops a running job.',
+          },
+          backend: {
+            type: 'string',
+            enum: ['three-webgl2', 'blender-cycles', 'blender-eevee'],
+            description: 'Render backend to use (defaults to `scene.render.backend` or `blender-cycles` for offline sequence).',
+          },
+          sceneId: { type: 'string', description: 'Optional scene draft ID; defaults to active scene.' },
+          path: { type: 'string', description: 'Optional workspace-relative `.pi3d` path.' },
+          jobId: { type: 'string', description: 'Job ID for `job_status` or `cancel`.' },
+          time: { type: 'number', minimum: 0, maximum: 3600, description: 'Timestamp in seconds for `frame` mode (default `0`).' },
+          startTime: { type: 'number', minimum: 0, maximum: 3600, description: 'Start time in seconds for `sequence` mode (default `0`).' },
+          endTime: { type: 'number', minimum: 0, maximum: 3600, description: 'End time in seconds for `sequence` mode (default scene timeline duration).' },
+          fps: { type: 'integer', minimum: 1, maximum: 120, description: 'Frames per second for `sequence` mode (default scene timeline fps or `24`).' },
+          width: { type: 'integer', minimum: 160, maximum: 3840, description: 'Render width in pixels.' },
+          height: { type: 'integer', minimum: 120, maximum: 2160, description: 'Render height in pixels.' },
+          samples: { type: 'integer', minimum: 1, maximum: 512, description: 'Path-tracing / TAA samples (default 32).' },
+          denoise: { type: 'boolean', description: 'Enable OpenImageDenoise for Cycles (default `true`).' },
+          device: {
+            type: 'string',
+            enum: ['auto', 'metal', 'cuda', 'optix', 'hip', 'cpu'],
+            description: 'Preferred Cycles compute device (default `auto`).',
+          },
+          outputPath: { type: 'string', description: 'Workspace-relative PNG output path for `frame` mode (e.g. `scenes/shot01.png`).' },
+          outputDir: { type: 'string', description: 'Workspace-relative frame directory for `sequence` mode (e.g. `scenes/renders/shot01`).' },
+          mp4Output: { type: 'string', description: 'Optional workspace-relative `.mp4` path for `sequence` mode (muxed via ffmpeg when available).' },
+          resume: { type: 'boolean', description: 'Skip already-rendered non-empty PNG frames in `outputDir` (default `false`).' },
+          transparent: { type: 'boolean', description: 'Render transparent RGBA background (default follows `scene.background === "transparent"`).' },
+          waitMs: { type: 'integer', minimum: 0, maximum: 25000, description: 'Optional milliseconds to wait before returning job status.' },
+        },
+      },
+    },
   ];
 }
 
@@ -324,7 +391,7 @@ export const SCENE3D_GUIDE_TEXT = `# @chengzhiyi/pi-3d Declarative Stage Guide
 ## 2. Scene Schema (\`.pi3d\` JSON)
 - \`background\`: \`"auto"\` (syncs with host light/dark theme), hex color (e.g. \`"#0e1116"\`), or \`"transparent"\` (for alpha PNG export)
 - \`environment\`: \`{ preset: "studio"|"sunset"|"night"|"minimal"|"dawn", envIntensity: 0.9, toneMapping?: "aces"|"agx"|"neutral"|"none", hdrPath?: "scenes/env.hdr", grid: true, floor: { enabled, color, roughness, y }, fog: { color, near, far } | null }\`
-- \`render\` (optional): \`{ qualityPreset?: "draft"|"studio"|"cinema", supersample?: 1|1.5|2, dof?: { enabled, focusDistance?, focusTargetId?, aperture? }, ao?: { enabled, intensity?, radius? }, bloom?: { enabled, threshold?, strength?, radius? }, grade?: { vignette?, exposure? } }\`
+- \`render\` (optional): \`{ backend?: "three-webgl2"|"blender-cycles"|"blender-eevee", qualityPreset?: "draft"|"studio"|"cinema", supersample?: 1|1.5|2, samples?: 32, denoise?: true, device?: "auto"|"metal"|"cuda"|"optix"|"hip"|"cpu", dof?: { enabled, focusDistance?, focusTargetId?, aperture? }, ao?: { enabled, intensity?, radius? }, bloom?: { enabled, threshold?, strength?, radius? }, grade?: { vignette?, exposure? } }\`
 - \`camera\`: \`{ position: [x,y,z], target: [x,y,z], fov: 40, locked?: boolean }\`
 - \`lights\`: array of \`{ id, type: "ambient"|"directional"|"point"|"spot"|"hemisphere", color, intensity, position?, target?, castShadow?, shadowExtent?, shadowBias? }\`
 - \`objects\`: array of nodes, each with stable \`id\`:
@@ -349,7 +416,7 @@ export const SCENE3D_GUIDE_TEXT = `# @chengzhiyi/pi-3d Declarative Stage Guide
   - \`presets\` (optional): reusable pose/expression/camera presets applied via \`preset\` timeline tracks or Inspector one-click apply.
   - \`constraints\` (optional): \`lookAt\` (with yaw/pitch clamps), \`twoBoneIk\` (analytic 2-bone limb + contact pinning), and deterministic 60Hz \`spring\` secondary motion.
   - \`position\`, \`rotation\` (radians), \`scale\`: \`[x, y, z]\`
-  - \`material\`: \`{ color, metalness, roughness, clearcoat?, clearcoatRoughness?, emissive?, emissiveIntensity?, opacity?, wireframe?, map?, normalMap?, roughnessMap?, metalnessMap?, aoMap?, emissiveMap?, uvRepeat?, uvOffset?, sheen?, sheenRoughness?, sheenColor?, transmission?, ior?, thickness?, envMapIntensity?, depthWrite?, alphaTest?, renderOrder?, blending?: "normal"|"additive" }\` (transparent materials default \`depthWrite: false\` automatically unless explicitly overridden)
+  - \`material\`: \`{ color, metalness, roughness, clearcoat?, clearcoatRoughness?, emissive?, emissiveIntensity?, opacity?, wireframe?, map?, normalMap?, roughnessMap?, metalnessMap?, aoMap?, emissiveMap?, uvRepeat?, uvOffset?, sheen?, sheenRoughness?, sheenColor?, subsurface?, subsurfaceRadius?: [r,g,b], subsurfaceScale?, fuzz?: { enabled, density?, length?, thickness?, roughness?, clump?, color?, seed? }, transmission?, ior?, thickness?, envMapIntensity?, depthWrite?, alphaTest?, renderOrder?, blending?: "normal"|"additive" }\` (transparent materials default \`depthWrite: false\` automatically unless explicitly overridden; \`subsurface\` and procedural \`fuzz\` render with full optical realism in the optional local Blender Cycles/EEVEE backend)
 - \`timeline\`: \`{ duration, fps, loop, cameraPathMode?: "linear"|"catmullRom", tracks, ambientMotions, clipTracks?, events?, beats?, audioRef? }\`
   - \`tracks\`: \`{ id, targetId: "<objId>"|"<objId>::<subNodeOrBone>"|"<objId>::<mesh>#<morph>"|"__camera__", property: "position"|"rotation"|"scale"|"opacity"|"morphWeight"|"preset"|"activeCamera"|"cameraPosition"|"cameraTarget"|"cameraFov"|"cameraRoll"|"cameraFocusDistance"|"cameraAperture", easing: "linear"|"easeIn"|"easeOut"|"easeInOut"|"step"|"bezier", bezier?: [x1,y1,x2,y2], muted?, locked?, keyframes: [{ time, value, easing?, bezier? }] }\`
   - \`ambientMotions\`: \`{ id, targetId, kind: "float"|"spin"|"orbit"|"pulse"|"breathe"|"autoBlink", speed?, amplitude?, axis?, seed?, interval?, blinkDuration?, morphName? }\`
@@ -363,10 +430,11 @@ export const SCENE3D_GUIDE_TEXT = `# @chengzhiyi/pi-3d Declarative Stage Guide
 - Always call \`scene3d_read\` before patching an existing stage so you know which \`camera\` or \`objects\` are locked or manually adjusted by the user.
 - \`scene3d_patch\` NEVER silently overwrites locked or human-modified objects/camera; conflicting changes are queued as a reviewable candidate in the 3D Stage panel.
 
-## 4. Spatial QA & Exporting to @chengzhiyi/pi-video (OpenFilm)
+## 4. Spatial QA, Optional Offline Blender Rendering & Exporting to @chengzhiyi/pi-video (OpenFilm)
 1. Call \`scene3d_inspect_world\` to deterministically verify zero missing assets, zero truncation warnings, clean ground contact (\`contactPairs\`), transparent \`depthWrite\` safety, and 16:9 / 9:16 safe-zone framing (\`safeZoneNodes\`).
-2. Call \`scene3d_look\` for deterministic visual/structural inspection and scene diffs.
-3. Call \`scene3d_video_handoff\` to get BOTH:
+2. Call \`scene3d_look\` for deterministic visual/structural inspection and scene diffs (defaults to fast \`three-webgl2\`; pass \`backend: "blender-cycles"\` or \`"blender-eevee"\` when local Blender >= 4.2 is installed).
+3. Call \`scene3d_render\` (\`mode: "status"|"frame"|"sequence"|"job_status"|"cancel"\`) to check local Blender availability or render cinema-grade offline PNG frames / H.264 MP4 clips (with AgX color management, physical DoF, GI, SSS, procedural fuzz, Apple Metal/CUDA/HIP/CPU + OpenImageDenoise, resume & cancel support).
+4. Call \`scene3d_video_handoff\` to get BOTH:
    - An offline OpenFilm \`window.film\` HTML scene (\`filmSceneHtml\`) powered directly by \`stage-engine.js\` (\`waitReady()\` + \`renderDeterministicFrame()\`), requiring zero manual browser Export clicks and honoring \`humanEdits\`.
-   - Or, if the user already clicked **Export → Video / HD PNG**, the exact \`scenes/<slug>.mp4\` / \`.png\` OpenFilm clip snippet.
-4. Call \`video_open\`, wire the scene HTML or exported clip in \`film.html\`, add narration/captions, and run \`video_render\`.`;
+   - Or exported workspace \`scenes/<slug>.mp4\` / \`.png\` clips (from either WebGL2 export or \`scene3d_render\`).
+5. Call \`video_open\`, wire the scene HTML or exported clip in \`film.html\`, add narration/captions, and run \`video_render\`.`;

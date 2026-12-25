@@ -31,7 +31,9 @@ import {
   normalizeSceneWithDiagnostics,
   normalizeVec3,
   Scene3DError,
+  type BlenderDevicePreference,
   type NormalizeSceneDiagnostics,
+  type RenderBackendId,
   type RenderQualityPreset,
   type Scene3DDocument,
   type Scene3DExportRecord,
@@ -43,6 +45,12 @@ import {
 } from '../contract/types.ts';
 import { assertRelativePath, defaultExportPath, defaultImportedModelPath, defaultScenePath, type SceneWorkspaceIO } from './files.ts';
 import { isBundledPresetId, isStarterPresetId, loadBundledPresetScene, readBundledGlbAsset } from './presets.ts';
+import {
+  RenderBackendRegistry,
+  ThreeWebGL2Backend,
+  type OfflineRenderJobView,
+  type RenderBackendStatus,
+} from '../render/backend.ts';
 
 export interface Scene3DLookRenderRequest {
   scene: Scene3DDocument;
@@ -232,10 +240,12 @@ export class Scene3DStore {
   private scenes = new Map<string, Scene3DRecord>();
   private readonly io: SceneWorkspaceIO;
   private readonly renderBridge?: Scene3DRenderBridge;
+  private readonly backends: RenderBackendRegistry;
 
-  constructor(io: SceneWorkspaceIO, renderBridge?: Scene3DRenderBridge) {
+  constructor(io: SceneWorkspaceIO, renderBridge?: Scene3DRenderBridge, backendRegistry?: RenderBackendRegistry) {
     this.io = io;
     this.renderBridge = renderBridge;
+    this.backends = backendRegistry ?? new RenderBackendRegistry([new ThreeWebGL2Backend(renderBridge)]);
   }
 
   restore(checkpoint: StoreCheckpoint): void {
@@ -663,28 +673,69 @@ export class Scene3DStore {
           }
         }
 
-        const renderedFrames = this.renderBridge
-          ? await this.renderBridge.renderFrames({
-              scene: resolved.scene,
-              times,
-              width,
-              height,
-              qualityPreset,
-              showSafeZone,
-              grid,
-              cwd: execContext?.cwd ?? null,
-              workspacePath: resolved.workspacePath,
-              compareImage: compareImagePayload,
-              readWorkspaceAsset: async (relPath, scenePath) => {
-                try {
-                  const res = await this.io.readAsset(relPath, scenePath);
-                  return Buffer.from(res.base64, 'base64');
-                } catch {
-                  return null;
-                }
-              },
-            })
-          : [];
+        const requestedBackend = this.parseBackendId(input.backend) ?? resolved.scene.render?.backend ?? 'three-webgl2';
+        const samples =
+          typeof input.samples === 'number' && Number.isFinite(input.samples)
+            ? Math.max(1, Math.min(512, Math.round(input.samples)))
+            : resolved.scene.render?.samples;
+        const denoise = typeof input.denoise === 'boolean' ? input.denoise : resolved.scene.render?.denoise;
+        const device = this.parseDevicePreference(input.device) ?? resolved.scene.render?.device;
+
+        let activeBackendId: RenderBackendId = requestedBackend;
+        let backendNotice: string | null = null;
+        let renderedFrames: Scene3DLookRenderedFrame[] = [];
+
+        if (requestedBackend !== 'three-webgl2') {
+          if (this.backends.listIds().includes(requestedBackend)) {
+            const backend = this.backends.get(requestedBackend);
+            const status = await backend.detect();
+            if (status.available) {
+              renderedFrames = await backend.renderFrame({
+                scene: resolved.scene,
+                times,
+                width,
+                height,
+                qualityPreset,
+                samples,
+                denoise,
+                device,
+                showSafeZone,
+                grid,
+                cwd: execContext?.cwd ?? null,
+                workspacePath: resolved.workspacePath,
+              });
+            } else {
+              activeBackendId = 'three-webgl2';
+              backendNotice = `Backend "${requestedBackend}" unavailable (${status.reason ?? 'not installed'}); fell back to built-in three-webgl2.${status.help ? ` Install: ${status.help}` : ''}`;
+            }
+          } else {
+            activeBackendId = 'three-webgl2';
+            backendNotice = `Backend "${requestedBackend}" is not registered; fell back to built-in three-webgl2.`;
+          }
+        }
+
+        if (activeBackendId === 'three-webgl2' && this.renderBridge) {
+          renderedFrames = await this.renderBridge.renderFrames({
+            scene: resolved.scene,
+            times,
+            width,
+            height,
+            qualityPreset,
+            showSafeZone,
+            grid,
+            cwd: execContext?.cwd ?? null,
+            workspacePath: resolved.workspacePath,
+            compareImage: compareImagePayload,
+            readWorkspaceAsset: async (relPath, scenePath) => {
+              try {
+                const res = await this.io.readAsset(relPath, scenePath);
+                return Buffer.from(res.base64, 'base64');
+              } catch {
+                return null;
+              }
+            },
+          });
+        }
 
         const filmSceneHtml = buildOpenFilmSceneHtml(resolved.scene, {
           width,
@@ -696,9 +747,12 @@ export class Scene3DStore {
         });
 
         const lines: string[] = [
-          `3D Look "${resolved.scene.title}" (${width}x${height}, quality=${qualityPreset}, toneMapping=${resolved.scene.environment.toneMapping ?? 'aces'}, preset=${resolved.scene.environment.preset}):`,
+          `3D Look "${resolved.scene.title}" (${width}x${height}, backend=${activeBackendId}, quality=${qualityPreset}, toneMapping=${resolved.scene.environment.toneMapping ?? 'aces'}, preset=${resolved.scene.environment.preset}):`,
           `- Objects: ${resolved.scene.objects.length} · Lights: ${resolved.scene.lights.length} · Times: [${times.join(', ')}]s`,
         ];
+        if (backendNotice) {
+          lines.push(`- Backend fallback: ${backendNotice}`);
+        }
         if (renderedFrames.length > 0) {
           lines.push(`- Rendered ${renderedFrames.length} deterministic frame image(s) attached below.`);
         } else {
@@ -741,6 +795,9 @@ export class Scene3DStore {
             compareImagePath,
             sceneDiff,
             renderSpec: {
+              backend: activeBackendId,
+              requestedBackend,
+              backendNotice,
               width,
               height,
               times,
@@ -763,9 +820,251 @@ export class Scene3DStore {
         return this.runBundle(mode, input, guard);
       }
 
+      case 'render_offline': {
+        return this.runRenderOfflineTool(input, execContext);
+      }
+
       default:
         throw new Scene3DError(`未知的工具动作：${action}`, 400, 'unknown_action');
     }
+  }
+
+  private parseBackendId(raw: unknown): RenderBackendId | undefined {
+    return raw === 'three-webgl2' || raw === 'blender-cycles' || raw === 'blender-eevee' ? raw : undefined;
+  }
+
+  private parseDevicePreference(raw: unknown): BlenderDevicePreference | undefined {
+    return raw === 'auto' || raw === 'metal' || raw === 'cuda' || raw === 'optix' || raw === 'hip' || raw === 'cpu'
+      ? raw
+      : undefined;
+  }
+
+  private async detectBackendsPayload(): Promise<{
+    defaultBackend: RenderBackendId;
+    backends: RenderBackendStatus[];
+  }> {
+    const backends = await this.backends.detectAll();
+    return {
+      defaultBackend: 'three-webgl2',
+      backends,
+    };
+  }
+
+  private pickOfflineBackend(requested?: RenderBackendId): RenderBackendId {
+    if (requested) return requested;
+    const rec = this.focusedId ? this.scenes.get(this.focusedId) : null;
+    const fromScene = rec?.scene.render?.backend;
+    if (fromScene && fromScene !== 'three-webgl2') return fromScene;
+    return 'blender-cycles';
+  }
+
+  private async runRenderOfflineTool(
+    input: Record<string, unknown>,
+    execContext?: { cwd?: string | null },
+  ): Promise<HostedToolResult | { text: string; details: Record<string, unknown> }> {
+    const mode = typeof input.mode === 'string' ? input.mode : 'status';
+
+    if (mode === 'status') {
+      const status = await this.detectBackendsPayload();
+      const lines = [
+        '3D Render Backends:',
+        ...status.backends.map(
+          (b) =>
+            `- ${b.id}: ${b.available ? 'available' : 'unavailable'}${b.version ? ` (${b.version})` : ''}${b.reason ? ` — ${b.reason}` : ''}`,
+        ),
+      ];
+      return {
+        text: lines.join('\n'),
+        details: status,
+      };
+    }
+
+    if (mode === 'job_status' || mode === 'cancel') {
+      const jobId = typeof input.jobId === 'string' && input.jobId.trim() ? input.jobId.trim() : '';
+      if (!jobId) {
+        throw new Scene3DError('job_status / cancel 模式必须提供 jobId', 400, 'invalid_input');
+      }
+      const backendId = this.parseBackendId(input.backend) ?? 'blender-cycles';
+      const backend = this.backends.get(backendId);
+      const waitMs = typeof input.waitMs === 'number' && Number.isFinite(input.waitMs)
+        ? Math.max(0, Math.min(25_000, Math.round(input.waitMs)))
+        : 0;
+      const view: OfflineRenderJobView =
+        mode === 'cancel'
+          ? await backend.cancelJob!(jobId)
+          : await backend.getJobStatus!(jobId, waitMs);
+      return this.formatOfflineJobToolResult(view);
+    }
+
+    const resolved = await this.resolveSceneForInspection(input);
+    const backendId = this.parseBackendId(input.backend) ?? this.pickOfflineBackend();
+    const backend = this.backends.get(backendId);
+    const detected = await backend.detect();
+    if (!detected.available) {
+      return {
+        text: `Render backend "${backendId}" is unavailable: ${detected.reason ?? 'not installed'}.\n${detected.help ? `Install guide: ${detected.help}\n` : ''}Built-in Three.js WebGL2 remains available for realtime preview and export.`,
+        details: {
+          available: false,
+          backend: backendId,
+          status: detected,
+        },
+      };
+    }
+
+    const width = typeof input.width === 'number' && Number.isFinite(input.width)
+      ? Math.max(160, Math.min(3840, Math.round(input.width)))
+      : mode === 'sequence' ? 1920 : 1280;
+    const height = typeof input.height === 'number' && Number.isFinite(input.height)
+      ? Math.max(120, Math.min(2160, Math.round(input.height)))
+      : mode === 'sequence' ? 1080 : 720;
+    const samples = typeof input.samples === 'number' && Number.isFinite(input.samples)
+      ? Math.max(1, Math.min(512, Math.round(input.samples)))
+      : resolved.scene.render?.samples;
+    const denoise = typeof input.denoise === 'boolean' ? input.denoise : resolved.scene.render?.denoise;
+    const device = this.parseDevicePreference(input.device) ?? resolved.scene.render?.device;
+    const waitMs = typeof input.waitMs === 'number' && Number.isFinite(input.waitMs)
+      ? Math.max(0, Math.min(25_000, Math.round(input.waitMs)))
+      : mode === 'frame' ? 25_000 : 5_000;
+
+    if (mode === 'frame') {
+      const time = typeof input.time === 'number' && Number.isFinite(input.time) ? Math.max(0, input.time) : 0;
+      const outputPath = typeof input.outputPath === 'string' && input.outputPath.trim()
+        ? input.outputPath.trim()
+        : defaultExportPath(resolved.scene.title, 'png');
+      if (backendId === 'three-webgl2') {
+        const frames = await backend.renderFrame({
+          scene: resolved.scene,
+          times: [time],
+          width,
+          height,
+          cwd: execContext?.cwd ?? null,
+          workspacePath: resolved.workspacePath,
+        });
+        const content: HostedToolResult['content'] = [
+          { type: 'text', text: `Rendered ${frames.length} frame(s) via three-webgl2 (${width}x${height} @ t=${time}s).` },
+          ...frames.map((f) => ({ type: 'image' as const, data: f.data, mimeType: f.mimeType })),
+        ];
+        return {
+          $hosted: 'tool-result',
+          content,
+          details: { backend: backendId, width, height, time, renderedFrameCount: frames.length },
+        };
+      }
+      const view = await backend.startFrameJob!({
+        scene: resolved.scene,
+        times: [time],
+        width,
+        height,
+        samples,
+        denoise,
+        device,
+        outputPath,
+        workspacePath: resolved.workspacePath,
+        waitMs,
+      });
+      this.recordOfflineExportIfDone(resolved.sceneId, view, width, height);
+      return this.formatOfflineJobToolResult(view);
+    }
+
+    if (mode === 'sequence') {
+      if (!backend.startSequenceJob) {
+        throw new Scene3DError(`Backend "${backendId}" does not support headless sequence jobs; choose blender-cycles or blender-eevee.`, 400, 'unsupported_backend');
+      }
+      const fps = typeof input.fps === 'number' && Number.isFinite(input.fps)
+        ? Math.max(1, Math.min(120, Math.round(input.fps)))
+        : resolved.scene.timeline.fps || 24;
+      const startTime = typeof input.startTime === 'number' && Number.isFinite(input.startTime) ? Math.max(0, input.startTime) : 0;
+      const endTime = typeof input.endTime === 'number' && Number.isFinite(input.endTime)
+        ? Math.max(startTime, input.endTime)
+        : Math.max(startTime, resolved.scene.timeline.duration || 4);
+      const slug = resolved.scene.title.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32) || 'stage-3d';
+      const stamp = new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 14);
+      const outputDir = typeof input.outputDir === 'string' && input.outputDir.trim()
+        ? input.outputDir.trim()
+        : `scenes/renders/${slug}-${stamp}`;
+      const mp4Output = typeof input.mp4Output === 'string' && input.mp4Output.trim()
+        ? input.mp4Output.trim()
+        : defaultExportPath(resolved.scene.title, 'mp4');
+      const view = await backend.startSequenceJob({
+        scene: resolved.scene,
+        width,
+        height,
+        fps,
+        startTime,
+        endTime,
+        outputDir,
+        mp4Output,
+        samples,
+        denoise,
+        device,
+        resume: input.resume === true,
+        transparent: typeof input.transparent === 'boolean' ? input.transparent : undefined,
+        workspacePath: resolved.workspacePath,
+        waitMs,
+      });
+      this.recordOfflineExportIfDone(resolved.sceneId, view, width, height, fps, endTime - startTime);
+      return this.formatOfflineJobToolResult(view);
+    }
+
+    throw new Scene3DError(`不支持的 scene3d_render mode: ${mode}`, 400, 'invalid_input');
+  }
+
+  private recordOfflineExportIfDone(
+    sceneId: string | null,
+    view: OfflineRenderJobView,
+    width: number,
+    height: number,
+    fps?: number,
+    duration?: number,
+  ): void {
+    if (!sceneId || view.state !== 'done') return;
+    const rec = this.scenes.get(sceneId);
+    if (!rec) return;
+    const files = view.files ?? [];
+    for (const filePath of files) {
+      const kind = filePath.toLowerCase().endsWith('.mp4')
+        ? 'mp4'
+        : filePath.toLowerCase().endsWith('.png')
+          ? 'png'
+          : null;
+      if (!kind) continue;
+      if (rec.exports.some((e) => e.path === filePath)) continue;
+      rec.exports = [
+        ...rec.exports.slice(-19),
+        {
+          kind,
+          path: filePath,
+          width,
+          height,
+          ...(fps !== undefined ? { fps } : {}),
+          ...(duration !== undefined ? { duration } : {}),
+          bytes: 0,
+          exportedAt: nowIso(),
+        },
+      ];
+      rec.updatedAt = nowIso();
+    }
+  }
+
+  private formatOfflineJobToolResult(view: OfflineRenderJobView): HostedToolResult {
+    const lines = [
+      `Offline Render [${view.backend}] job=${view.jobId} state=${view.state} elapsed=${(view.elapsedMs / 1000).toFixed(1)}s`,
+    ];
+    if (view.progress) lines.push(`- Progress: ${view.progress}`);
+    if (view.files && view.files.length > 0) lines.push(`- Output files: ${view.files.join(', ')}`);
+    if (view.state === 'failed' || view.state === 'timed_out') {
+      lines.push(`- Tail log:\n${view.output.slice(-800)}`);
+    }
+    const content: HostedToolResult['content'] = [{ type: 'text', text: lines.join('\n') }];
+    for (const img of view.images ?? []) {
+      const mimeType = img.mimeType === 'image/jpeg' ? 'image/jpeg' : 'image/png';
+      content.push({ type: 'image', data: img.data, mimeType });
+    }
+    return {
+      $hosted: 'tool-result',
+      content,
+      details: { ...view },
+    };
   }
 
   private async resolveSceneForInspection(input: Record<string, unknown>): Promise<{
@@ -1085,6 +1384,108 @@ export class Scene3DStore {
           record: rec,
           export: exportRec,
         };
+      }
+
+      case 'render_status': {
+        return this.detectBackendsPayload();
+      }
+
+      case 'render_frame': {
+        const rec = this.resolveRecord(input.sceneId);
+        const backendId = this.parseBackendId(input.backend) ?? this.pickOfflineBackend();
+        const backend = this.backends.get(backendId);
+        if (!backend.startFrameJob) {
+          throw new Scene3DError(`Backend "${backendId}" does not run host offline jobs`, 400, 'unsupported_backend');
+        }
+        const status = await backend.detect();
+        if (!status.available) {
+          throw new Scene3DError(status.reason ?? `Backend ${backendId} unavailable`, 412, 'backend_unavailable');
+        }
+        const width = typeof input.width === 'number' && Number.isFinite(input.width) ? Math.max(160, Math.min(3840, Math.round(input.width))) : 1280;
+        const height = typeof input.height === 'number' && Number.isFinite(input.height) ? Math.max(120, Math.min(2160, Math.round(input.height))) : 720;
+        const time = typeof input.time === 'number' && Number.isFinite(input.time) ? Math.max(0, input.time) : 0;
+        const outputPath = typeof input.outputPath === 'string' && input.outputPath.trim()
+          ? input.outputPath.trim()
+          : defaultExportPath(rec.title, 'png');
+        const job = await backend.startFrameJob({
+          scene: rec.scene,
+          times: [time],
+          width,
+          height,
+          samples: typeof input.samples === 'number' ? input.samples : rec.scene.render?.samples,
+          denoise: typeof input.denoise === 'boolean' ? input.denoise : rec.scene.render?.denoise,
+          device: this.parseDevicePreference(input.device) ?? rec.scene.render?.device,
+          outputPath,
+          workspacePath: rec.workspacePath,
+          waitMs: 500,
+        });
+        this.recordOfflineExportIfDone(rec.sceneId, job, width, height);
+        return { job, record: rec };
+      }
+
+      case 'render_sequence': {
+        const rec = this.resolveRecord(input.sceneId);
+        const backendId = this.parseBackendId(input.backend) ?? this.pickOfflineBackend();
+        const backend = this.backends.get(backendId);
+        if (!backend.startSequenceJob) {
+          throw new Scene3DError(`Backend "${backendId}" does not run host offline sequence jobs`, 400, 'unsupported_backend');
+        }
+        const status = await backend.detect();
+        if (!status.available) {
+          throw new Scene3DError(status.reason ?? `Backend ${backendId} unavailable`, 412, 'backend_unavailable');
+        }
+        const width = typeof input.width === 'number' && Number.isFinite(input.width) ? Math.max(160, Math.min(3840, Math.round(input.width))) : 1920;
+        const height = typeof input.height === 'number' && Number.isFinite(input.height) ? Math.max(120, Math.min(2160, Math.round(input.height))) : 1080;
+        const fps = typeof input.fps === 'number' && Number.isFinite(input.fps) ? Math.max(1, Math.min(120, Math.round(input.fps))) : rec.scene.timeline.fps || 24;
+        const startTime = typeof input.startTime === 'number' && Number.isFinite(input.startTime) ? Math.max(0, input.startTime) : 0;
+        const endTime = typeof input.endTime === 'number' && Number.isFinite(input.endTime) ? Math.max(startTime, input.endTime) : Math.max(startTime, rec.scene.timeline.duration || 4);
+        const slug = rec.title.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32) || 'stage-3d';
+        const stamp = new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 14);
+        const outputDir = typeof input.outputDir === 'string' && input.outputDir.trim() ? input.outputDir.trim() : `scenes/renders/${slug}-${stamp}`;
+        const mp4Output = typeof input.mp4Output === 'string' && input.mp4Output.trim() ? input.mp4Output.trim() : defaultExportPath(rec.title, 'mp4');
+        const job = await backend.startSequenceJob({
+          scene: rec.scene,
+          width,
+          height,
+          fps,
+          startTime,
+          endTime,
+          outputDir,
+          mp4Output,
+          samples: typeof input.samples === 'number' ? input.samples : rec.scene.render?.samples,
+          denoise: typeof input.denoise === 'boolean' ? input.denoise : rec.scene.render?.denoise,
+          device: this.parseDevicePreference(input.device) ?? rec.scene.render?.device,
+          resume: input.resume === true,
+          transparent: typeof input.transparent === 'boolean' ? input.transparent : undefined,
+          workspacePath: rec.workspacePath,
+          waitMs: 500,
+        });
+        this.recordOfflineExportIfDone(rec.sceneId, job, width, height, fps, endTime - startTime);
+        return { job, record: rec };
+      }
+
+      case 'render_job_status': {
+        const jobId = typeof input.jobId === 'string' ? input.jobId.trim() : '';
+        if (!jobId) throw new Scene3DError('缺少 jobId', 400, 'invalid_input');
+        const backendId = this.parseBackendId(input.backend) ?? 'blender-cycles';
+        const backend = this.backends.get(backendId);
+        if (!backend.getJobStatus) throw new Scene3DError('该后端不支持任务轮询', 400, 'unsupported_backend');
+        const job = await backend.getJobStatus(jobId, 0);
+        const rec = this.focusedId ? this.scenes.get(this.focusedId) : null;
+        if (rec && job.state === 'done') {
+          this.recordOfflineExportIfDone(rec.sceneId, job, 1920, 1080);
+        }
+        return { job, ...(rec ? { record: rec } : {}) };
+      }
+
+      case 'render_cancel': {
+        const jobId = typeof input.jobId === 'string' ? input.jobId.trim() : '';
+        if (!jobId) throw new Scene3DError('缺少 jobId', 400, 'invalid_input');
+        const backendId = this.parseBackendId(input.backend) ?? 'blender-cycles';
+        const backend = this.backends.get(backendId);
+        if (!backend.cancelJob) throw new Scene3DError('该后端不支持取消任务', 400, 'unsupported_backend');
+        const job = await backend.cancelJob(jobId);
+        return { job };
       }
 
       default:

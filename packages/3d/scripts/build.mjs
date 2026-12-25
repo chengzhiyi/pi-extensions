@@ -47,6 +47,7 @@ await build({
 await cp('src/assets/icon.svg', 'dist/icon.svg');
 await cp('src/assets/artwork.svg', 'dist/artwork.svg');
 await cp('src/assets/presets', 'dist/presets', { recursive: true });
+await cp('src/render/blender-bridge.py', 'dist/blender-bridge.py');
 
 await writeFile(
   'dist/frame.html',
@@ -77,6 +78,7 @@ const MIME = {
   '.svg': 'image/svg+xml',
   '.txt': 'text/plain',
   '.png': 'image/png',
+  '.py': 'text/x-python',
 };
 
 async function walk(dir) {

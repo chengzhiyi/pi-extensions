@@ -11,6 +11,7 @@ import {
   type HeadlessRenderBridge,
   type HeadlessRenderBridgeOptions,
 } from './headless-render-bridge.ts';
+import { createDefaultRenderBackendRegistry, type RenderBackendRegistry } from '../render/backend.ts';
 import { normalizeCheckpoint, Scene3DStore, type Scene3DRenderBridge } from './store.ts';
 
 export { createHeadlessRenderBridge, type HeadlessRenderBridge, type HeadlessRenderBridgeOptions };
@@ -19,6 +20,8 @@ export interface Scene3DRuntimeOptions {
   /** Custom renderBridge; pass `null` to disable headless rendering, or omit to use the default Playwright headless bridge. */
   renderBridge?: Scene3DRenderBridge | null;
   headlessRenderOptions?: HeadlessRenderBridgeOptions;
+  /** Optional custom render backend registry (defaults to Three.js WebGL2 + host-brokered Blender Cycles/EEVEE). */
+  backendRegistry?: RenderBackendRegistry;
 }
 
 const STATE_KEY = 'checkpoint';
@@ -111,7 +114,13 @@ export const createRuntime = (
 
         const resolvedInput = resolveUploadedInput(request.input);
         const io = createWorkspaceIO(ctx.broker);
-        const store = new Scene3DStore(io, effectiveRenderBridge);
+        const backendRegistry =
+          options.backendRegistry ??
+          createDefaultRenderBackendRegistry({
+            threeBridge: effectiveRenderBridge,
+            blender: { broker: ctx.broker, io, guard },
+          });
+        const store = new Scene3DStore(io, effectiveRenderBridge, backendRegistry);
 
         if (request.kind === 'tool' && request.action === 'guide') {
           return store.invokeTool('guide', resolvedInput, guard, { cwd: request.scope.cwd });

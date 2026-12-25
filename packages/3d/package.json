@@ -43,7 +43,8 @@
       "panels",
       "messages",
       "tool.images",
-      "browser.media"
+      "browser.media",
+      "jobs"
     ],
     "display": {
       "name": "3D Stage",

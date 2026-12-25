@@ -12,7 +12,9 @@ import { setCameraLock, setObjectLock } from '../contract/merge.ts';
 import type { WorkspaceAssetCategory, WorkspaceAssetEntry } from '../contract/paths.ts';
 import {
   createStarterScene,
+  type BlenderDevicePreference,
   type EnvironmentPreset,
+  type RenderBackendId,
   type RenderQualityPreset,
   type Scene3DBeat,
   type Scene3DDocument,
@@ -150,6 +152,21 @@ const COPY = {
     focusObject: '聚焦 (F)',
     envPreset: '光影风格',
     toneMapping: '色调映射',
+    renderBackend: '渲染后端',
+    backendThree: 'Three.js (默认)',
+    backendCycles: 'Blender Cycles',
+    backendEevee: 'Blender EEVEE',
+    blenderReady: '本机 Blender 已就绪',
+    blenderMissing: '未检测到本机 Blender（可选），继续使用内置 Three.js 渲染',
+    blenderSamples: '采样数',
+    blenderDenoise: 'OIDN 降噪',
+    blenderDevice: '计算设备',
+    offlineRenderFrame: '离线渲染单帧 PNG',
+    offlineRenderSeq: '离线渲染序列 / MP4',
+    offlineCancel: '取消离线渲染',
+    offlineRunning: '正在离线渲染',
+    offlineDone: '离线渲染已完成：',
+    offlineCancelled: '已取消离线渲染任务',
     renderQuality: '渲染画质',
     contactAo: '接触遮蔽 AO',
     bloom: '辉光 Bloom',
@@ -352,6 +369,21 @@ const COPY = {
     focusObject: 'Focus (F)',
     envPreset: 'Lighting',
     toneMapping: 'Tone Mapping',
+    renderBackend: 'Render Backend',
+    backendThree: 'Three.js (Default)',
+    backendCycles: 'Blender Cycles',
+    backendEevee: 'Blender EEVEE',
+    blenderReady: 'Local Blender ready',
+    blenderMissing: 'Local Blender (>= 4.2) not detected (optional); using built-in Three.js',
+    blenderSamples: 'Samples',
+    blenderDenoise: 'OIDN Denoise',
+    blenderDevice: 'Device',
+    offlineRenderFrame: 'Offline Render PNG',
+    offlineRenderSeq: 'Offline Render Sequence / MP4',
+    offlineCancel: 'Cancel Render',
+    offlineRunning: 'Offline rendering',
+    offlineDone: 'Offline render completed: ',
+    offlineCancelled: 'Offline render cancelled',
     renderQuality: 'Render Quality',
     contactAo: 'Contact AO',
     bloom: 'Bloom',
@@ -960,6 +992,28 @@ export function App() {
   const [openPath, setOpenPath] = useState('scenes/stage-3d.pi3d');
   const [copiedPath, setCopiedPath] = useState<string | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
+  const [backendStatuses, setBackendStatuses] = useState<
+    Array<{
+      id: RenderBackendId;
+      label: string;
+      available: boolean;
+      version?: string | null;
+      reason?: string | null;
+      help?: string | null;
+    }>
+  >([
+    { id: 'three-webgl2', label: 'Three.js WebGL2', available: true, version: 'WebGL2' },
+    { id: 'blender-cycles', label: 'Blender Cycles', available: false, version: null },
+    { id: 'blender-eevee', label: 'Blender EEVEE', available: false, version: null },
+  ]);
+  const [offlineJob, setOfflineJob] = useState<{
+    jobId: string;
+    backend: RenderBackendId;
+    state: 'queued' | 'running' | 'done' | 'failed' | 'cancelled' | 'timed_out';
+    progress: string | null;
+    elapsedMs: number;
+    files?: string[];
+  } | null>(null);
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -1861,6 +1915,185 @@ export function App() {
         recordRef.current = res.record;
         showToast(`${t.savedToWorkspace}${res.export.path}`);
       }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    }
+  };
+
+  const refreshBackendStatuses = useCallback(async () => {
+    if (!isHosted) return;
+    try {
+      const res = await invokeAction<{
+        backends?: Array<{
+          id: RenderBackendId;
+          label: string;
+          available: boolean;
+          version?: string | null;
+          reason?: string | null;
+          help?: string | null;
+        }>;
+      }>('render_status', {});
+      if (Array.isArray(res?.backends) && res.backends.length > 0) {
+        setBackendStatuses(res.backends);
+      }
+    } catch {
+      // Optional offline backend probe must never disrupt default Three.js editing
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isHosted || !mount || mount.kind === 'controller') return;
+    void refreshBackendStatuses();
+  }, [mount, refreshBackendStatuses]);
+
+  useEffect(() => {
+    if (!isHosted || !offlineJob || (offlineJob.state !== 'running' && offlineJob.state !== 'queued')) return;
+    let active = true;
+    const timer = window.setInterval(() => {
+      void invokeAction<{
+        job: {
+          jobId: string;
+          backend: RenderBackendId;
+          state: 'queued' | 'running' | 'done' | 'failed' | 'cancelled' | 'timed_out';
+          progress: string | null;
+          elapsedMs: number;
+          files?: string[];
+          output?: string;
+        };
+        record?: Scene3DRecord;
+      }>('render_job_status', { jobId: offlineJob.jobId, backend: offlineJob.backend })
+        .then((res) => {
+          if (!active || !res?.job) return;
+          setOfflineJob(res.job);
+          if (res.record) {
+            setRecord(res.record);
+            recordRef.current = res.record;
+          }
+          if (res.job.state === 'done') {
+            showToast(`${t.offlineDone}${res.job.files?.join(', ') || 'OK'}`);
+          } else if (res.job.state === 'failed' || res.job.state === 'timed_out') {
+            showToast(res.job.output?.slice(-240) || `Offline render ${res.job.state}`, true);
+          } else if (res.job.state === 'cancelled') {
+            showToast(t.offlineCancelled);
+          }
+        })
+        .catch(() => {
+          /* ignore transient poll error */
+        });
+    }, 1500);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [offlineJob, showToast, t.offlineCancelled, t.offlineDone]);
+
+  const handleOfflineRenderFrame = async () => {
+    const cur = recordRef.current;
+    if (!cur || !isHosted) return;
+    setOpenMenu(null);
+    const activeBackend: RenderBackendId =
+      cur.scene.render?.backend && cur.scene.render.backend !== 'three-webgl2'
+        ? cur.scene.render.backend
+        : 'blender-cycles';
+    const width = uhd4k ? 3840 : 1920;
+    const height = uhd4k ? 2160 : 1080;
+    try {
+      const res = await invokeAction<{
+        job: {
+          jobId: string;
+          backend: RenderBackendId;
+          state: 'queued' | 'running' | 'done' | 'failed' | 'cancelled' | 'timed_out';
+          progress: string | null;
+          elapsedMs: number;
+          files?: string[];
+        };
+        record?: Scene3DRecord;
+      }>('render_frame', {
+        sceneId: cur.sceneId,
+        backend: activeBackend,
+        width,
+        height,
+        time: currentTime,
+        samples: cur.scene.render?.samples,
+        denoise: cur.scene.render?.denoise,
+        device: cur.scene.render?.device,
+      });
+      setOfflineJob(res.job);
+      if (res.record) {
+        setRecord(res.record);
+        recordRef.current = res.record;
+      }
+      if (res.job.state === 'done') {
+        showToast(`${t.offlineDone}${res.job.files?.join(', ') || 'OK'}`);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    }
+  };
+
+  const handleOfflineRenderSequence = async () => {
+    const cur = recordRef.current;
+    if (!cur || !isHosted) return;
+    setOpenMenu(null);
+    const activeBackend: RenderBackendId =
+      cur.scene.render?.backend && cur.scene.render.backend !== 'three-webgl2'
+        ? cur.scene.render.backend
+        : 'blender-cycles';
+    const width = video720p ? 1280 : 1920;
+    const height = video720p ? 720 : 1080;
+    const fps = cur.scene.timeline.fps || 24;
+    const endTime = cur.scene.timeline.duration || 4;
+    try {
+      const res = await invokeAction<{
+        job: {
+          jobId: string;
+          backend: RenderBackendId;
+          state: 'queued' | 'running' | 'done' | 'failed' | 'cancelled' | 'timed_out';
+          progress: string | null;
+          elapsedMs: number;
+          files?: string[];
+        };
+        record?: Scene3DRecord;
+      }>('render_sequence', {
+        sceneId: cur.sceneId,
+        backend: activeBackend,
+        width,
+        height,
+        fps,
+        startTime: 0,
+        endTime,
+        samples: cur.scene.render?.samples,
+        denoise: cur.scene.render?.denoise,
+        device: cur.scene.render?.device,
+      });
+      setOfflineJob(res.job);
+      if (res.record) {
+        setRecord(res.record);
+        recordRef.current = res.record;
+      }
+      if (res.job.state === 'done') {
+        showToast(`${t.offlineDone}${res.job.files?.join(', ') || 'OK'}`);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    }
+  };
+
+  const handleCancelOfflineJob = async () => {
+    if (!offlineJob || !isHosted) return;
+    try {
+      const res = await invokeAction<{
+        job: {
+          jobId: string;
+          backend: RenderBackendId;
+          state: 'queued' | 'running' | 'done' | 'failed' | 'cancelled' | 'timed_out';
+          progress: string | null;
+          elapsedMs: number;
+          files?: string[];
+        };
+      }>('render_cancel', { jobId: offlineJob.jobId, backend: offlineJob.backend });
+      setOfflineJob(res.job);
+      showToast(t.offlineCancelled);
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), true);
     }
@@ -2980,6 +3213,33 @@ export function App() {
                     <span>{t.exportVideo}</span>
                   </button>
                 </div>
+
+                {isHosted &&
+                  backendStatuses.some((b) => b.id !== 'three-webgl2' && b.available) && (
+                    <>
+                      <div className="pi3d-menu-divider" />
+                      <div className="pi3d-export-group">
+                        <button
+                          className="pi3d-btn pi3d-btn-subtle"
+                          onClick={() => void handleOfflineRenderFrame()}
+                          disabled={offlineJob?.state === 'running' || offlineJob?.state === 'queued'}
+                          data-action="offline-render-frame"
+                        >
+                          <Icon name="download" />
+                          <span>{t.offlineRenderFrame} (Blender)</span>
+                        </button>
+                        <button
+                          className="pi3d-btn pi3d-btn-subtle"
+                          onClick={() => void handleOfflineRenderSequence()}
+                          disabled={offlineJob?.state === 'running' || offlineJob?.state === 'queued'}
+                          data-action="offline-render-sequence"
+                        >
+                          <Icon name="film" />
+                          <span>{t.offlineRenderSeq} (Blender)</span>
+                        </button>
+                      </div>
+                    </>
+                  )}
 
                 <div className="pi3d-menu-divider" />
 
@@ -4495,6 +4755,133 @@ export function App() {
                       </button>
                     ))}
                   </div>
+                  <span className="pi3d-field-label">{t.renderBackend}</span>
+                  <div className="pi3d-preset-chips">
+                    {(['three-webgl2', 'blender-cycles', 'blender-eevee'] as RenderBackendId[]).map((backendId) => {
+                      const st = backendStatuses.find((b) => b.id === backendId);
+                      const label =
+                        backendId === 'three-webgl2'
+                          ? t.backendThree
+                          : backendId === 'blender-cycles'
+                            ? t.backendCycles
+                            : t.backendEevee;
+                      const active = (scene.render?.backend ?? 'three-webgl2') === backendId;
+                      return (
+                        <button
+                          key={backendId}
+                          className={`pi3d-chip ${active ? 'active' : ''}`}
+                          data-render-backend={backendId}
+                          title={st?.reason ?? label}
+                          onClick={() =>
+                            handleUpdateStage((s) => ({
+                              ...s,
+                              render: { ...(s.render ?? {}), backend: backendId },
+                            }))
+                          }
+                        >
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {(() => {
+                    const blenderSt = backendStatuses.find((b) => b.id === 'blender-cycles');
+                    const activeBackend = scene.render?.backend ?? 'three-webgl2';
+                    const isBlenderSelected = activeBackend === 'blender-cycles' || activeBackend === 'blender-eevee';
+                    return (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 6 }}>
+                        <div style={{ fontSize: 11, color: blenderSt?.available ? 'var(--accent, #22c55e)' : 'var(--text-subtle)', lineHeight: 1.4 }}>
+                          {blenderSt?.available
+                            ? `${t.blenderReady}${blenderSt.version ? ` (v${blenderSt.version})` : ''}`
+                            : `${t.blenderMissing}${blenderSt?.help ? ` · ${blenderSt.help}` : ''}`}
+                        </div>
+                        {isBlenderSelected && (
+                          <>
+                            <div className="pi3d-slider-row">
+                              <span className="pi3d-field-label">
+                                <span>{t.blenderSamples}</span>
+                                <span>{scene.render?.samples ?? 32}</span>
+                              </span>
+                              <input
+                                type="range"
+                                min={4}
+                                max={256}
+                                step={4}
+                                value={scene.render?.samples ?? 32}
+                                onChange={(e) =>
+                                  handleUpdateStage((s) => ({
+                                    ...s,
+                                    render: { ...(s.render ?? {}), samples: Number(e.target.value) },
+                                  }))
+                                }
+                              />
+                            </div>
+                            <label className="pi3d-toggle-row">
+                              <span>{t.blenderDenoise}</span>
+                              <input
+                                type="checkbox"
+                                checked={scene.render?.denoise !== false}
+                                onChange={(e) =>
+                                  handleUpdateStage((s) => ({
+                                    ...s,
+                                    render: { ...(s.render ?? {}), denoise: e.target.checked },
+                                  }))
+                                }
+                              />
+                            </label>
+                            <div className="pi3d-preset-chips">
+                              {(['auto', 'metal', 'cuda', 'hip', 'cpu'] as BlenderDevicePreference[]).map((dev) => (
+                                <button
+                                  key={dev}
+                                  className={`pi3d-chip ${(scene.render?.device ?? 'auto') === dev ? 'active' : ''}`}
+                                  onClick={() =>
+                                    handleUpdateStage((s) => ({
+                                      ...s,
+                                      render: { ...(s.render ?? {}), device: dev },
+                                    }))
+                                  }
+                                >
+                                  {dev}
+                                </button>
+                              ))}
+                            </div>
+                            {isHosted && blenderSt?.available && (
+                              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                                <button
+                                  className="pi3d-btn pi3d-btn-subtle"
+                                  disabled={offlineJob?.state === 'running' || offlineJob?.state === 'queued'}
+                                  onClick={() => void handleOfflineRenderFrame()}
+                                >
+                                  {t.offlineRenderFrame}
+                                </button>
+                                <button
+                                  className="pi3d-btn pi3d-btn-primary"
+                                  disabled={offlineJob?.state === 'running' || offlineJob?.state === 'queued'}
+                                  onClick={() => void handleOfflineRenderSequence()}
+                                >
+                                  {t.offlineRenderSeq}
+                                </button>
+                              </div>
+                            )}
+                          </>
+                        )}
+                        {offlineJob && (offlineJob.state === 'running' || offlineJob.state === 'queued') && (
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, padding: '6px 8px', borderRadius: 8, background: 'rgba(56, 189, 248, 0.12)', fontSize: 11 }}>
+                            <span>
+                              {t.offlineRunning} ({offlineJob.backend}){offlineJob.progress ? ` · ${offlineJob.progress}` : ''}
+                            </span>
+                            <button
+                              className="pi3d-btn pi3d-btn-subtle"
+                              style={{ padding: '2px 8px', fontSize: 11 }}
+                              onClick={() => void handleCancelOfflineJob()}
+                            >
+                              {t.offlineCancel}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
                   <span className="pi3d-field-label">{t.renderQuality}</span>
                   <div className="pi3d-preset-chips">
                     {(['draft', 'studio', 'cinema'] as RenderQualityPreset[]).map((qualityPreset) => (
