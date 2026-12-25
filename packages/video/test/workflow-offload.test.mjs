@@ -614,7 +614,16 @@ test('frontend UI DOM behavior: single-machine hides #render-bar completely; mul
         }
         hostPort.postMessage({ type: 'response', id: data.id, ok: true, value: null });
       } catch (err) {
-        hostPort.postMessage({ type: 'response', id: data.id, ok: false, error: { message: String(err?.message ?? err) } });
+        hostPort.postMessage({
+          type: 'response',
+          id: data.id,
+          ok: false,
+          error: {
+            message: String(err?.message ?? err),
+            ...(err?.code ? { code: err.code } : {}),
+            ...(err?.status ? { status: err.status } : {}),
+          },
+        });
       }
     };
 
@@ -772,4 +781,110 @@ test('frontend UI DOM behavior: single-machine hides #render-bar completely; mul
   cancelBtns[1].click();
   await new Promise((r) => setTimeout(r, 30));
   assert.deepEqual(cancelledIds, ['wfjob_dom_2']);
+
+  // 3. Host rejecting action('peers') with action_denied (403) stops repeated peer polling
+  let deniedPeerCalls = 0;
+  const deniedHost = await mountFrame({
+    peers: [],
+    films: [{ folder: 'videos/demo', name: 'demo', modifiedMs: Date.now(), durationS: 10, width: 1920, height: 1080, clips: 1 }],
+    onAction: async (name) => {
+      if (name === 'peers') {
+        deniedPeerCalls += 1;
+        throw Object.assign(new Error('Action peers denied by policy'), { code: 'action_denied', status: 403 });
+      }
+      return undefined;
+    },
+  });
+  assert.equal(deniedHost.window.document.getElementById('render-bar').hidden, true);
+  assert.equal(deniedPeerCalls, 1, 'initial peers probe should happen once');
+  // Opening a film in Studio triggers openFilm() -> pollPeers() + scheduleStudioPeersPoll(),
+  // which must NOT re-call action('peers') once action_denied was observed.
+  deniedHost.window.document.querySelector('.film[data-folder="videos/demo"]').click();
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(deniedHost.window.__video.phase(), 'studio');
+  assert.equal(deniedPeerCalls, 1, 'must stop polling peers after action_denied / 403');
+});
+
+test('jobs action dedupes underlying local broker and scene3d jobs represented by local wfjob_* or matching asyncJobId', async (t) => {
+  const ws = await makeTmpDir(t, 'wf-dedupe');
+  await mkdir(join(ws, 'videos/ep1'), { recursive: true });
+  await writeFile(join(ws, 'videos/ep1/film.html'), '<!doctype html><html></html>\n');
+
+  const mgr = createScene3dJobManager();
+  let releaseScene3d;
+  const scene3dGate = new Promise((r) => { releaseScene3d = r; });
+  t.after(() => releaseScene3d?.());
+
+  // Start an underlying local scene3d job that a workflow job wraps via result.asyncJobId
+  const startedS3d = mgr.startJob({
+    cwd: ws,
+    folder: 'videos/ep1',
+    renderFn: async () => {
+      await scene3dGate;
+      return { mode: 'render', outputPath: 'videos/ep1/out.mp4', totalFrames: 1, files: ['videos/ep1/out.mp4'] };
+    },
+  });
+
+  const b = makeBroker({
+    'jobs.dispatch': (i) => ({
+      jobId: i.action === 'render_scene3d' ? 'wfjob_local_s3d' : 'wfjob_local_openfilm',
+      pluginId: i.pluginId,
+      action: i.action,
+      targetNode: i.targetNode,
+      state: 'running',
+      progress: 'Starting',
+      progressPercent: 0,
+      stageLabel: 'starting',
+    }),
+    'jobs.status': (i) => {
+      if (i.jobId === 'wfjob_local_s3d') {
+        return {
+          jobId: 'wfjob_local_s3d',
+          pluginId: '@chengzhiyi/pi-video',
+          action: 'render_scene3d',
+          targetNode: 'local',
+          state: 'running',
+          progress: '1/10 frames',
+          progressPercent: 10,
+          stageLabel: 'rendering',
+          result: { asyncJobId: startedS3d.jobId },
+        };
+      }
+      return {
+        jobId: 'wfjob_local_openfilm',
+        pluginId: '@chengzhiyi/pi-video',
+        action: 'render',
+        targetNode: 'local',
+        state: 'running',
+        progress: '10/100 frames',
+        progressPercent: 10,
+        stageLabel: 'rendering',
+      };
+    },
+    'jobs.list': () => ({
+      jobs: [
+        { jobId: 'r_dup', command: 'render', state: 'running', folder: 'videos/ep1', output: '', progress: '10/100 frames' },
+        { jobId: 'r_other', command: 'render', state: 'running', folder: 'videos/other', output: '', progress: '2/10 frames' },
+      ],
+    }),
+  });
+
+  const rt = createRuntime({ broker: b }, { scene3dJobs: mgr });
+  const scope = { cwd: ws, sessionId: 's-dedupe', workspaceId: 'w1' };
+  const frame = (action, input = {}) => rt.invoke({ requestId: 'r', generation: 1, scope, kind: 'action', action, input });
+
+  await frame('render_offload', { folder: 'videos/ep1', targetNode: 'local' });
+  await frame('render_offload', { folder: 'videos/ep1', targetNode: 'local', kind: 'scene3d' });
+
+  const { jobs } = await frame('jobs');
+  const ids = jobs.map((j) => j.jobId);
+  assert(ids.includes('wfjob_local_openfilm'), 'local openfilm wfjob must be shown');
+  assert(ids.includes('wfjob_local_s3d'), 'local scene3d wfjob must be shown');
+  assert(ids.includes('r_other'), 'unrelated local render on another folder must stay visible');
+  assert(!ids.includes('r_dup'), 'duplicate underlying local openfilm job for same folder+command must be deduped');
+  assert(!ids.includes(startedS3d.jobId), 'duplicate underlying scene3d job matching result.asyncJobId must be deduped');
+
+  // Ensure background job finishes & flushes its persisted snapshot BEFORE makeTmpDir's t.after removes ws
+  releaseScene3d();
+  await mgr.getJob(startedS3d.jobId, { cwd: ws, folder: 'videos/ep1', waitMs: 2000 });
 });

@@ -1402,12 +1402,14 @@ export const createRuntime = (ctx, options = {}) => {
       }
       case 'jobs': {
         const workflowJobs = [];
+        const suppressedJobIds = new Set();
+        const localWfCounts = new Map();
         for (const [jobId, meta] of [...offloadedJobs.entries()].reverse()) {
           try {
             const job = await broker.call('jobs.status', { jobId });
             const outputAssets = Array.isArray(job?.outputAssets) ? job.outputAssets : [];
             const materialization = job?.materialization ?? null;
-            workflowJobs.push({
+            const formatted = {
               jobId: job?.jobId ?? jobId,
               kind: 'workflow',
               command: job?.action ?? meta.action,
@@ -1421,15 +1423,37 @@ export const createRuntime = (ctx, options = {}) => {
               outputAssets,
               materialization,
               error: job?.error ?? null,
-            });
+            };
+            workflowJobs.push(formatted);
+            const exactId = job?.asyncJobId ?? job?.underlyingJobId ?? job?.result?.asyncJobId ?? job?.result?.jobId;
+            if (typeof exactId === 'string' && exactId) {
+              suppressedJobIds.add(exactId);
+            } else if (formatted.targetNode === 'local' && formatted.folder) {
+              const key = `${formatted.command}\0${formatted.folder}`;
+              localWfCounts.set(key, (localWfCounts.get(key) ?? 0) + 1);
+            }
           } catch (error) {
             if (error?.status === 404 || error?.code === 'not_found') {
               offloadedJobs.delete(jobId);
             }
           }
         }
-        const brokerJobs = await broker.call('jobs.list', {}).then((r) => r.jobs.filter((j) => j.command === 'render').map(jobView)).catch(() => []);
-        const localJobs = scene3dJobs.listJobs();
+        const dedupeUnderlying = (list) => list.filter((j) => {
+          if (suppressedJobIds.has(j.jobId)) return false;
+          if (j.folder) {
+            const key = `${j.command}\0${j.folder}`;
+            const remaining = localWfCounts.get(key) ?? 0;
+            if (remaining > 0) {
+              localWfCounts.set(key, remaining - 1);
+              return false;
+            }
+          }
+          return true;
+        });
+        const brokerJobs = dedupeUnderlying(
+          await broker.call('jobs.list', {}).then((r) => r.jobs.filter((j) => j.command === 'render').map(jobView)).catch(() => []),
+        );
+        const localJobs = dedupeUnderlying(scene3dJobs.listJobs());
         return { jobs: [...workflowJobs, ...localJobs, ...brokerJobs] };
       }
       case 'cancel': {

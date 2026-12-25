@@ -7,7 +7,7 @@ const hosted = !!params.get('parentOrigin');
 const $ = (id) => document.getElementById(id);
 const state = {
   mount: null, url: null, phase: 'starting', films: [], seenCurrent: undefined,
-  jobs: [], remotePeers: [], selectedRenderNode: 'local',
+  jobs: [], remotePeers: [], selectedRenderNode: 'local', peersUnsupported: false,
   timers: new Set(), opening: false, listing: false, offloading: false,
 };
 let jobsTimer = null;
@@ -407,11 +407,16 @@ function renderRenderBar() {
   $('render-export').disabled = state.offloading || !activeFolder;
 }
 async function pollPeers() {
+  if (state.peersUnsupported) return;
   let peers = [];
   try {
     const res = await action('peers');
     peers = Array.isArray(res?.peers) ? res.peers : [];
-  } catch {
+  } catch (error) {
+    if (error?.code === 'action_denied' || error?.status === 403) {
+      state.peersUnsupported = true;
+      if (peersTimer) { clearTimeout(peersTimer); peersTimer = null; }
+    }
     peers = [];
   }
   state.remotePeers = peers.filter((p) => p && !p.local && p.online);
@@ -420,10 +425,10 @@ async function pollPeers() {
 }
 function scheduleStudioPeersPoll() {
   if (peersTimer) { clearTimeout(peersTimer); peersTimer = null; }
-  if (state.phase !== 'studio') return;
+  if (state.phase !== 'studio' || state.peersUnsupported) return;
   peersTimer = setTimeout(() => {
     peersTimer = null;
-    if (state.phase !== 'studio') return;
+    if (state.phase !== 'studio' || state.peersUnsupported) return;
     void pollPeers();
     scheduleStudioPeersPoll();
   }, 15_000);
