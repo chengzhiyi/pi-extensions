@@ -142,7 +142,7 @@
     "test": "node --test test/*.test.mjs"
   },
   "piRelease": {
-    "fingerprint": "99be6d4ea926a44d2189c1db8f5704bc894b8b1c4f924dfd4989eeb5a6d94887",
-    "source": "8874d2bcd5b18f0e86958ebaceadd9d2bb2b98ee"
+    "source": "8874d2bcd5b18f0e86958ebaceadd9d2bb2b98ee",
+    "fingerprint": "99be6d4ea926a44d2189c1db8f5704bc894b8b1c4f924dfd4989eeb5a6d94887"
   }
 }
