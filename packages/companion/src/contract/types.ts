@@ -64,7 +64,7 @@ export interface CompanionConfig {
   /** `"builtin:orb"` or workspace-relative path to `.vrm`, `.glb`, or `avatar.json`. */
   activeAvatar: string;
   voiceTrack: "auto" | "realtime" | "streaming" | "local";
-  preferredProvider: "auto" | "google" | "openai" | "google-cloud-tts" | "groq";
+  preferredProvider: "auto" | "google" | "google-vertex" | "openai" | "google-cloud-tts" | "groq";
   preferredVoice: string;
   languageCode: string;
   wakeWordEnabled: boolean;
@@ -190,7 +190,7 @@ export function normalizeCompanionConfig(raw: unknown, base: CompanionConfig = D
     : normalizeWorkspaceAvatarPath(raw.activeAvatar) ?? base.activeAvatar;
   const voiceTrack = raw.voiceTrack === "auto" || raw.voiceTrack === "realtime" || raw.voiceTrack === "streaming" || raw.voiceTrack === "local"
     ? raw.voiceTrack : base.voiceTrack;
-  const preferredProvider = raw.preferredProvider === "auto" || raw.preferredProvider === "google" || raw.preferredProvider === "openai"
+  const preferredProvider = raw.preferredProvider === "auto" || raw.preferredProvider === "google" || raw.preferredProvider === "google-vertex" || raw.preferredProvider === "openai"
     || raw.preferredProvider === "google-cloud-tts" || raw.preferredProvider === "groq"
     ? raw.preferredProvider : base.preferredProvider;
   return {

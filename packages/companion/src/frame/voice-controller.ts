@@ -193,10 +193,12 @@ export class CompanionVoiceController {
     if (wantRealtime) {
       try {
         const ticket = await this.host.invokeAction<HostedVoiceRealtimeResult>("voice_mint_realtime", {
-          ...(this.config.preferredProvider === "google" || this.config.preferredProvider === "openai" ? { provider: this.config.preferredProvider } : {}),
+          ...(this.config.preferredProvider === "google" || this.config.preferredProvider === "google-vertex" || this.config.preferredProvider === "openai"
+            ? { provider: this.config.preferredProvider }
+            : {}),
           voice: this.config.preferredVoice,
         });
-        if (ticket.provider === "google" && ticket.transport === "websocket") {
+        if ((ticket.provider === "google" || ticket.provider === "google-vertex") && ticket.transport === "websocket") {
           await this.connectGoogleRealtime(ticket);
           this.emitTelemetry({ activeTrack: "realtime" });
           return;
@@ -233,7 +235,8 @@ export class CompanionVoiceController {
   }
 
   private async connectGoogleRealtime(ticket: HostedVoiceRealtimeResult): Promise<void> {
-    const ws = new WebSocket(`${ticket.url}?access_token=${encodeURIComponent(ticket.token)}`);
+    const queryParam = ticket.authQueryParam ?? (ticket.provider === "google-vertex" ? "ticket" : "access_token");
+    const ws = new WebSocket(`${ticket.url}?${queryParam}=${encodeURIComponent(ticket.token)}`);
     this.realtimeWs = ws;
     await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error("Realtime handshake timed out")), 12_000);
@@ -243,10 +246,14 @@ export class CompanionVoiceController {
             model: ticket.model,
             generationConfig: {
               responseModalities: ["AUDIO"],
+              thinkingConfig: { thinkingBudget: 0 },
               speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: this.config.preferredVoice || "Puck" } } },
             },
+            realtimeInputConfig: {
+              automaticActivityDetection: { disabled: true },
+            },
             systemInstruction: {
-              parts: [{ text: "你是用户的 3D 桌面语音搭档，用简短自然的中文口语回复。需要修改文件、表格、画板、代码或执行任务时，调用 dispatch_to_agent 交给后台 Pi Agent 并先简短回应。" }],
+              parts: [{ text: "你是用户的 3D 桌面语音搭档，用极其简短自然的中文口语回复（1~2句）。需要修改文件、表格、画板、代码或执行任务时，调用 dispatch_to_agent 交给后台 Pi Agent，并立刻用一句简短口语告诉用户已交给后台处理。" }],
             },
             tools: [{
               functionDeclarations: [{
@@ -315,17 +322,31 @@ export class CompanionVoiceController {
       }
     }
 
-    // Track A: stream 20ms PCM directly over realtime WebSocket
+    // Track A: stream 20ms PCM directly over realtime WebSocket with client VAD activityStart/activityEnd
     if (this.realtimeWs && this.realtimeWs.readyState === WebSocket.OPEN) {
-      if (isSpeech) { this.vadSpeechFrames++; this.vadSilenceFrames = 0; }
-      else if (this.vadSpeechFrames > 0) {
+      if (isSpeech) {
+        if (this.vadSpeechFrames === 0) {
+          this.realtimeWs.send(JSON.stringify({ realtimeInput: { activityStart: {} } }));
+        }
+        this.vadSpeechFrames++;
+        this.vadSilenceFrames = 0;
+        const bytes = new Uint8Array(pcm16.buffer, pcm16.byteOffset, pcm16.byteLength);
+        this.realtimeWs.send(JSON.stringify({
+          realtimeInput: { audio: { mimeType: "audio/pcm;rate=16000", data: bytesToBase64(bytes) } },
+        }));
+      } else if (this.vadSpeechFrames > 0) {
         this.vadSilenceFrames++;
-        if (this.vadSilenceFrames === 14) this.lastUserSpeechEndMs = performance.now();
+        const bytes = new Uint8Array(pcm16.buffer, pcm16.byteOffset, pcm16.byteLength);
+        this.realtimeWs.send(JSON.stringify({
+          realtimeInput: { audio: { mimeType: "audio/pcm;rate=16000", data: bytesToBase64(bytes) } },
+        }));
+        if (this.vadSilenceFrames === 12) {
+          this.realtimeWs.send(JSON.stringify({ realtimeInput: { activityEnd: {} } }));
+          this.lastUserSpeechEndMs = performance.now();
+          this.vadSpeechFrames = 0;
+          this.vadSilenceFrames = 0;
+        }
       }
-      const bytes = new Uint8Array(pcm16.buffer, pcm16.byteOffset, pcm16.byteLength);
-      this.realtimeWs.send(JSON.stringify({
-        realtimeInput: { audio: { mimeType: "audio/pcm;rate=16000", data: bytesToBase64(bytes) } },
-      }));
       return;
     }
 
