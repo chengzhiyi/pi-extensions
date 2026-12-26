@@ -135,7 +135,7 @@
     "directory": "packages/excalidraw"
   },
   "piRelease": {
-    "fingerprint": "a0b25e73666615c3caffdc3e737a390b42fe4f01bbb5a2bc52f15a35541042ae",
-    "source": "4e4af03a61f53323d332476fdf54e51a314a24ee"
+    "source": "4e4af03a61f53323d332476fdf54e51a314a24ee",
+    "fingerprint": "a0b25e73666615c3caffdc3e737a390b42fe4f01bbb5a2bc52f15a35541042ae"
   }
 }
