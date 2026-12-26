@@ -1,3 +1,12 @@
+---
+id: pi-pencil-plan
+title: "@chengzhiyi/pi-pencil Architecture & Plan"
+layer: design
+triggers: [pi-pencil, pencil, fig, canvaskit, yoga, wasm, yjs]
+updated: "2026-12-26"
+status: active
+---
+
 # `@chengzhiyi/pi-pencil`: plan
 
 Status: proposal, 2026-11-06. Nothing is implemented yet. Each decision names where it lives: **[host]** = `pi-webapp`, **[protocol]** = `packages/protocol`, **[plugin]** = `packages/pencil`.

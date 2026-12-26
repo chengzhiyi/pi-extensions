@@ -19,7 +19,7 @@ Pi 扩展与 pi-webapp 浏览器 UI 的 pnpm 工作区。已包含的包：
 首次准备：
 
 ```bash
-cd /Users/chengcheng/Desktop/ALL/AI/pi-extensions
+cd ../pi-extensions
 pnpm install
 pnpm build
 cd ../pi-webapp
@@ -30,12 +30,12 @@ npm run build
 两个终端分别运行：
 
 ```bash
-cd /Users/chengcheng/Desktop/ALL/AI/pi-extensions
+cd ../pi-extensions
 pnpm dev
 ```
 
 ```bash
-cd /Users/chengcheng/Desktop/ALL/AI/pi-webapp
+cd ../pi-webapp
 PI_WEBAPP_PLUGIN_DEV_ROOTS=../pi-extensions/packages/plan-mode npm run start
 ```
 
@@ -46,7 +46,7 @@ PI_WEBAPP_PLUGIN_DEV_ROOTS=../pi-extensions/packages/plan-mode npm run start
 验证：
 
 ```bash
-cd /Users/chengcheng/Desktop/ALL/AI/pi-extensions
+cd ../pi-extensions
 pnpm build && pnpm check && pnpm test
 cd ../pi-webapp
 npm run check && npm test && npm run build

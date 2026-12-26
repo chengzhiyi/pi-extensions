@@ -1,3 +1,12 @@
+---
+id: ci-staged-first-publication
+title: "First publication: CI staging and human 2FA promotion"
+layer: runbook
+triggers: [publish, release, stage, npm, 2FA, OIDC, trusted-publisher, ci]
+updated: "2026-12-26"
+status: active
+---
+
 # First publication: CI staging, human 2FA promotion
 
 New package names are **never directly published** by the release script. Existing initialized packages keep their configured npm Trusted Publisher/OIDC path. This implements the ORI-22 owner's `staged-ci` choice (2026-10-25); it does not authorize host/alpha release work.

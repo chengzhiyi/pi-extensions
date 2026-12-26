@@ -1,3 +1,12 @@
+---
+id: pi-video-plan
+title: "@chengzhiyi/pi-video Architecture & Plan"
+layer: design
+triggers: [pi-video, video, openfilm, studio, jobs, render]
+updated: "2026-12-26"
+status: active
+---
+
 # `@chengzhiyi/pi-video`: plan
 
 Status: approved 2026-11-11. P1 (platform) and P2 (MVP) are implemented and uncommitted; see §8. P3–P5 are open. Trial: 2026-11-10; feasibility spike: [`packages/video/SPIKE.md`](../packages/video/SPIKE.md). Each decision names where it lives: **[host]** = `pi-webapp`, **[protocol]** = `packages/protocol`, **[plugin]** = `packages/video`.
