@@ -1,69 +1,128 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { execFile, execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import { readWorkspace } from './workspace.mjs';
+
+const execFileAsync = promisify(execFile);
 
 export function validatePackedPackage(tarball, expected, versions) {
   const files = execFileSync('tar', ['-tf', tarball], { encoding: 'utf8' }).trim().split('\n');
-  const manifest = JSON.parse(execFileSync('tar', ['-xOf', tarball, 'package/package.json'], { encoding: 'utf8' }));
-  const allowed = new Set(['package/package.json', 'package/README.md', 'package/LICENSE', 'package/NOTICE.txt']);
-  if (manifest.piWebapp?.apiVersion === 2) {
-    const resourcePath = manifest.piWebapp.resourcesManifest;
-    assert(/^\.\/dist\/[\w.-]+\.json$/.test(resourcePath), 'Invalid resources manifest');
-    const resourceFile = `package/${resourcePath.slice(2)}`;
-    allowed.add(resourceFile);
-    const resources = JSON.parse(execFileSync('tar', ['-xOf', tarball, resourceFile], {encoding: 'utf8'}));
-    assert.equal(resources.version, 1);
-    assert(Array.isArray(resources.files) && resources.files.length <= 4096);
-    for (const item of resources.files) {
-      // Same types the host validates for hosted plugins (web assets + host-executed .py bridge scripts).
-      assert(/^\.\/dist\/(?:[\w.-]+\/)*[\w.-]+\.(?:js|cjs|css|html|json|woff2?|ttf|otf|wasm|txt|svg|png|py)$/.test(item.path) && !item.path.split('/').slice(1).some(p => p === '.' || p === '..'), 'Uncontrolled resource');
-      const path = `package/${item.path.slice(2)}`;
-      assert(!allowed.has(path), 'Duplicate resource'); allowed.add(path);
-      const bytes = execFileSync('tar', ['-xOf', tarball, path], {maxBuffer: 64 * 1024 * 1024});
-      assert.equal(bytes.length, item.bytes, `Resource size mismatch: ${path}`);
-      assert.equal(createHash('sha256').update(bytes).digest('hex'), item.sha256, `Resource hash mismatch: ${path}`);
-    }
-  }
-  if (manifest.piWebapp?.apiVersion === 2) {
-    const listing = execFileSync('tar', ['-tvf', tarball], {encoding: 'utf8'}).trim().split('\n');
-    assert(listing.every(line => /^[d-]/.test(line)), 'Links and special archive members are forbidden');
-    assert(files.filter(path => path.endsWith('/')).every(path => [...allowed].some(file => file.startsWith(path))), 'Uncontrolled archive directory');
-  }
   assert.equal(new Set(files).size, files.length, 'Duplicate tar members');
-  assert(files.every(file => file.endsWith('/') || allowed.has(file) || (manifest.piWebapp?.apiVersion !== 2 && /^package\/dist\/[^/]+\.(js|css|d\.ts)$/.test(file))), `Unexpected files in ${expected.name}`);
-  assert.equal(manifest.name, expected.name);
-  assert.equal(manifest.version, expected.version);
-  assert(files.includes('package/LICENSE'), `Missing license in ${expected.name}`);
-  const entrypoints = [manifest.main, manifest.types, ...(manifest.pi?.extensions ?? []), manifest.piWebapp?.client, manifest.piWebapp?.style, manifest.piWebapp?.backend?.entry, manifest.piWebapp?.frontend?.document, manifest.piWebapp?.frontend?.controller, manifest.piWebapp?.display?.icon, manifest.piWebapp?.display?.artwork, manifest.piWebapp?.resourcesManifest].filter(Boolean);
-  for (const entry of entrypoints) assert(files.includes(`package/${entry.replace(/^\.\//, '')}`), `Missing entrypoint ${entry}`);
-  for (const field of ['dependencies', 'optionalDependencies', 'peerDependencies', 'devDependencies']) {
-    for (const [name, version] of Object.entries(manifest[field] ?? {})) {
-      assert(!/^(workspace:|file:|link:)/.test(version), `Local dependency ${name} in ${expected.name}`);
-      if (versions.has(name)) assert.equal(version, versions.get(name), `Incorrect workspace version for ${name}`);
+  // Reject symlinks, hardlinks, absolute paths, and directory traversal BEFORE extracting anything.
+  const listing = execFileSync('tar', ['-tvf', tarball], { encoding: 'utf8' }).trim().split('\n');
+  assert(listing.every(line => /^[d-]/.test(line)), 'Links and special archive members are forbidden');
+  assert(
+    files.every(file => !file.startsWith('/') && !file.split('/').some(part => part === '..')),
+    'Unsafe archive path',
+  );
+
+  const extractDir = mkdtempSync(join(tmpdir(), 'pi-pack-validate-'));
+  try {
+    execFileSync('tar', ['-xzf', tarball, '-C', extractDir]);
+    const manifest = JSON.parse(readFileSync(join(extractDir, 'package/package.json'), 'utf8'));
+    const allowed = new Set(['package/package.json', 'package/README.md', 'package/LICENSE', 'package/NOTICE.txt']);
+    if (manifest.piWebapp?.apiVersion === 2) {
+      const resourcePath = manifest.piWebapp.resourcesManifest;
+      assert(/^\.\/dist\/[\w.-]+\.json$/.test(resourcePath), 'Invalid resources manifest');
+      const resourceFile = `package/${resourcePath.slice(2)}`;
+      allowed.add(resourceFile);
+      const resources = JSON.parse(readFileSync(join(extractDir, resourceFile), 'utf8'));
+      assert.equal(resources.version, 1);
+      assert(Array.isArray(resources.files) && resources.files.length <= 4096);
+      for (const item of resources.files) {
+        // Same types the host validates for hosted plugins (web assets + host-executed .py bridge scripts).
+        assert(
+          /^\.\/dist\/(?:[\w.-]+\/)*[\w.-]+\.(?:js|cjs|css|html|json|woff2?|ttf|otf|wasm|txt|svg|png|py)$/.test(item.path) &&
+            !item.path.split('/').slice(1).some(p => p === '.' || p === '..'),
+          'Uncontrolled resource',
+        );
+        const path = `package/${item.path.slice(2)}`;
+        assert(!allowed.has(path), 'Duplicate resource');
+        allowed.add(path);
+        const bytes = readFileSync(join(extractDir, path));
+        assert.equal(bytes.length, item.bytes, `Resource size mismatch: ${path}`);
+        assert.equal(createHash('sha256').update(bytes).digest('hex'), item.sha256, `Resource hash mismatch: ${path}`);
+      }
+      assert(
+        files.filter(path => path.endsWith('/')).every(path => [...allowed].some(file => file.startsWith(path))),
+        'Uncontrolled archive directory',
+      );
     }
+    assert(
+      files.every(
+        file =>
+          file.endsWith('/') ||
+          allowed.has(file) ||
+          (manifest.piWebapp?.apiVersion !== 2 && /^package\/dist\/[^/]+\.(js|css|d\.ts)$/.test(file)),
+      ),
+      `Unexpected files in ${expected.name}`,
+    );
+    assert.equal(manifest.name, expected.name);
+    assert.equal(manifest.version, expected.version);
+    assert(files.includes('package/LICENSE'), `Missing license in ${expected.name}`);
+    const entrypoints = [
+      manifest.main,
+      manifest.types,
+      ...(manifest.pi?.extensions ?? []),
+      manifest.piWebapp?.client,
+      manifest.piWebapp?.style,
+      manifest.piWebapp?.backend?.entry,
+      manifest.piWebapp?.frontend?.document,
+      manifest.piWebapp?.frontend?.controller,
+      manifest.piWebapp?.display?.icon,
+      manifest.piWebapp?.display?.artwork,
+      manifest.piWebapp?.resourcesManifest,
+    ].filter(Boolean);
+    for (const entry of entrypoints) assert(files.includes(`package/${entry.replace(/^\.\//, '')}`), `Missing entrypoint ${entry}`);
+    for (const field of ['dependencies', 'optionalDependencies', 'peerDependencies', 'devDependencies']) {
+      for (const [name, version] of Object.entries(manifest[field] ?? {})) {
+        assert(!/^(workspace:|file:|link:)/.test(version), `Local dependency ${name} in ${expected.name}`);
+        if (versions.has(name)) assert.equal(version, versions.get(name), `Incorrect workspace version for ${name}`);
+      }
+    }
+    return manifest;
+  } finally {
+    rmSync(extractDir, { recursive: true, force: true });
   }
-  return manifest;
 }
 
 export async function packWorkspace(root, destination) {
   const packages = await readWorkspace(root);
   const versions = new Map(packages.map(pkg => [pkg.manifest.name, pkg.manifest.version]));
-  const tarballs = [];
-  for (const pkg of packages) {
-    const before = new Set(await readdir(destination));
-    execFileSync('pnpm', ['pack', '--pack-destination', destination], { cwd: join(root, pkg.dir), stdio: 'pipe' });
-    const added = (await readdir(destination)).filter(file => file.endsWith('.tgz') && !before.has(file));
-    assert.equal(added.length, 1, `Expected one tarball for ${pkg.manifest.name}`);
-    const path = join(destination, added[0]);
-    validatePackedPackage(path, pkg.manifest, versions);
-    tarballs.push({ name: pkg.manifest.name, path });
+  const results = new Array(packages.length);
+  const concurrency = Math.min(4, Math.max(1, packages.length));
+  let cursor = 0;
+
+  async function worker() {
+    while (cursor < packages.length) {
+      const idx = cursor++;
+      const pkg = packages[idx];
+      const stageDir = await mkdtemp(join(destination, '.pack-'));
+      try {
+        await execFileAsync('pnpm', ['pack', '--pack-destination', stageDir], {
+          cwd: join(root, pkg.dir),
+          maxBuffer: 16 * 1024 * 1024,
+        });
+        const added = (await readdir(stageDir)).filter(file => file.endsWith('.tgz'));
+        assert.equal(added.length, 1, `Expected one tarball for ${pkg.manifest.name}`);
+        const finalPath = join(destination, added[0]);
+        await rename(join(stageDir, added[0]), finalPath);
+        validatePackedPackage(finalPath, pkg.manifest, versions);
+        results[idx] = { name: pkg.manifest.name, path: finalPath };
+      } finally {
+        await rm(stageDir, { recursive: true, force: true });
+      }
+    }
   }
-  return tarballs;
+
+  await Promise.all(Array.from({ length: concurrency }, () => worker()));
+  return results;
 }
 
 /** Install the exact archives outside the checkout, including Pi's external peers. */

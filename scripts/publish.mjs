@@ -418,6 +418,20 @@ export async function runRelease(mode, root = process.cwd()) {
   })));
   if (mode === '--plan') return plan;
   if (mode === '--publish') assertStagingOptIn(plan);
+  if (mode === '--publish' && !plan.some(item => item.publish)) {
+    const emptyResult = { status: 'published', published: [], staged: [], skipped: [], failed: [] };
+    await mkdir(join(root, 'artifacts', 'release'), { recursive: true });
+    await writeFile(join(root, 'artifacts', 'release', 'publication-result.json'), `${JSON.stringify(emptyResult, null, 2)}\n`);
+    if (process.env.GITHUB_OUTPUT) {
+      await appendFile(process.env.GITHUB_OUTPUT, 'published=false\nhas_failures=false\nstatus=published\n');
+    }
+    const summary = formatReleaseSummary(emptyResult, plan);
+    console.log(summary);
+    if (process.env.GITHUB_STEP_SUMMARY) {
+      await appendFile(process.env.GITHUB_STEP_SUMMARY, `${summary}\n`);
+    }
+    return emptyResult;
+  }
   const source = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
   const originalManifests = new Map();
   for (const item of plan) {
