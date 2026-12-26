@@ -1,0 +1,196 @@
+:root {
+  color-scheme: light dark;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+* { box-sizing: border-box; }
+
+html, body, #root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+}
+
+.overlay-shell {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  user-select: none;
+  background: transparent;
+}
+
+.overlay-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+}
+
+.overlay-canvas:active { cursor: grabbing; }
+
+.overlay-caption {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  top: 8px;
+  padding: 6px 10px;
+  border-radius: 12px;
+  font-size: 12px;
+  line-height: 1.35;
+  color: #f8fafc;
+  background: rgba(15, 23, 42, 0.78);
+  backdrop-filter: blur(8px);
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(-4px);
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+.overlay-caption.visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.overlay-dock {
+  position: absolute;
+  left: 50%;
+  bottom: 8px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.74);
+  backdrop-filter: blur(10px);
+  opacity: 0.25;
+  transition: opacity 0.18s ease;
+}
+
+.overlay-shell:hover .overlay-dock,
+.overlay-dock.active {
+  opacity: 1;
+}
+
+.dock-btn {
+  border: 0;
+  border-radius: 999px;
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #f8fafc;
+  background: rgba(255, 255, 255, 0.14);
+  cursor: pointer;
+}
+
+.dock-btn:hover { background: rgba(255, 255, 255, 0.24); }
+.dock-btn.primary { background: #0ea5e9; color: #ffffff; }
+.dock-btn.danger { background: #ef4444; color: #ffffff; }
+
+/* Workspace settings & studio mode */
+.studio-shell {
+  display: grid;
+  grid-template-columns: minmax(280px, 360px) 1fr;
+  gap: 16px;
+  height: 100%;
+  padding: 16px;
+  background: #f8fafc;
+  color: #0f172a;
+  overflow: auto;
+}
+
+.studio-shell.dark {
+  background: #0f172a;
+  color: #f1f5f9;
+}
+
+.studio-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  border-radius: 16px;
+  padding: 12px;
+  background: rgba(148, 163, 184, 0.12);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+}
+
+.studio-canvas {
+  width: 100%;
+  height: 300px;
+  display: block;
+}
+
+.studio-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow: auto;
+}
+
+.card {
+  border-radius: 14px;
+  padding: 14px;
+  background: rgba(148, 163, 184, 0.08);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+}
+
+.card h3 {
+  margin: 0 0 10px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: rgba(14, 165, 233, 0.16);
+}
+
+.pill.warn { background: rgba(245, 158, 11, 0.2); }
+.pill.err { background: rgba(239, 68, 68, 0.2); }
+
+select, input[type="text"] {
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: transparent;
+  color: inherit;
+  font-size: 13px;
+}
+
+.btn {
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 8px;
+  padding: 6px 12px;
+  font-size: 13px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.btn.primary {
+  border-color: #0ea5e9;
+  background: #0ea5e9;
+  color: #ffffff;
+}
+
+.muted {
+  font-size: 12px;
+  opacity: 0.72;
+}

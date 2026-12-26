@@ -87,6 +87,27 @@ importers:
         specifier: 7.0.2
         version: 7.0.2
 
+  packages/companion:
+    devDependencies:
+      '@chengzhiyi/pi-web-protocol':
+        specifier: workspace:*
+        version: link:../protocol
+      '@types/node':
+        specifier: 22.19.19
+        version: 22.19.19
+      '@types/three':
+        specifier: 0.174.0
+        version: 0.174.0
+      esbuild:
+        specifier: 0.28.2
+        version: 0.28.2
+      three:
+        specifier: 0.174.0
+        version: 0.174.0
+      typescript:
+        specifier: 7.0.2
+        version: 7.0.2
+
   packages/docs:
     devDependencies:
       '@blocknote/code-block':
