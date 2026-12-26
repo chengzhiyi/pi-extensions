@@ -1,6 +1,6 @@
 {
   "name": "@chengzhiyi/pi-excalidraw",
-  "version": "0.1.15",
+  "version": "0.1.16",
   "description": "Self-contained hosted v2 Excalidraw plugin for pi-webapp",
   "type": "module",
   "license": "MIT",
@@ -135,7 +135,7 @@
     "directory": "packages/excalidraw"
   },
   "piRelease": {
-    "source": "1270b596eaaf5417d702b1108cd5edede99745d2",
-    "fingerprint": "a1aa9d3e131836acec0bb13144456b0c7a315c20e0da7cdba0ecf77232337902"
+    "fingerprint": "a0b25e73666615c3caffdc3e737a390b42fe4f01bbb5a2bc52f15a35541042ae",
+    "source": "4e4af03a61f53323d332476fdf54e51a314a24ee"
   }
 }
