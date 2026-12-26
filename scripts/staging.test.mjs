@@ -93,6 +93,9 @@ test('ambiguous npm output is retained before validation with credential values 
 test('CI retains exact artifacts, syncs confirmed releases even on partial failure, and fails on errors', async () => {
   const workflow = (await readFile(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8')).replace(/\r\n/g, '\n');
   assert.match(workflow, /NPM_CONFIG_AUDIT: 'false'/);
+  assert.match(workflow, /pull_request:\n\s+branches: \[main, alpha\]/);
+  assert.match(workflow, /push:\n\s+branches: \[main, alpha\]/);
+  assert.match(workflow, /publish:\n\s+if: github\.event_name != 'pull_request' && github\.ref == 'refs\/heads\/main'/);
   assert.match(workflow, /publish:\n[\s\S]*?timeout-minutes: 90/);
   assert.match(workflow, /id: release\n\s+run: pnpm release/);
   assert.match(workflow, /if: always\(\)\n\s+uses: actions\/upload-artifact@v7/);
