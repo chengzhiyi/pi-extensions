@@ -1,0 +1,641 @@
+import type {
+  HostedSessionActivityEvent,
+  HostedVoiceCapabilitiesResult,
+  HostedVoiceRealtimeResult,
+  HostedVoiceSynthesizeResult,
+  HostedVoiceTranscribeResult,
+} from "@chengzhiyi/pi-web-protocol";
+import type { AvatarPackManifest, CompanionConfig } from "../contract/types.ts";
+import { StreamingClauseSplitter } from "./clause-splitter.ts";
+import type { EmotionDirector } from "./emotion-director.ts";
+import type { CompanionHostBridge } from "./host.ts";
+
+export interface VoiceTelemetry {
+  activeTrack: "idle" | "realtime" | "streaming" | "local";
+  lastTtfaMs: number | null;
+  lastBargeInMs: number | null;
+  lastError: string | null;
+}
+
+const BILLING_ERROR_PATTERN = /voice_billing_depleted|spend[\s_-]*cap|credits are depleted|insufficient_balance|insufficient_quota|billing|\b402\b/i;
+
+export function classifyVoiceErrorCaption(message: string): string {
+  if (BILLING_ERROR_PATTERN.test(message)) {
+    return "语音账号额度已达上限，请检查账单或切换 Key，也可改用文字输入";
+  }
+  return "语音识别不可用，请检查账号或改用文字输入";
+}
+
+/**
+ * Lightweight adaptive-floor RMS voice activity detector with hysteresis.
+ * Tracks ambient background noise when silent so laptop mics at normal desktop
+ * distance (~0.010–0.020 RMS) trigger reliably without false-firing on fan noise.
+ */
+export class AdaptiveEnergyVad {
+  private noiseFloor = 0.003;
+
+  reset(): void {
+    this.noiseFloor = 0.003;
+  }
+
+  evaluate(rms: number, inSpeech: boolean): { isSpeech: boolean; threshold: number } {
+    const onsetThreshold = Math.max(0.010, this.noiseFloor * 2.4);
+    const holdThreshold = Math.max(0.007, this.noiseFloor * 1.8);
+    const threshold = inSpeech ? holdThreshold : onsetThreshold;
+    const isSpeech = rms > threshold;
+    if (!isSpeech && !inSpeech) {
+      const clampedSample = Math.min(rms, 0.03);
+      this.noiseFloor = Math.min(0.012, Math.max(0.001, this.noiseFloor * 0.96 + clampedSample * 0.04));
+    }
+    return { isSpeech, threshold };
+  }
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+function base64ToInt16(b64: string): Int16Array {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Int16Array(bytes.buffer, bytes.byteOffset, Math.floor(bytes.byteLength / 2));
+}
+
+function encodeWav16k(chunks: readonly Int16Array[]): Uint8Array {
+  const totalSamples = chunks.reduce((acc, c) => acc + c.length, 0);
+  const dataBytes = totalSamples * 2;
+  const buf = new ArrayBuffer(44 + dataBytes);
+  const view = new DataView(buf);
+  const writeStr = (off: number, s: string) => { for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i)); };
+  writeStr(0, "RIFF");
+  view.setUint32(4, 36 + dataBytes, true);
+  writeStr(8, "WAVE");
+  writeStr(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, 16000, true);
+  view.setUint32(28, 32000, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, "data");
+  view.setUint32(40, dataBytes, true);
+  let offset = 44;
+  for (const c of chunks) {
+    for (let i = 0; i < c.length; i++) {
+      view.setInt16(offset, c[i]!, true);
+      offset += 2;
+    }
+  }
+  return new Uint8Array(buf);
+}
+
+/**
+ * Dual-track low-latency voice controller:
+ * - Track A (Realtime): Direct Ephemeral Token WebSocket (Gemini Live) with `dispatch_to_agent` handoff.
+ * - Track B (Streaming): Universal fallback for ANY Pi model (VAD -> STT -> Pi Agent -> clause-chunked TTS).
+ * Uses dedicated off-main-thread `AudioWorklet` for zero-stutter capture/playback and <10ms barge-in.
+ */
+export class CompanionVoiceController {
+  private readonly host: CompanionHostBridge;
+  private readonly emotions: EmotionDirector;
+  private readonly onLipRms: (rms: number) => void;
+  private readonly onTelemetry: (t: VoiceTelemetry) => void;
+
+  private audioCtx: AudioContext | null = null;
+  private mediaStream: MediaStream | null = null;
+  private captureNode: AudioWorkletNode | null = null;
+  private captureSink: GainNode | null = null;
+  private playbackNode: AudioWorkletNode | null = null;
+  private realtimeWs: WebSocket | null = null;
+  private clauseSplitter = new StreamingClauseSplitter();
+  private vad = new AdaptiveEnergyVad();
+  private ttsQueue: Promise<void> = Promise.resolve();
+  private recordedFrames: Int16Array[] = [];
+  private preRollFrames: Int16Array[] = [];
+  private active = false;
+  private connecting = false;
+  private speaking = false;
+  private vadSpeechFrames = 0;
+  private vadSilenceFrames = 0;
+  private streamingTurnActive = false;
+  private lastUserSpeechEndMs = 0;
+  private realtimeInputText = "";
+  private realtimeOutputText = "";
+  private callSeq = 0;
+  private config: CompanionConfig;
+  private voiceHint: AvatarPackManifest["voiceHint"] | undefined;
+  private capabilities: HostedVoiceCapabilitiesResult | null = null;
+  private telemetry: VoiceTelemetry = { activeTrack: "idle", lastTtfaMs: null, lastBargeInMs: null, lastError: null };
+
+  constructor(
+    host: CompanionHostBridge,
+    emotions: EmotionDirector,
+    config: CompanionConfig,
+    onLipRms: (rms: number) => void,
+    onTelemetry: (t: VoiceTelemetry) => void,
+  ) {
+    this.host = host;
+    this.emotions = emotions;
+    this.config = config;
+    this.onLipRms = onLipRms;
+    this.onTelemetry = onTelemetry;
+  }
+
+  updateConfig(config: CompanionConfig): void {
+    this.config = config;
+  }
+
+  updateVoiceHint(hint?: AvatarPackManifest["voiceHint"]): void {
+    this.voiceHint = hint;
+  }
+
+  updateCapabilities(caps: HostedVoiceCapabilitiesResult | null): void {
+    this.capabilities = caps;
+  }
+
+  get isActive(): boolean {
+    return this.active;
+  }
+
+  get isSpeaking(): boolean {
+    return this.speaking;
+  }
+
+  private emitTelemetry(patch: Partial<VoiceTelemetry>): void {
+    this.telemetry = { ...this.telemetry, ...patch };
+    this.onTelemetry(this.telemetry);
+  }
+
+  private resetTurnState(): void {
+    this.recordedFrames = [];
+    this.preRollFrames = [];
+    this.vadSpeechFrames = 0;
+    this.vadSilenceFrames = 0;
+    this.realtimeInputText = "";
+    this.realtimeOutputText = "";
+    this.vad.reset();
+  }
+
+  private async ensureAudioGraph(): Promise<void> {
+    if (!this.audioCtx) {
+      this.audioCtx = new AudioContext({ sampleRate: 24000 });
+      await this.audioCtx.audioWorklet.addModule("./audio-worklet.js");
+    }
+    if (this.audioCtx.state === "suspended") await this.audioCtx.resume();
+    if (!this.playbackNode) {
+      this.playbackNode = new AudioWorkletNode(this.audioCtx, "companion-playback-processor");
+      this.playbackNode.connect(this.audioCtx.destination);
+      this.playbackNode.port.onmessage = (ev: MessageEvent) => {
+        const msg = ev.data as { type?: string; rms?: number; playing?: boolean };
+        if (msg?.type === "rms") {
+          this.onLipRms(msg.rms ?? 0);
+          if (this.speaking && !msg.playing) {
+            this.speaking = false;
+            const nextCaption = this.active ? (this.realtimeOutputText.trim() || "请继续说话…") : "";
+            this.emotions.setVoiceState(this.active ? "listening" : "idle", nextCaption);
+          }
+        }
+      };
+    }
+    if (this.captureNode && this.mediaStream) return;
+
+    this.mediaStream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+        channelCount: 1,
+      },
+      video: false,
+    });
+    const source = this.audioCtx.createMediaStreamSource(this.mediaStream);
+    this.captureNode = new AudioWorkletNode(this.audioCtx, "companion-capture-processor");
+    // Connect through a zero-gain sink so all Chromium/Electron versions keep pulling capture frames.
+    this.captureSink = this.audioCtx.createGain();
+    this.captureSink.gain.value = 0;
+    source.connect(this.captureNode);
+    this.captureNode.connect(this.captureSink);
+    this.captureSink.connect(this.audioCtx.destination);
+    this.captureNode.port.onmessage = (ev: MessageEvent) => {
+      const msg = ev.data as { type?: string; pcm16?: ArrayBuffer; rms?: number };
+      if (msg?.type === "frame" && msg.pcm16) {
+        this.onCaptureFrame(new Int16Array(msg.pcm16), msg.rms ?? 0);
+      }
+    };
+  }
+
+  /** Instant <10ms barge-in: flushes AudioWorklet RingBuffer & cancels browser speechSynthesis immediately. */
+  bargeIn(): void {
+    const t0 = performance.now();
+    this.playbackNode?.port.postMessage({ type: "flush" });
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+    this.speaking = false;
+    this.onLipRms(0);
+    this.clauseSplitter.reset();
+    this.emitTelemetry({ lastBargeInMs: Number((performance.now() - t0).toFixed(2)) });
+    if (this.active) this.emotions.setVoiceState("listening", "你说，我在听…");
+  }
+
+  async startCall(): Promise<void> {
+    if (this.active) return;
+    const seq = ++this.callSeq;
+    this.emitTelemetry({ lastError: null });
+    this.resetTurnState();
+    this.connecting = true;
+    this.emotions.setVoiceState("listening", "正在接通语音…");
+    try {
+      await this.ensureAudioGraph();
+    } catch (err) {
+      this.connecting = false;
+      this.emotions.setVoiceState("error", "无法访问麦克风，请检查权限");
+      throw err;
+    }
+    if (this.callSeq !== seq) {
+      this.connecting = false;
+      return;
+    }
+    this.active = true;
+
+    const caps = this.capabilities ?? await this.host.invokeAction<HostedVoiceCapabilitiesResult>("voice_capabilities", {}).catch(() => null);
+    this.capabilities = caps;
+    if (!this.active || this.callSeq !== seq) {
+      this.connecting = false;
+      return;
+    }
+
+    const wantRealtime = this.config.voiceTrack === "realtime"
+      || (this.config.voiceTrack === "auto" && caps?.recommendedTrack === "realtime");
+
+    let realtimeFallbackReason: string | null = null;
+    if (wantRealtime) {
+      try {
+        const ticket = await this.host.invokeAction<HostedVoiceRealtimeResult>("voice_mint_realtime", {
+          ...(this.config.preferredProvider === "google" || this.config.preferredProvider === "google-vertex" || this.config.preferredProvider === "openai"
+            ? { provider: this.config.preferredProvider }
+            : {}),
+          voice: this.voiceHint?.voice || this.config.preferredVoice,
+        });
+        if (!this.active || this.callSeq !== seq) {
+          this.connecting = false;
+          return;
+        }
+        if ((ticket.provider === "google" || ticket.provider === "google-vertex") && ticket.transport === "websocket") {
+          await this.connectGoogleRealtime(ticket);
+          if (!this.active || this.callSeq !== seq) {
+            try { this.realtimeWs?.close(); } catch {}
+            this.realtimeWs = null;
+            this.connecting = false;
+            return;
+          }
+          this.resetTurnState();
+          this.connecting = false;
+          this.emitTelemetry({ activeTrack: "realtime" });
+          this.emotions.setVoiceState("listening", "已接通，请说话…");
+          return;
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        realtimeFallbackReason = msg;
+        this.emitTelemetry({ lastError: `实时通道不可用，已自动切至流式模式：${msg}` });
+      }
+    }
+
+    if (!this.active || this.callSeq !== seq) {
+      this.connecting = false;
+      return;
+    }
+    const track = caps?.recommendedTrack === "local" || this.config.voiceTrack === "local" ? "local" : "streaming";
+    this.resetTurnState();
+    this.connecting = false;
+    this.emitTelemetry({ activeTrack: track });
+    this.emotions.setVoiceState(
+      "listening",
+      realtimeFallbackReason ? "实时通道不可用，已切至流式模式，请说话…" : "已接通，请说话…",
+    );
+  }
+
+  stopCall(): void {
+    this.callSeq++;
+    this.active = false;
+    this.connecting = false;
+    this.streamingTurnActive = false;
+    this.resetTurnState();
+    this.bargeIn();
+    if (this.realtimeWs) {
+      try { this.realtimeWs.close(); } catch {}
+      this.realtimeWs = null;
+    }
+    if (this.mediaStream) {
+      for (const track of this.mediaStream.getTracks()) track.stop();
+      this.mediaStream = null;
+    }
+    this.captureNode?.disconnect();
+    this.captureNode = null;
+    this.captureSink?.disconnect();
+    this.captureSink = null;
+    this.emitTelemetry({ activeTrack: "idle" });
+    this.emotions.setVoiceState("idle", "");
+  }
+
+  private async connectGoogleRealtime(ticket: HostedVoiceRealtimeResult): Promise<void> {
+    const queryParam = ticket.authQueryParam ?? (ticket.provider === "google-vertex" ? "ticket" : "access_token");
+    const ws = new WebSocket(`${ticket.url}?${queryParam}=${encodeURIComponent(ticket.token)}`);
+    this.realtimeWs = ws;
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const failSetup = (err: Error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(err);
+      };
+      const timer = setTimeout(() => failSetup(new Error("Realtime handshake timed out")), 12_000);
+      ws.onopen = () => {
+        ws.send(JSON.stringify({
+          setup: {
+            model: ticket.model,
+            generationConfig: {
+              responseModalities: ["AUDIO"],
+              thinkingConfig: { thinkingBudget: 0 },
+              speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: this.voiceHint?.voice || this.config.preferredVoice || "Puck" } } },
+            },
+            inputAudioTranscription: {},
+            outputAudioTranscription: {},
+            realtimeInputConfig: {
+              automaticActivityDetection: { disabled: true },
+            },
+            systemInstruction: {
+              parts: [{ text: `${this.voiceHint?.instructions || "你是用户的 3D 桌面语音搭档，用极其简短自然的中文口语回复（1~2句）。"}需要修改文件、表格、画板、代码或执行任务时，调用 dispatch_to_agent 交给后台 Pi Agent，并立刻用一句简短口语告诉用户已交给后台处理。` }],
+            },
+            tools: [{
+              functionDeclarations: [{
+                name: "dispatch_to_agent",
+                description: "异步派发真实工作区任务给 Pi Agent 执行",
+                parameters: { type: "OBJECT", properties: { instruction: { type: "STRING" } }, required: ["instruction"] },
+              }],
+            }],
+          },
+        }));
+      };
+      ws.onmessage = async (ev: MessageEvent) => {
+        const text = typeof ev.data === "string" ? ev.data : await (ev.data as Blob).text();
+        const msg = JSON.parse(text) as {
+          setupComplete?: boolean;
+          toolCall?: { functionCalls?: Array<{ id: string; name: string; args?: { instruction?: string } }> };
+          serverContent?: {
+            interrupted?: boolean;
+            turnComplete?: boolean;
+            inputTranscription?: { text?: string };
+            outputTranscription?: { text?: string };
+            modelTurn?: { parts?: Array<{ inlineData?: { data?: string } }> };
+          };
+        };
+        if (msg.setupComplete) {
+          if (!settled) {
+            settled = true;
+            clearTimeout(timer);
+            resolve();
+          }
+          return;
+        }
+        if (msg.serverContent?.interrupted) { this.bargeIn(); return; }
+        if (msg.toolCall?.functionCalls?.length) {
+          for (const fc of msg.toolCall.functionCalls) {
+            if (fc.name === "dispatch_to_agent" && fc.args?.instruction) {
+              void this.host.sendMessage(fc.args.instruction).catch(() => {});
+              ws.send(JSON.stringify({
+                toolResponse: { functionResponses: [{ id: fc.id, name: fc.name, response: { status: "dispatched" } }] },
+              }));
+            }
+          }
+        }
+        if (msg.serverContent?.inputTranscription?.text) {
+          this.realtimeInputText += msg.serverContent.inputTranscription.text;
+          const heard = this.realtimeInputText.trim();
+          if (heard && !this.speaking) {
+            this.emotions.setVoiceState(this.vadSpeechFrames > 0 ? "listening" : "idle", `「${heard}」`);
+          }
+        }
+        if (msg.serverContent?.outputTranscription?.text) {
+          this.realtimeOutputText += msg.serverContent.outputTranscription.text;
+          const spoken = this.realtimeOutputText.trim();
+          if (spoken) {
+            this.emotions.setVoiceState("speaking", spoken);
+          }
+        }
+        const parts = msg.serverContent?.modelTurn?.parts ?? [];
+        for (const p of parts) {
+          if (p.inlineData?.data) {
+            if (!this.speaking && this.lastUserSpeechEndMs) {
+              this.emitTelemetry({ lastTtfaMs: Math.round(performance.now() - this.lastUserSpeechEndMs) });
+              this.lastUserSpeechEndMs = 0;
+            }
+            const wasSpeaking = this.speaking;
+            this.speaking = true;
+            if (!wasSpeaking) {
+              this.emotions.setVoiceState("speaking", this.realtimeOutputText.trim() || "正在回复…");
+            }
+            const pcm16 = base64ToInt16(p.inlineData.data);
+            const buf = pcm16.slice().buffer;
+            this.playbackNode?.port.postMessage({ type: "push", pcm16: buf }, [buf]);
+          }
+        }
+      };
+      ws.onerror = () => { failSetup(new Error("Realtime WebSocket error")); };
+      ws.onclose = (ev) => {
+        if (this.realtimeWs === ws) this.realtimeWs = null;
+        if (!settled) {
+          failSetup(new Error(`Realtime closed (${ev.code}${ev.reason ? `: ${ev.reason}` : ""})`));
+          return;
+        }
+        if (ev.code === 1008 || ev.code === 1011) {
+          this.resetTurnState();
+          this.emitTelemetry({ lastError: `实时通道已关闭 (${ev.reason || ev.code})，切回流式模式`, activeTrack: "streaming" });
+          if (this.active) {
+            this.emotions.setVoiceState("listening", "实时通道断开，已切回流式模式，请说话…");
+          }
+        }
+      };
+    });
+  }
+
+  private onCaptureFrame(pcm16: Int16Array, rms: number): void {
+    if (!this.active || this.connecting || this.config.muted) return;
+    const { isSpeech } = this.vad.evaluate(rms, this.vadSpeechFrames > 0);
+
+    // Instant barge-in if user starts talking while companion is speaking
+    if (this.speaking && isSpeech) {
+      this.vadSpeechFrames++;
+      if (this.vadSpeechFrames >= 3) {
+        this.bargeIn();
+        this.vadSpeechFrames = 0;
+      }
+      return;
+    }
+
+    // Track A: stream 20ms PCM directly over realtime WebSocket with client VAD activityStart/activityEnd
+    if (this.realtimeWs && this.realtimeWs.readyState === WebSocket.OPEN) {
+      const sendPcm = (frame: Int16Array) => {
+        const bytes = new Uint8Array(frame.buffer, frame.byteOffset, frame.byteLength);
+        this.realtimeWs?.send(JSON.stringify({
+          realtimeInput: { audio: { mimeType: "audio/pcm;rate=16000", data: bytesToBase64(bytes) } },
+        }));
+      };
+      if (isSpeech) {
+        if (this.vadSpeechFrames === 0) {
+          this.realtimeInputText = "";
+          this.realtimeOutputText = "";
+          this.realtimeWs.send(JSON.stringify({ realtimeInput: { activityStart: {} } }));
+          for (const pre of this.preRollFrames) sendPcm(pre);
+          this.preRollFrames = [];
+          this.emotions.setVoiceState("listening", "正在听你说…");
+        }
+        this.vadSpeechFrames++;
+        this.vadSilenceFrames = 0;
+        sendPcm(pcm16);
+      } else if (this.vadSpeechFrames > 0) {
+        this.vadSilenceFrames++;
+        sendPcm(pcm16);
+        if (this.vadSilenceFrames >= 15) {
+          this.realtimeWs.send(JSON.stringify({ realtimeInput: { activityEnd: {} } }));
+          this.lastUserSpeechEndMs = performance.now();
+          this.vadSpeechFrames = 0;
+          this.vadSilenceFrames = 0;
+          const heard = this.realtimeInputText.trim();
+          this.emotions.setVoiceState("idle", heard ? `「${heard}」` : "思考中…");
+        }
+      } else {
+        this.preRollFrames.push(pcm16);
+        if (this.preRollFrames.length > 8) this.preRollFrames.shift();
+      }
+      return;
+    }
+
+    // Track B: local energy VAD -> accumulate utterance -> transcribe -> Pi sendMessage
+    if (isSpeech) {
+      if (this.vadSpeechFrames === 0) {
+        this.emotions.setVoiceState("listening", "正在听你说…");
+      }
+      this.vadSpeechFrames++;
+      this.vadSilenceFrames = 0;
+      this.recordedFrames.push(pcm16);
+    } else if (this.vadSpeechFrames >= 8) {
+      this.recordedFrames.push(pcm16);
+      this.vadSilenceFrames++;
+      // ~320ms trailing silence triggers end-of-utterance (16 * 20ms)
+      if (this.vadSilenceFrames >= 16) {
+        const utterance = this.recordedFrames;
+        this.recordedFrames = [];
+        this.vadSpeechFrames = 0;
+        this.vadSilenceFrames = 0;
+        void this.handleStreamingUtterance(utterance);
+      }
+    } else if (this.recordedFrames.length > 25) {
+      // Keep 500ms pre-roll ring (25 * 20ms) while waiting for speech onset
+      this.recordedFrames.shift();
+    }
+  }
+
+  private async handleStreamingUtterance(frames: Int16Array[]): Promise<void> {
+    this.lastUserSpeechEndMs = performance.now();
+    this.emotions.setVoiceState("idle", "正在识别语音…");
+    try {
+      const wav = encodeWav16k(frames);
+      const res = await this.host.invokeAction<HostedVoiceTranscribeResult>("voice_transcribe", {
+        audioBase64: bytesToBase64(wav),
+        mimeType: "audio/wav",
+        language: this.config.languageCode.slice(0, 2),
+      });
+      if (!res.text.trim()) {
+        this.emotions.setVoiceState("listening", "没听清，再说一遍？");
+        return;
+      }
+      this.clauseSplitter.reset();
+      this.streamingTurnActive = true;
+      this.emotions.setVoiceState("idle", `「${res.text.trim()}」`);
+      await this.host.sendMessage(res.text.trim());
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.emitTelemetry({ lastError: msg });
+      this.emotions.setVoiceState("error", classifyVoiceErrorCaption(msg));
+    }
+  }
+
+  /** Receives live host `SessionActivityEvent` to stream clause-level TTS in Track B. */
+  onSessionActivity(event: HostedSessionActivityEvent): void {
+    if (!this.streamingTurnActive) return;
+    if (event.type === "assistant_delta" && event.textPreview) {
+      const clauses = this.clauseSplitter.pushCumulative(event.textPreview);
+      for (const clause of clauses) this.enqueueSpeak(clause);
+    } else if (event.type === "idle") {
+      const rest = this.clauseSplitter.flush();
+      if (rest) this.enqueueSpeak(rest);
+      this.streamingTurnActive = false;
+    }
+  }
+
+  enqueueSpeak(text: string): void {
+    const clean = text.trim();
+    if (!clean) return;
+    this.ttsQueue = this.ttsQueue.then(async () => {
+      try {
+        if (this.telemetry.activeTrack === "local") {
+          this.speakLocalBrowser(clean);
+          return;
+        }
+        const res = await this.host.invokeAction<HostedVoiceSynthesizeResult>("voice_synthesize", {
+          text: clean,
+          languageCode: this.voiceHint?.languageCode || this.config.languageCode,
+          format: "pcm24k",
+        });
+        if (!this.speaking && this.lastUserSpeechEndMs) {
+          this.emitTelemetry({ lastTtfaMs: Math.round(performance.now() - this.lastUserSpeechEndMs) });
+          this.lastUserSpeechEndMs = 0;
+        }
+        this.speaking = true;
+        this.emotions.setVoiceState("speaking", clean);
+        const pcm16 = base64ToInt16(res.audioBase64);
+        const buf = pcm16.slice().buffer;
+        this.playbackNode?.port.postMessage({ type: "push", pcm16: buf }, [buf]);
+      } catch {
+        this.speakLocalBrowser(clean);
+      }
+    }).catch(() => {});
+  }
+
+  private speakLocalBrowser(text: string): void {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+    const utter = new SpeechSynthesisUtterance(text);
+    utter.lang = this.config.languageCode || "zh-CN";
+    utter.onstart = () => {
+      if (this.lastUserSpeechEndMs) {
+        this.emitTelemetry({ lastTtfaMs: Math.round(performance.now() - this.lastUserSpeechEndMs) });
+        this.lastUserSpeechEndMs = 0;
+      }
+      this.speaking = true;
+      this.emotions.setVoiceState("speaking", text);
+      this.onLipRms(0.28);
+    };
+    utter.onend = () => {
+      this.speaking = false;
+      this.onLipRms(0);
+      this.emotions.setVoiceState(this.active ? "listening" : "idle");
+    };
+    window.speechSynthesis.speak(utter);
+  }
+
+  dispose(): void {
+    this.stopCall();
+    void this.audioCtx?.close().catch(() => {});
+    this.audioCtx = null;
+  }
+}
