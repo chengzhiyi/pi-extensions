@@ -4,6 +4,13 @@
   "description": "Agent-made video for pi-webapp on OpenFilm: the agent makes it, the person adjusts it in Studio, the agent keeps improving it without losing the person's changes",
   "type": "module",
   "license": "MIT",
+  "keywords": [
+    "pi-webapp-plugin",
+    "pi-webapp",
+    "video",
+    "openfilm",
+    "media3d"
+  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/chengzhiyi/pi-extensions.git",
