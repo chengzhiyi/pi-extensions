@@ -1,0 +1,137 @@
+{
+  "name": "@chengzhiyi/pi-companion",
+  "version": "0.1.0",
+  "description": "Character-agnostic, local-first 3D voice companion hosted v2 plugin for pi-webapp supporting .vrm / .glb avatar packs, emotion state sync, and low-latency voice calls",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/chengzhiyi/pi-extensions.git",
+    "directory": "packages/companion"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "main": "./dist/runtime.js",
+  "files": [
+    "dist",
+    "LICENSE",
+    "README.md"
+  ],
+  "piWebapp": {
+    "apiVersion": 2,
+    "hostRange": ">=0.1.0",
+    "runtimeProtocol": 1,
+    "backend": {
+      "entry": "./dist/runtime.js"
+    },
+    "frontend": {
+      "document": "./dist/frame.html",
+      "controller": "./dist/controller.html"
+    },
+    "resourcesManifest": "./dist/resources.json",
+    "dataSchemaVersion": 1,
+    "supportedDataSchemas": [
+      1
+    ],
+    "capabilities": [
+      "state",
+      "workspace",
+      "workspace.binary",
+      "panels",
+      "messages",
+      "ui.overlay",
+      "session.events",
+      "voice.broker",
+      "browser.media",
+      "browser.wasm"
+    ],
+    "display": {
+      "name": "3D Companion",
+      "description": {
+        "zh": "可自由替换 3D 形象（支持 .vrm 与 .glb 角色包）的个人语音搭档：复用现有模型账号进行低延迟语音对讲、按 Agent 实时状态驱动情绪与口型，支持页内悬浮与桌面浮窗。",
+        "en": "Swappable 3D voice companion supporting .vrm and .glb avatar packs: low-latency voice conversation reusing configured model accounts, live Agent emotion & lip-sync, and overlay/desktop companion mode."
+      },
+      "icon": "./dist/icon.svg",
+      "iconMode": "mask",
+      "artwork": "./dist/artwork.svg"
+    },
+    "contribution": {
+      "entry": {
+        "label": "3D Companion",
+        "description": {
+          "zh": "轻量悬浮 3D 语音搭档，启用即用",
+          "en": "Lightweight floating 3D voice companion"
+        },
+        "kind": "workspace",
+        "category": "workspace",
+        "requiresWorkspace": false,
+        "hidden": true
+      },
+      "panels": [
+        "workspace"
+      ],
+      "artifactTools": [],
+      "toolViews": [],
+      "panelAlias": {
+        "prefix": "companion:",
+        "kind": "workspace",
+        "title": "3D Companion"
+      },
+      "fileHandlers": [
+        {
+          "extensions": [
+            ".vrm"
+          ],
+          "mode": "option",
+          "panelKind": "workspace"
+        }
+      ]
+    },
+    "browser": {
+      "media": true,
+      "wasm": true,
+      "allow": [
+        "microphone"
+      ]
+    },
+    "workspace": {
+      "files": [
+        {
+          "extension": ".glb",
+          "binary": true,
+          "maxBytes": 67108864,
+          "createDirectory": "avatars"
+        },
+        {
+          "extension": ".vrm",
+          "binary": true,
+          "maxBytes": 67108864,
+          "createDirectory": "avatars"
+        },
+        {
+          "extension": ".json",
+          "binary": false,
+          "maxBytes": 1048576,
+          "createDirectory": "avatars"
+        }
+      ]
+    },
+    "runtime": {
+      "invokeTimeoutMs": 30000
+    }
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "check": "tsc --noEmit",
+    "test": "node --experimental-transform-types --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "@chengzhiyi/pi-web-protocol": "workspace:*",
+    "@types/node": "22.19.19",
+    "@types/three": "0.174.0",
+    "esbuild": "0.28.2",
+    "three": "0.174.0",
+    "typescript": "7.0.2"
+  }
+}
