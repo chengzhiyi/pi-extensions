@@ -39,7 +39,7 @@
 - `pnpm pack:check`：全仓 tarball 打包与独立安装验证
 
 ## 首次发布到 npm 说明
-`@chengzhiyi/pi-3d` 为全新包名（`0.1.0`），合入 `main` 后遵循仓库的首次发版安全流程（见 [docs/ci-staged-first-publication.md](./ci-staged-first-publication.md)）：
+`@chengzhiyi/pi-3d` 为全新包名（`0.1.0`），合入 `main` 后遵循仓库的首次发版安全流程（见 [docs/ci-staged-first-publication.md](../ci-staged-first-publication.md)）：
 1. 可先在本地运行 `pnpm install --frozen-lockfile && pnpm check && pnpm test && pnpm build && pnpm pack:check && pnpm release:prepare`，随后使用具备 2FA 权限的 npm 账号发布 `artifacts/release/chengzhiyi-pi-3d-0.1.0.tgz --access public`；
 2. 在 npm 上为 `@chengzhiyi/pi-3d` 配置 Trusted Publisher（GitHub `chengzhiyi/pi-extensions`，工作流 `ci.yml`）；
 3. 后续更新合入 `main` 即可由 `.github/workflows/ci.yml` 自动校验并发布。

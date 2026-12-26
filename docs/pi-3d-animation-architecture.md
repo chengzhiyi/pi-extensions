@@ -1,3 +1,12 @@
+---
+id: pi-3d-animation-architecture
+title: "@chengzhiyi/pi-3d Character Animation Architecture (ADR)"
+layer: architecture
+triggers: [pi-3d, animation, rig, ik, timeline, stage-engine, pi3d]
+updated: "2026-12-26"
+status: active
+---
+
 # `@chengzhiyi/pi-3d` Character Animation Architecture (ADR)
 
 - **Status**: Accepted (v1 Minimal Vertical Baseline)
