@@ -17,6 +17,15 @@ export interface VoiceTelemetry {
   lastError: string | null;
 }
 
+const BILLING_ERROR_PATTERN = /voice_billing_depleted|spend[\s_-]*cap|credits are depleted|insufficient_balance|insufficient_quota|billing|\b402\b/i;
+
+export function classifyVoiceErrorCaption(message: string): string {
+  if (BILLING_ERROR_PATTERN.test(message)) {
+    return "语音账号额度已达上限，请检查账单或切换 Key，也可改用文字输入";
+  }
+  return "语音识别不可用，请检查账号或改用文字输入";
+}
+
 function bytesToBase64(bytes: Uint8Array): string {
   let binary = "";
   const chunk = 0x8000;
@@ -239,7 +248,14 @@ export class CompanionVoiceController {
     const ws = new WebSocket(`${ticket.url}?${queryParam}=${encodeURIComponent(ticket.token)}`);
     this.realtimeWs = ws;
     await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error("Realtime handshake timed out")), 12_000);
+      let settled = false;
+      const failSetup = (err: Error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(err);
+      };
+      const timer = setTimeout(() => failSetup(new Error("Realtime handshake timed out")), 12_000);
       ws.onopen = () => {
         ws.send(JSON.stringify({
           setup: {
@@ -272,7 +288,14 @@ export class CompanionVoiceController {
           toolCall?: { functionCalls?: Array<{ id: string; name: string; args?: { instruction?: string } }> };
           serverContent?: { interrupted?: boolean; modelTurn?: { parts?: Array<{ inlineData?: { data?: string } }> } };
         };
-        if (msg.setupComplete) { clearTimeout(timer); resolve(); return; }
+        if (msg.setupComplete) {
+          if (!settled) {
+            settled = true;
+            clearTimeout(timer);
+            resolve();
+          }
+          return;
+        }
         if (msg.serverContent?.interrupted) { this.bargeIn(); return; }
         if (msg.toolCall?.functionCalls?.length) {
           for (const fc of msg.toolCall.functionCalls) {
@@ -299,10 +322,14 @@ export class CompanionVoiceController {
           }
         }
       };
-      ws.onerror = () => { clearTimeout(timer); reject(new Error("Realtime WebSocket error")); };
+      ws.onerror = () => { failSetup(new Error("Realtime WebSocket error")); };
       ws.onclose = (ev) => {
         if (this.realtimeWs === ws) this.realtimeWs = null;
-        if (ev.code === 1011) {
+        if (!settled) {
+          failSetup(new Error(`Realtime closed (${ev.code}${ev.reason ? `: ${ev.reason}` : ""})`));
+          return;
+        }
+        if (ev.code === 1008 || ev.code === 1011) {
           this.emitTelemetry({ lastError: `实时通道已关闭 (${ev.reason || ev.code})，切回流式模式`, activeTrack: "streaming" });
         }
       };
@@ -393,7 +420,7 @@ export class CompanionVoiceController {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       this.emitTelemetry({ lastError: msg });
-      this.emotions.setVoiceState("error", "语音识别不可用，请检查账号或改用文字输入");
+      this.emotions.setVoiceState("error", classifyVoiceErrorCaption(msg));
     }
   }
 

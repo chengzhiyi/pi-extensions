@@ -8,6 +8,7 @@ import { createRuntime } from "../dist/runtime.js";
 import { normalizeAvatarManifest, normalizeCompanionConfig, normalizeWorkspaceAvatarPath } from "../src/contract/types.ts";
 import { PcmRingBuffer, StreamingClauseSplitter } from "../src/frame/clause-splitter.ts";
 import { EmotionDirector } from "../src/frame/emotion-director.ts";
+import { classifyVoiceErrorCaption } from "../src/frame/voice-controller.ts";
 
 const pkgRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
 
@@ -170,6 +171,21 @@ test("StreamingClauseSplitter splits Chinese/English clauses early and PcmRingBu
   assert.ok(pulled.rms > 0.3);
   ring.flush();
   assert.equal(ring.length, 0);
+});
+
+test("classifyVoiceErrorCaption distinguishes billing/spend-cap exhaustion from generic STT failure", () => {
+  assert.match(
+    classifyVoiceErrorCaption("google-vertex billing credits are depleted"),
+    /额度已达上限/,
+  );
+  assert.match(
+    classifyVoiceErrorCaption("google-vertex STT failed (403): Spend cap breached for project"),
+    /额度已达上限/,
+  );
+  assert.equal(
+    classifyVoiceErrorCaption("network timeout"),
+    "语音识别不可用，请检查账号或改用文字输入",
+  );
 });
 
 test("dist/resources.json matches every controlled asset byte size and SHA-256 with zero inline script", async () => {
