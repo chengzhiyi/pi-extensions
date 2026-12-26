@@ -8,6 +8,7 @@ import { createRuntime } from "../dist/runtime.js";
 import { normalizeAvatarManifest, normalizeCompanionConfig, normalizeWorkspaceAvatarPath } from "../src/contract/types.ts";
 import { PcmRingBuffer, StreamingClauseSplitter } from "../src/frame/clause-splitter.ts";
 import { EmotionDirector } from "../src/frame/emotion-director.ts";
+import { describeVoiceReadiness, formatAvatarLabel } from "../src/frame/ui-helpers.ts";
 import { classifyVoiceErrorCaption } from "../src/frame/voice-controller.ts";
 
 const pkgRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
@@ -197,6 +198,38 @@ test("classifyVoiceErrorCaption distinguishes billing/spend-cap exhaustion from 
     classifyVoiceErrorCaption("network timeout"),
     "语音识别不可用，请检查账号或改用文字输入",
   );
+});
+
+test("ui helpers produce concise user-friendly avatar labels and plain-language voice readiness", async () => {
+  assert.equal(formatAvatarLabel("avatars/mascot/avatar.json"), "mascot");
+  assert.equal(formatAvatarLabel("avatars/hero.vrm"), "hero");
+  assert.equal(formatAvatarLabel("avatars/packs/bot.glb"), "bot");
+
+  const desktopReady = describeVoiceReadiness(
+    { recommendedTrack: "realtime", providers: [{ provider: "google-vertex", authState: "ready", realtime: true, tts: true, stt: true }] },
+    { isDesktop: true, shortcut: "Alt+Space" },
+  );
+  assert.equal(desktopReady.tone, "ready");
+  assert.match(desktopReady.text, /Alt\+Space/);
+  assert.doesNotMatch(desktopReady.text, /ModelRuntime|authState|recommendedTrack/i);
+
+  const webReady = describeVoiceReadiness(
+    { recommendedTrack: "streaming", providers: [{ provider: "openai", authState: "ready", realtime: false, tts: true, stt: true }] },
+    { isDesktop: false },
+  );
+  assert.equal(webReady.tone, "ready");
+  assert.match(webReady.text, /点击形象/);
+
+  const depleted = describeVoiceReadiness(
+    { recommendedTrack: "local", providers: [{ provider: "google-vertex", authState: "billing_depleted", realtime: false, tts: false, stt: false }] },
+    { isDesktop: true },
+  );
+  assert.equal(depleted.tone, "warn");
+  assert.match(depleted.text, /额度不足/);
+
+  const pkg = JSON.parse(await readFile(resolve(pkgRoot, "package.json"), "utf8"));
+  assert.equal(pkg.piWebapp.contribution.entry.hidden, true);
+  assert.ok(pkg.piWebapp.capabilities.includes("ui.overlay"));
 });
 
 test("dist/resources.json matches every controlled asset byte size and SHA-256 with zero inline script", async () => {

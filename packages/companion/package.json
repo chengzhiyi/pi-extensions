@@ -60,12 +60,13 @@
       "entry": {
         "label": "3D Companion",
         "description": {
-          "zh": "可换装 3D 语音搭档与情绪联动",
-          "en": "Swappable 3D voice companion & emotions"
+          "zh": "轻量悬浮 3D 语音搭档，启用即用",
+          "en": "Lightweight floating 3D voice companion"
         },
         "kind": "workspace",
         "category": "workspace",
-        "requiresWorkspace": false
+        "requiresWorkspace": false,
+        "hidden": true
       },
       "panels": [
         "workspace"

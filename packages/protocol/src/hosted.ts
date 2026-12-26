@@ -327,6 +327,8 @@ export interface HostedViewContribution {
     category?: HostedEntryCategory;
     requiresWorkspace?: boolean;
     multiple?: boolean;
+    /** When true, omit this plugin from the workbench '+' tab launcher (e.g. ambient overlay-only plugins). */
+    hidden?: boolean;
   };
   panels: string[];
   artifactTools: string[];
@@ -394,6 +396,7 @@ export function isHostedViewContribution(value: unknown): value is HostedViewCon
   if (entry.category !== undefined && entry.category !== "workspace" && entry.category !== "design") return false;
   if (entry.requiresWorkspace !== undefined && typeof entry.requiresWorkspace !== "boolean") return false;
   if (entry.multiple !== undefined && typeof entry.multiple !== "boolean") return false;
+  if (entry.hidden !== undefined && typeof entry.hidden !== "boolean") return false;
   if (!strArr(v.panels, ACTION, 16) || !strArr(v.artifactTools, TOOL, 128) || !strArr(v.toolViews, TOOL, 128)) return false;
   if (!alias || typeof alias !== "object" || Array.isArray(alias)) return false;
   if (!(typeof alias.prefix === "string" && /^[a-z][a-z0-9-]{0,30}:$/.test(alias.prefix)

@@ -18,8 +18,8 @@ export interface CompanionHostBridge {
   sendMessage(text: string): Promise<void>;
   notify(message: string, level?: "info" | "error"): void;
   resize(width: number, height: number): void;
-  desktopOverlayStatus(): Promise<{ supported: boolean; visible: boolean }>;
-  desktopOverlayShow(): Promise<unknown>;
+  desktopOverlayStatus(): Promise<{ supported: boolean; visible: boolean; webOverlay?: boolean; initialized?: boolean }>;
+  desktopOverlayShow(options?: { width?: number; height?: number }): Promise<unknown>;
   desktopOverlayHide(): Promise<unknown>;
   desktopOverlayIgnoreMouse(ignore: boolean): void;
   desktopOverlayMoveBy(dx: number, dy: number): void;
@@ -71,12 +71,12 @@ export const hostBridge: CompanionHostBridge = {
   resize(width: number, height: number): void {
     void this.hostCall("resize", { width, height }).catch(() => {});
   },
-  desktopOverlayStatus(): Promise<{ supported: boolean; visible: boolean }> {
-    return this.hostCall<{ supported: boolean; visible: boolean }>("desktopOverlayStatus", {})
+  desktopOverlayStatus(): Promise<{ supported: boolean; visible: boolean; webOverlay?: boolean; initialized?: boolean }> {
+    return this.hostCall<{ supported: boolean; visible: boolean; webOverlay?: boolean; initialized?: boolean }>("desktopOverlayStatus", {})
       .catch(() => ({ supported: false, visible: false }));
   },
-  desktopOverlayShow(): Promise<unknown> {
-    return this.hostCall("desktopOverlayShow", {}).catch(() => ({ ok: false }));
+  desktopOverlayShow(options?: { width?: number; height?: number }): Promise<unknown> {
+    return this.hostCall("desktopOverlayShow", options ?? {}).catch(() => ({ ok: false }));
   },
   desktopOverlayHide(): Promise<unknown> {
     return this.hostCall("desktopOverlayHide", {}).catch(() => ({ ok: false }));

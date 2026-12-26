@@ -1,6 +1,5 @@
 import type { HostedVoiceCapabilitiesResult } from "@chengzhiyi/pi-web-protocol";
 import {
-  COMPANION_EMOTIONS,
   DEFAULT_COMPANION_CONFIG,
   OVERLAY_SIZE_DIMENSIONS,
   type AvatarPackManifest,
@@ -12,6 +11,7 @@ import { CompanionAvatarEngine } from "./avatar-engine.ts";
 import { EmotionDirector } from "./emotion-director.ts";
 import { hostBridge } from "./host.ts";
 import { base64ToArrayBuffer, createAvatarStartupLoader, type BootstrapPayload } from "./startup-loader.ts";
+import { describeVoiceReadiness, formatAvatarLabel } from "./ui-helpers.ts";
 import { CompanionVoiceController, type VoiceTelemetry } from "./voice-controller.ts";
 
 interface DesktopOverlayApi {
@@ -29,6 +29,8 @@ interface DesktopOverlayApi {
 const desktopOverlay = (window as unknown as { piDesktopOverlay?: DesktopOverlayApi }).piDesktopOverlay;
 
 const SIZE_ORDER: readonly CompanionOverlaySize[] = ["mini", "compact", "standard"];
+const POPOVER_MIN_WIDTH = 260;
+const POPOVER_MIN_HEIGHT = 344;
 
 interface AvatarListPayload {
   avatars: Array<{ path: string; format: "glb" | "vrm" | "manifest"; size: number }>;
@@ -64,8 +66,12 @@ const ICON_PHONE_OFF = [
   "M5.1 9.8A19.8 19.8 0 0 1 2 4.2 2 2 0 0 1 4 2h3l1.5 4-2.2 1.8",
 ];
 const ICON_STOP = ["M6 6h12v12H6z"];
+const ICON_SETTINGS = [
+  "M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z",
+  "M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z",
+];
 const ICON_WINDOW = ["M4 5h16v14H4z", "M4 9h16"];
-const ICON_CLOSE = ["M18 6 6 18", "M6 6l12 12"];
+const ICON_MINIMIZE = ["M5 12h14"];
 
 function setButtonIcon(btn: HTMLButtonElement, paths: readonly string[]): void {
   btn.replaceChildren(createSvgIcon(paths));
@@ -93,31 +99,41 @@ async function bootstrap(): Promise<void> {
 
   const urlParams = new URL(window.location.href).searchParams;
   const isOverlay = urlParams.get("mode") === "overlay" || hostBridge.mount?.kind === "overlay";
+  const deferDefaultAvatar = hostBridge.isHosted;
+  const avatarCache = createIndexedDbAvatarCache();
   const emotions = new EmotionDirector();
 
   let config: CompanionConfig = { ...DEFAULT_COMPANION_CONFIG };
   let voiceCaps: HostedVoiceCapabilitiesResult | null = null;
   let avatars: AvatarListPayload["avatars"] = [];
   let telemetry: VoiceTelemetry = { activeTrack: "idle", lastTtfaMs: null, lastBargeInMs: null, lastError: null };
-  const avatarCache = createIndexedDbAvatarCache();
-  const deferDefaultAvatar = hostBridge.isHosted;
+  let isDesktopMode = Boolean(desktopOverlay?.focusMain);
+  let popoverOpen = false;
 
   const canvas = document.createElement("canvas");
   let engine: CompanionAvatarEngine;
   let voice: CompanionVoiceController;
 
   const captionEl = document.createElement("div");
-  const statusLineEl = document.createElement("div");
-  const metricsEl = document.createElement("div");
   const avatarSelectEl = document.createElement("select");
-  const sizeSelectEl = document.createElement("select");
-  const capsListEl = document.createElement("div");
-  let micBtn: HTMLButtonElement;
-  let stopBtn: HTMLButtonElement;
+  const fileInput = document.createElement("input");
+  fileInput.type = "file";
+  fileInput.accept = ".glb,.vrm";
+  fileInput.style.display = "none";
+
+  let micBtn: HTMLButtonElement | null = null;
+  let stopBtn: HTMLButtonElement | null = null;
   let sizeBtn: HTMLButtonElement | null = null;
+  let settingsBtn: HTMLButtonElement | null = null;
+  let mainBtn: HTMLButtonElement | null = null;
+  let hideBtn: HTMLButtonElement | null = null;
   let liveDotEl: HTMLDivElement | null = null;
   let dockEl: HTMLDivElement | null = null;
+  let popoverEl: HTMLDivElement | null = null;
   let overlayShellEl: HTMLDivElement | null = null;
+  let voiceDotEl: HTMLSpanElement | null = null;
+  let voiceTextEl: HTMLSpanElement | null = null;
+  const sizeSegButtons = new Map<CompanionOverlaySize, HTMLButtonElement>();
   let dockPinnedUntil = 0;
 
   const setOverlayBounds = (bounds: { x?: number; y?: number; width?: number; height?: number }) => {
@@ -125,23 +141,62 @@ async function bootstrap(): Promise<void> {
     else if (hostBridge.connected) hostBridge.desktopOverlaySetBounds(bounds);
   };
 
+  const setOverlayIgnoreMouse = (ignore: boolean) => {
+    if (desktopOverlay?.setIgnoreMouse) desktopOverlay.setIgnoreMouse(ignore);
+    else if (hostBridge.connected) hostBridge.desktopOverlayIgnoreMouse(ignore);
+  };
+
   const focusMainWindow = () => {
     if (desktopOverlay?.focusMain) desktopOverlay.focusMain();
     else if (hostBridge.connected) hostBridge.desktopOverlayFocusMain();
+  };
+
+  const syncCanvasSize = () => {
+    if (!engine) return;
+    const rect = canvas.getBoundingClientRect();
+    const w = Math.max(100, Math.round(rect.width || window.innerWidth || OVERLAY_SIZE_DIMENSIONS[config.overlaySize].width));
+    const h = Math.max(100, Math.round(rect.height || window.innerHeight || OVERLAY_SIZE_DIMENSIONS[config.overlaySize].height));
+    engine.resize(w, h);
+  };
+
+  const syncOverlayBounds = () => {
+    if (!isOverlay) return;
+    const dims = OVERLAY_SIZE_DIMENSIONS[config.overlaySize];
+    if (popoverOpen) {
+      setOverlayBounds({
+        width: Math.max(dims.width, POPOVER_MIN_WIDTH),
+        height: Math.max(dims.height, POPOVER_MIN_HEIGHT),
+      });
+    } else {
+      setOverlayBounds({ width: dims.width, height: dims.height });
+    }
+  };
+
+  const setPopoverOpen = (next: boolean) => {
+    if (!isOverlay || !overlayShellEl || popoverOpen === next) return;
+    popoverOpen = next;
+    overlayShellEl.classList.toggle("popover-open", popoverOpen);
+    settingsBtn?.classList.toggle("active", popoverOpen);
+    if (popoverOpen) {
+      setOverlayIgnoreMouse(false);
+      void refreshAvatarList();
+    }
+    syncOverlayBounds();
+    requestAnimationFrame(syncCanvasSize);
   };
 
   const applyOverlaySize = (size: CompanionOverlaySize, persist: boolean) => {
     config = { ...config, overlaySize: size };
     const dims = OVERLAY_SIZE_DIMENSIONS[size];
     if (isOverlay) {
-      setOverlayBounds({ width: dims.width, height: dims.height });
+      syncOverlayBounds();
     }
     if (sizeBtn) {
       sizeBtn.textContent = dims.label;
-      sizeBtn.title = `浮窗尺寸：${dims.label}（点击切换，或 Ctrl/⌘ + 滚轮缩放）`;
+      sizeBtn.title = `大小：${dims.label}（点击切换，或 Ctrl/⌘ + 滚轮缩放）`;
     }
-    if (sizeSelectEl.options.length) {
-      sizeSelectEl.value = size;
+    for (const [sz, btn] of sizeSegButtons) {
+      btn.classList.toggle("active", sz === size);
     }
     if (persist && hostBridge.connected) {
       void hostBridge.invokeAction("configure", { overlaySize: size }).catch(() => {});
@@ -151,21 +206,37 @@ async function bootstrap(): Promise<void> {
   const stepOverlaySize = (delta: 1 | -1) => {
     const idx = SIZE_ORDER.indexOf(config.overlaySize);
     const nextIdx = (idx + delta + SIZE_ORDER.length) % SIZE_ORDER.length;
-    const next = SIZE_ORDER[nextIdx]!;
-    applyOverlaySize(next, true);
+    applyOverlaySize(SIZE_ORDER[nextIdx]!, true);
     engine.triggerImpulse("tap");
   };
 
+  const renderVoiceSummary = () => {
+    if (!voiceDotEl || !voiceTextEl) return;
+    const summary = describeVoiceReadiness(voiceCaps, {
+      isDesktop: isDesktopMode,
+      shortcut: config.shortcut,
+    });
+    voiceDotEl.className = `pop-dot ${summary.tone}`;
+    voiceTextEl.textContent = summary.text;
+  };
+
+  const syncDesktopModeChrome = () => {
+    if (mainBtn) mainBtn.classList.toggle("hidden", !isDesktopMode);
+    if (hideBtn) {
+      hideBtn.title = isDesktopMode ? "隐藏桌面浮窗（可在系统托盘唤回）" : "暂时收起到角落";
+    }
+    renderVoiceSummary();
+  };
+
   const refreshControls = () => {
-    if (micBtn) {
-      if (isOverlay) {
-        setButtonIcon(micBtn, voice?.isActive ? ICON_PHONE_OFF : ICON_MIC);
-        micBtn.className = voice?.isActive ? "dock-btn danger" : "dock-btn primary";
-        micBtn.title = voice?.isActive ? "挂断语音对讲" : `开始语音对讲 (${config.shortcut || "Option+Space"})`;
-      } else {
-        micBtn.textContent = voice?.isActive ? "挂断" : "开始语音对讲";
-        micBtn.className = "btn primary";
-      }
+    if (micBtn && isOverlay) {
+      setButtonIcon(micBtn, voice?.isActive ? ICON_PHONE_OFF : ICON_MIC);
+      micBtn.className = voice?.isActive ? "dock-btn danger" : "dock-btn primary";
+      micBtn.title = voice?.isActive
+        ? "挂断语音对讲"
+        : isDesktopMode
+          ? `开始语音对讲 (${config.shortcut || "Alt+Space"})`
+          : "开始语音对讲";
     }
     if (stopBtn && isOverlay) {
       stopBtn.classList.toggle("hidden", !voice?.isSpeaking);
@@ -174,19 +245,41 @@ async function bootstrap(): Promise<void> {
       liveDotEl.classList.toggle("visible", Boolean(voice?.isActive));
       liveDotEl.classList.toggle("speaking", Boolean(voice?.isSpeaking));
     }
-    if (statusLineEl) {
-      const m = engine?.metrics();
-      const parts = [
-        `轨道: ${telemetry.activeTrack}`,
-        telemetry.lastTtfaMs !== null ? `首音: ${telemetry.lastTtfaMs}ms` : null,
-        telemetry.lastBargeInMs !== null ? `打断: ${telemetry.lastBargeInMs}ms` : null,
-        m ? `${m.fps}fps · ${m.triangles} tris` : null,
-      ].filter(Boolean);
-      statusLineEl.textContent = telemetry.lastError ? `${parts.join(" | ")} · ${telemetry.lastError}` : parts.join(" | ");
+  };
+
+  const handleImportFile = async (file: File) => {
+    const buf = await file.arrayBuffer();
+    await engine.loadModelBuffer(buf.slice(0));
+    hostBridge.notify(`已更换形象：${formatAvatarLabel(file.name)}`, "info");
+    if (hostBridge.connected) {
+      const bytes = new Uint8Array(buf);
+      let bin = "";
+      for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      const imported = await hostBridge.invokeAction<{ path: string }>("avatar_import", {
+        fileName: file.name,
+        modelBase64: btoa(bin),
+      }).catch(() => null);
+      if (imported?.path) {
+        await hostBridge.invokeAction("configure", { activeAvatar: imported.path }).catch(() => {});
+        await Promise.all([loadStatus(), refreshAvatarList()]);
+      }
     }
-    if (metricsEl && engine) {
-      const m = engine.metrics();
-      metricsEl.textContent = `渲染: ${m.fps} fps (单帧 ${m.renderMs} ms) · 面数 ${m.triangles} · GPU 几何体 ${m.gpuGeometries} / 纹理 ${m.gpuTextures}`;
+  };
+
+  fileInput.onchange = () => {
+    const file = fileInput.files?.[0];
+    fileInput.value = "";
+    if (!file) return;
+    void handleImportFile(file).catch((err) => {
+      hostBridge.notify(`导入形象失败：${err instanceof Error ? err.message : String(err)}`, "error");
+    });
+  };
+
+  avatarSelectEl.onchange = async () => {
+    const target = avatarSelectEl.value;
+    await applyAvatar(target);
+    if (hostBridge.connected) {
+      await hostBridge.invokeAction("configure", { activeAvatar: target }).catch(() => {});
     }
   };
 
@@ -198,11 +291,64 @@ async function bootstrap(): Promise<void> {
     captionEl.className = "overlay-caption";
     captionEl.onclick = () => {
       if (captionEl.classList.contains("actionable")) {
-        focusMainWindow();
+        if (isDesktopMode) focusMainWindow();
         emotions.clearCaption();
         engine.triggerImpulse("happy");
       }
     };
+
+    // Compact frosted quick-settings popover (only Avatar, Size, plain Voice status)
+    const popover = document.createElement("div");
+    popover.className = "overlay-popover";
+    popoverEl = popover;
+    popover.addEventListener("mousedown", (e) => e.stopPropagation());
+    popover.addEventListener("mouseup", (e) => e.stopPropagation());
+    popover.addEventListener("click", (e) => e.stopPropagation());
+
+    const avatarRow = document.createElement("div");
+    avatarRow.className = "pop-row";
+    const avatarLabel = document.createElement("span");
+    avatarLabel.className = "pop-label";
+    avatarLabel.textContent = "形象";
+    avatarSelectEl.className = "pop-select";
+    avatarSelectEl.setAttribute("aria-label", "选择形象");
+    const importBtn = document.createElement("button");
+    importBtn.type = "button";
+    importBtn.className = "pop-btn";
+    importBtn.textContent = "导入";
+    importBtn.title = "导入本地 .vrm 或 .glb 模型";
+    importBtn.onclick = () => fileInput.click();
+    avatarRow.append(avatarLabel, avatarSelectEl, importBtn, fileInput);
+
+    const sizeRow = document.createElement("div");
+    sizeRow.className = "pop-row";
+    const sizeLabel = document.createElement("span");
+    sizeLabel.className = "pop-label";
+    sizeLabel.textContent = "大小";
+    const seg = document.createElement("div");
+    seg.className = "pop-seg";
+    for (const sz of SIZE_ORDER) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `pop-seg-btn${sz === config.overlaySize ? " active" : ""}`;
+      btn.textContent = OVERLAY_SIZE_DIMENSIONS[sz].label;
+      btn.onclick = () => {
+        applyOverlaySize(sz, true);
+        engine.triggerImpulse("tap");
+      };
+      sizeSegButtons.set(sz, btn);
+      seg.append(btn);
+    }
+    sizeRow.append(sizeLabel, seg);
+
+    const voiceRow = document.createElement("div");
+    voiceRow.className = "pop-voice";
+    voiceDotEl = document.createElement("span");
+    voiceDotEl.className = "pop-dot muted";
+    voiceTextEl = document.createElement("span");
+    voiceRow.append(voiceDotEl, voiceTextEl);
+
+    popover.append(avatarRow, sizeRow, voiceRow);
 
     liveDotEl = document.createElement("div");
     liveDotEl.className = "overlay-live-dot";
@@ -212,26 +358,40 @@ async function bootstrap(): Promise<void> {
     dockEl = dock;
 
     micBtn = document.createElement("button");
+    micBtn.type = "button";
     micBtn.className = "dock-btn primary";
     setButtonIcon(micBtn, ICON_MIC);
     micBtn.title = "开始语音对讲";
 
     stopBtn = document.createElement("button");
+    stopBtn.type = "button";
     stopBtn.className = "dock-btn hidden";
     setButtonIcon(stopBtn, ICON_STOP);
     stopBtn.title = "立即打断";
 
     sizeBtn = document.createElement("button");
+    sizeBtn.type = "button";
     sizeBtn.className = "dock-btn";
     sizeBtn.textContent = OVERLAY_SIZE_DIMENSIONS[config.overlaySize].label;
-    sizeBtn.title = "切换浮窗尺寸（小 / 中 / 大）";
+    sizeBtn.title = "切换大小（小 / 中 / 大）";
     sizeBtn.onclick = (ev) => {
       ev.stopPropagation();
       stepOverlaySize(1);
     };
 
-    const mainBtn = document.createElement("button");
-    mainBtn.className = "dock-btn";
+    settingsBtn = document.createElement("button");
+    settingsBtn.type = "button";
+    settingsBtn.className = "dock-btn";
+    setButtonIcon(settingsBtn, ICON_SETTINGS);
+    settingsBtn.title = "更换形象与轻量设置";
+    settingsBtn.onclick = (ev) => {
+      ev.stopPropagation();
+      setPopoverOpen(!popoverOpen);
+    };
+
+    mainBtn = document.createElement("button");
+    mainBtn.type = "button";
+    mainBtn.className = `dock-btn${isDesktopMode ? "" : " hidden"}`;
     setButtonIcon(mainBtn, ICON_WINDOW);
     mainBtn.title = "打开主窗口（也可双击角色）";
     mainBtn.onclick = (ev) => {
@@ -240,18 +400,20 @@ async function bootstrap(): Promise<void> {
       engine.triggerImpulse("happy");
     };
 
-    const hideBtn = document.createElement("button");
+    hideBtn = document.createElement("button");
+    hideBtn.type = "button";
     hideBtn.className = "dock-btn";
-    setButtonIcon(hideBtn, ICON_CLOSE);
-    hideBtn.title = "隐藏桌面浮窗";
+    setButtonIcon(hideBtn, ICON_MINIMIZE);
+    hideBtn.title = isDesktopMode ? "隐藏桌面浮窗（可在系统托盘唤回）" : "暂时收起到角落";
     hideBtn.onclick = (ev) => {
       ev.stopPropagation();
+      if (popoverOpen) setPopoverOpen(false);
       if (desktopOverlay?.hide) void desktopOverlay.hide();
       else void hostBridge.desktopOverlayHide();
     };
 
-    dock.append(micBtn, stopBtn, sizeBtn, mainBtn, hideBtn);
-    shell.append(canvas, captionEl, liveDotEl, dock);
+    dock.append(micBtn, stopBtn, sizeBtn, settingsBtn, mainBtn, hideBtn);
+    shell.append(canvas, popover, captionEl, liveDotEl, dock);
     root.append(shell);
 
     const initDims = OVERLAY_SIZE_DIMENSIONS[config.overlaySize];
@@ -261,15 +423,14 @@ async function bootstrap(): Promise<void> {
       Math.max(120, window.innerHeight || initDims.height),
       { deferDefaultAvatar },
     );
-    window.addEventListener("resize", () => engine.resize(window.innerWidth, window.innerHeight));
+    window.addEventListener("resize", syncCanvasSize);
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && popoverOpen) setPopoverOpen(false);
+    });
 
     const moveOverlayBy = (dx: number, dy: number) => {
       if (desktopOverlay?.moveBy) desktopOverlay.moveBy(dx, dy);
       else if (hostBridge.connected) hostBridge.desktopOverlayMoveBy(dx, dy);
-    };
-    const setOverlayIgnoreMouse = (ignore: boolean) => {
-      if (desktopOverlay?.setIgnoreMouse) desktopOverlay.setIgnoreMouse(ignore);
-      else if (hostBridge.connected) hostBridge.desktopOverlayIgnoreMouse(ignore);
     };
 
     // Smart hit-testing: tight silhouette click-through + zero-chrome hover reveal + click / dblclick / drag physics
@@ -286,28 +447,35 @@ async function bootstrap(): Promise<void> {
 
     const updateDockOpen = (inside: boolean) => {
       hoveredInside = inside;
-      const open = inside || Date.now() < dockPinnedUntil;
+      const open = inside || popoverOpen || Date.now() < dockPinnedUntil;
       shell.classList.toggle("dock-open", open);
       emotions.setHovered(inside);
     };
 
     const hitTestPoint = (clientX: number, clientY: number): boolean => {
-      const w = window.innerWidth || initDims.width;
-      const h = window.innerHeight || initDims.height;
-      const hit = engine.projectedHitBox(w, h);
-      if (clientX >= hit.x1 && clientX <= hit.x2 && clientY >= hit.y1 && clientY <= hit.y2) {
+      if (popoverOpen && popoverEl) {
+        const pr = popoverEl.getBoundingClientRect();
+        if (clientX >= pr.left - 4 && clientX <= pr.right + 4 && clientY >= pr.top - 4 && clientY <= pr.bottom + 4) {
+          return true;
+        }
+      }
+      const cr = canvas.getBoundingClientRect();
+      const hit = engine.projectedHitBox(cr.width || window.innerWidth || initDims.width, cr.height || window.innerHeight || initDims.height);
+      const localX = clientX - cr.left;
+      const localY = clientY - cr.top;
+      if (localX >= hit.x1 && localX <= hit.x2 && localY >= hit.y1 && localY <= hit.y2) {
         return true;
       }
-      if (shell.classList.contains("dock-open") && dockEl) {
+      if ((shell.classList.contains("dock-open") || popoverOpen) && dockEl) {
         const dr = dockEl.getBoundingClientRect();
         const pad = 6;
         if (clientX >= dr.left - pad && clientX <= dr.right + pad && clientY >= dr.top - pad && clientY <= dr.bottom + pad) {
           return true;
         }
       }
-      if (captionEl.classList.contains("visible") && captionEl.classList.contains("actionable")) {
-        const cr = captionEl.getBoundingClientRect();
-        if (clientX >= cr.left && clientX <= cr.right && clientY >= cr.top && clientY <= cr.bottom) {
+      if (!popoverOpen && captionEl.classList.contains("visible") && captionEl.classList.contains("actionable")) {
+        const capRect = captionEl.getBoundingClientRect();
+        if (clientX >= capRect.left && clientX <= capRect.right && clientY >= capRect.top && clientY <= capRect.bottom) {
           return true;
         }
       }
@@ -315,7 +483,7 @@ async function bootstrap(): Promise<void> {
     };
 
     shell.addEventListener("mouseleave", () => {
-      if (!pointerDown) {
+      if (!pointerDown && !popoverOpen) {
         updateDockOpen(false);
         if (!ignoreMouse) {
           ignoreMouse = true;
@@ -329,7 +497,7 @@ async function bootstrap(): Promise<void> {
       dockPinnedUntil = Date.now() + 4200;
       updateDockOpen(true);
       setTimeout(() => {
-        if (!hoveredInside && Date.now() >= dockPinnedUntil) updateDockOpen(false);
+        if (!hoveredInside && !popoverOpen && Date.now() >= dockPinnedUntil) updateDockOpen(false);
       }, 4300);
     });
 
@@ -356,6 +524,14 @@ async function bootstrap(): Promise<void> {
           dragX = e.screenX;
           dragY = e.screenY;
         }
+        return;
+      }
+      if (popoverOpen) {
+        if (ignoreMouse) {
+          ignoreMouse = false;
+          setOverlayIgnoreMouse(false);
+        }
+        updateDockOpen(true);
         return;
       }
       const inside = hitTestPoint(e.clientX, e.clientY);
@@ -386,16 +562,19 @@ async function bootstrap(): Promise<void> {
         moved = false;
         return;
       }
+      if (popoverOpen) {
+        setPopoverOpen(false);
+        return;
+      }
       // Clean direct tap on companion character!
       const now = Date.now();
       if (voice.isSpeaking) {
-        // Instant 0ms barge-in when speaking
         voice.bargeIn();
         engine.triggerImpulse("tap");
         lastTapMs = 0;
         return;
       }
-      if (now - lastTapMs < 280) {
+      if (isDesktopMode && now - lastTapMs < 280) {
         if (singleTapTimer) { clearTimeout(singleTapTimer); singleTapTimer = null; }
         lastTapMs = 0;
         focusMainWindow();
@@ -415,143 +594,51 @@ async function bootstrap(): Promise<void> {
             refreshControls();
           });
         }
-      }, 260);
+      }, isDesktopMode ? 260 : 0);
     });
   } else {
+    // Minimal migration fallback (only seen if an older session still had a persisted workspace tab)
     const shell = document.createElement("div");
-    shell.className = "studio-shell";
+    shell.className = "fallback-shell";
 
-    const stage = document.createElement("div");
-    stage.className = "studio-stage";
-    canvas.className = "studio-canvas";
-    captionEl.className = "muted";
-    statusLineEl.className = "muted";
+    const card = document.createElement("div");
+    card.className = "fallback-card";
 
-    const stageBtns = document.createElement("div");
-    stageBtns.className = "row";
-    micBtn = document.createElement("button");
-    micBtn.className = "btn primary";
-    micBtn.textContent = "开始语音对讲";
-    stopBtn = document.createElement("button");
-    stopBtn.className = "btn";
-    stopBtn.textContent = "立即打断";
-    stageBtns.append(micBtn, stopBtn);
+    canvas.className = "fallback-canvas";
+    const title = document.createElement("h3");
+    title.className = "fallback-title";
+    title.textContent = "3D Companion 已切换为轻量悬浮模式";
 
-    const popBtn = document.createElement("button");
-    popBtn.className = "btn";
-    popBtn.textContent = "弹出到桌面浮窗";
-    popBtn.style.display = desktopOverlay?.show ? "" : "none";
-    popBtn.onclick = () => {
+    const desc = document.createElement("p");
+    desc.className = "fallback-desc";
+    desc.textContent = "启用插件后形象会自动浮现，你可以直接关闭这个标签页，或在悬浮形象的 ⚙ 里随时更换模型。";
+
+    const showBtn = document.createElement("button");
+    showBtn.type = "button";
+    showBtn.className = "btn primary";
+    showBtn.textContent = "显示悬浮形象";
+    showBtn.onclick = () => {
       const dims = OVERLAY_SIZE_DIMENSIONS[config.overlaySize];
       if (desktopOverlay?.show) void desktopOverlay.show({ pluginId: "@chengzhiyi/pi-companion", width: dims.width, height: dims.height });
-      else void hostBridge.desktopOverlayShow();
+      else void hostBridge.desktopOverlayShow({ width: dims.width, height: dims.height });
     };
-    stageBtns.append(popBtn);
-    if (!desktopOverlay?.show && hostBridge.connected) {
-      void hostBridge.desktopOverlayStatus().then((st) => {
-        if (st.supported) popBtn.style.display = "";
-      });
-    }
 
-    stage.append(canvas, captionEl, stageBtns, statusLineEl);
-
-    const controls = document.createElement("div");
-    controls.className = "studio-controls";
-
-    // Card 1: Avatar Pack Switcher, Size Preset & Importer
-    const avatarCard = document.createElement("div");
-    avatarCard.className = "card";
-    const hAvatar = document.createElement("h3");
-    hAvatar.textContent = "3D 形象与浮窗尺寸（支持 .vrm / .glb + avatar.json）";
     const avatarRow = document.createElement("div");
-    avatarRow.className = "row";
-    const fileInput = document.createElement("input");
-    fileInput.type = "file";
-    fileInput.accept = ".glb,.vrm";
-    fileInput.style.display = "none";
+    avatarRow.className = "fallback-row";
+    avatarSelectEl.className = "fallback-select";
+    avatarSelectEl.setAttribute("aria-label", "选择形象");
     const importBtn = document.createElement("button");
+    importBtn.type = "button";
     importBtn.className = "btn";
-    importBtn.textContent = "导入本地 .glb / .vrm";
+    importBtn.textContent = "导入模型";
     importBtn.onclick = () => fileInput.click();
+    avatarRow.append(avatarSelectEl, importBtn, fileInput);
 
-    for (const sz of SIZE_ORDER) {
-      const dims = OVERLAY_SIZE_DIMENSIONS[sz];
-      const opt = document.createElement("option");
-      opt.value = sz;
-      opt.textContent = `桌面浮窗：${dims.label} (${dims.width}×${dims.height})`;
-      sizeSelectEl.append(opt);
-    }
-    sizeSelectEl.value = config.overlaySize;
-    sizeSelectEl.onchange = () => {
-      const next = sizeSelectEl.value as CompanionOverlaySize;
-      applyOverlaySize(next, true);
-    };
-
-    avatarRow.append(avatarSelectEl, sizeSelectEl, importBtn, fileInput);
-    metricsEl.className = "muted";
-    avatarCard.append(hAvatar, avatarRow, metricsEl);
-
-    // Card 2: Emotion preview buttons
-    const emoCard = document.createElement("div");
-    emoCard.className = "card";
-    const hEmo = document.createElement("h3");
-    hEmo.textContent = "实时情绪测试（自动同步 Agent 状态）";
-    const emoRow = document.createElement("div");
-    emoRow.className = "row";
-    for (const emo of COMPANION_EMOTIONS) {
-      const b = document.createElement("button");
-      b.className = "btn";
-      b.textContent = emo;
-      b.onclick = () => {
-        emotions.setManualReaction(emo, `预览情绪：${emo}`);
-        engine.triggerImpulse("tap");
-      };
-      emoRow.append(b);
-    }
-    emoCard.append(hEmo, emoRow);
-
-    // Card 3: Voice Account Diagnostics
-    const voiceCard = document.createElement("div");
-    voiceCard.className = "card";
-    const hVoice = document.createElement("h3");
-    hVoice.textContent = "语音账号复用状态（来自 pi-webapp ModelRuntime）";
-    voiceCard.append(hVoice, capsListEl);
-
-    controls.append(avatarCard, emoCard, voiceCard);
-    shell.append(stage, controls);
+    card.append(canvas, title, desc, showBtn, avatarRow);
+    shell.append(card);
     root.append(shell);
 
-    engine = new CompanionAvatarEngine(canvas, 320, 300, { deferDefaultAvatar });
-
-    fileInput.onchange = async () => {
-      const file = fileInput.files?.[0];
-      if (!file) return;
-      const buf = await file.arrayBuffer();
-      const loaded = await engine.loadModelBuffer(buf);
-      hostBridge.notify(`已加载 3D 模型 ${file.name}（${loaded.triangles} 面）`, "info");
-      if (hostBridge.connected) {
-        const bytes = new Uint8Array(buf);
-        let bin = "";
-        for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-        const imported = await hostBridge.invokeAction<{ path: string }>("avatar_import", {
-          fileName: file.name,
-          modelBase64: btoa(bin),
-        }).catch(() => null);
-        if (imported?.path) {
-          await hostBridge.invokeAction("configure", { activeAvatar: imported.path }).catch(() => {});
-          await loadStatus();
-        }
-      }
-      refreshControls();
-    };
-
-    avatarSelectEl.onchange = async () => {
-      const target = avatarSelectEl.value;
-      await applyAvatar(target);
-      if (hostBridge.connected) {
-        await hostBridge.invokeAction("configure", { activeAvatar: target }).catch(() => {});
-      }
-    };
+    engine = new CompanionAvatarEngine(canvas, 180, 168, { deferDefaultAvatar });
   }
 
   voice = new CompanionVoiceController(
@@ -562,24 +649,28 @@ async function bootstrap(): Promise<void> {
     (next) => { telemetry = next; refreshControls(); },
   );
 
-  micBtn.onclick = (ev) => {
-    ev.stopPropagation();
-    if (voice.isActive) {
-      voice.stopCall();
-      engine.triggerImpulse("land");
-    } else {
-      engine.triggerImpulse("wake");
-      void voice.startCall().catch((err) => {
-        telemetry = { ...telemetry, lastError: err instanceof Error ? err.message : String(err) };
-        refreshControls();
-      });
-    }
-  };
-  stopBtn.onclick = (ev) => {
-    ev.stopPropagation();
-    voice.bargeIn();
-    engine.triggerImpulse("tap");
-  };
+  if (micBtn) {
+    micBtn.onclick = (ev) => {
+      ev.stopPropagation();
+      if (voice.isActive) {
+        voice.stopCall();
+        engine.triggerImpulse("land");
+      } else {
+        engine.triggerImpulse("wake");
+        void voice.startCall().catch((err) => {
+          telemetry = { ...telemetry, lastError: err instanceof Error ? err.message : String(err) };
+          refreshControls();
+        });
+      }
+    };
+  }
+  if (stopBtn) {
+    stopBtn.onclick = (ev) => {
+      ev.stopPropagation();
+      voice.bargeIn();
+      engine.triggerImpulse("tap");
+    };
+  }
 
   emotions.subscribe((snap) => {
     engine.setEmotion(snap.emotion);
@@ -588,7 +679,7 @@ async function bootstrap(): Promise<void> {
     if (isOverlay) {
       captionEl.classList.toggle("visible", Boolean(snap.caption));
       captionEl.classList.toggle("actionable", snap.actionable);
-      captionEl.title = snap.actionable ? "点击回到主窗口查看" : "";
+      captionEl.title = snap.actionable && isDesktopMode ? "点击回到主窗口查看" : "";
     }
     refreshControls();
   });
@@ -614,12 +705,11 @@ async function bootstrap(): Promise<void> {
       voice.updateVoiceHint(undefined);
       engine.loadBuiltinOrb();
       startupLoader.markLoaded("builtin:orb");
-      void avatarCache.clear().catch(() => {});
       refreshControls();
       return;
     }
     try {
-      const loaded = await hostBridge.invokeAction<{ hash?: string; modelBase64: string; manifest?: AvatarPackManifest }>("avatar_load", { path: target });
+      const loaded = await hostBridge.invokeAction<{ modelBase64: string; hash?: string; manifest?: AvatarPackManifest }>("avatar_load", { path: target });
       const buffer = base64ToArrayBuffer(loaded.modelBase64);
       voice.updateVoiceHint(loaded.manifest?.voiceHint);
       await engine.loadModelBuffer(buffer.slice(0), loaded.manifest);
@@ -642,38 +732,27 @@ async function bootstrap(): Promise<void> {
   }
 
   function renderAvatarOptions(): void {
-    if (isOverlay) return;
     avatarSelectEl.replaceChildren();
     const defOpt = document.createElement("option");
     defOpt.value = "builtin:orb";
-    defOpt.textContent = "默认中性形象 (Builtin Orb)";
+    defOpt.textContent = "默认形象";
     avatarSelectEl.append(defOpt);
     for (const a of avatars) {
       const opt = document.createElement("option");
       opt.value = a.path;
-      opt.textContent = `${a.path} (${a.format})`;
+      opt.textContent = formatAvatarLabel(a.path);
       avatarSelectEl.append(opt);
     }
     avatarSelectEl.value = config.activeAvatar;
   }
 
-  function renderVoiceCaps(): void {
-    if (isOverlay || !voiceCaps) return;
-    capsListEl.replaceChildren();
-    const rec = document.createElement("div");
-    rec.className = "muted";
-    rec.textContent = `当前推荐语音轨：${voiceCaps.recommendedTrack}`;
-    capsListEl.append(rec);
-    const list = document.createElement("div");
-    list.className = "row";
-    for (const p of voiceCaps.providers) {
-      const span = document.createElement("span");
-      span.className = p.authState === "ready" ? "pill" : p.authState === "billing_depleted" ? "pill err" : "pill warn";
-      span.textContent = `${p.provider}: ${p.authState}`;
-      if (p.reason) span.title = p.reason;
-      list.append(span);
+  async function refreshAvatarList(): Promise<void> {
+    if (!hostBridge.connected) return;
+    const res = await hostBridge.invokeAction<AvatarListPayload>("avatar_list", {}).catch(() => null);
+    if (res?.avatars) {
+      avatars = res.avatars;
+      renderAvatarOptions();
     }
-    capsListEl.append(list);
   }
 
   let secondaryInFlight: Promise<void> | null = null;
@@ -685,21 +764,18 @@ async function bootstrap(): Promise<void> {
         .then((caps) => {
           voiceCaps = caps;
           voice.updateCapabilities(voiceCaps);
-          renderVoiceCaps();
+          renderVoiceSummary();
           refreshControls();
         })
         .catch(() => {}),
+      hostBridge.desktopOverlayStatus()
+        .then((overlayInfo) => {
+          isDesktopMode = Boolean(desktopOverlay?.focusMain) || Boolean(overlayInfo?.supported);
+          syncDesktopModeChrome();
+        })
+        .catch(() => {}),
+      refreshAvatarList(),
     ];
-    if (!isOverlay) {
-      tasks.push(
-        hostBridge.invokeAction<AvatarListPayload>("avatar_list", {})
-          .then((res) => {
-            avatars = res?.avatars ?? [];
-            renderAvatarOptions();
-          })
-          .catch(() => {}),
-      );
-    }
     const pending = Promise.all(tasks).then(() => undefined);
     secondaryInFlight = pending.finally(() => {
       if (secondaryInFlight === pending) secondaryInFlight = null;
@@ -716,6 +792,7 @@ async function bootstrap(): Promise<void> {
       voice.updateConfig(config);
       applyOverlaySize(config.overlaySize, false);
       renderAvatarOptions();
+      renderVoiceSummary();
     },
     onVoiceHint(hint) {
       voice.updateVoiceHint(hint);
@@ -739,8 +816,8 @@ async function bootstrap(): Promise<void> {
   }
 
   hostBridge.onMountChange = (mount) => {
-    const shell = root.querySelector(".studio-shell");
-    if (shell) shell.classList.toggle("dark", mount.theme === "dark");
+    const fallbackShell = root.querySelector(".fallback-shell");
+    if (fallbackShell) fallbackShell.classList.toggle("dark", mount.theme === "dark");
     void loadStatus();
   };
 
@@ -750,16 +827,16 @@ async function bootstrap(): Promise<void> {
   };
 
   if (hostBridge.connected) {
-    const shell = root.querySelector(".studio-shell");
-    if (shell && hostBridge.mount) shell.classList.toggle("dark", hostBridge.mount.theme === "dark");
+    const fallbackShell = root.querySelector(".fallback-shell");
+    if (fallbackShell && hostBridge.mount) fallbackShell.classList.toggle("dark", hostBridge.mount.theme === "dark");
     void loadStatus();
   } else if (!engine.hasAvatar()) {
-    // Safety fallback if hosted handshake timed out so canvas is never stuck transparent
     engine.loadBuiltinOrb();
     startupLoader.markLoaded("builtin:orb");
     refreshControls();
   }
 
+  syncDesktopModeChrome();
   setInterval(refreshControls, 1500);
 }
 
