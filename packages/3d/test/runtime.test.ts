@@ -71,7 +71,7 @@ test('hosted v2 runtime end-to-end: create, human lock, conflict-safe patch, chu
 
   assert.equal((await runtime.health() as { ok: boolean }).ok, true);
   const { tools } = await runtime.describe();
-  assert.equal(tools.length, 9);
+  assert.equal(tools.length, 10);
   assert.deepEqual(
     tools.map((t) => t.name),
     [
@@ -84,6 +84,7 @@ test('hosted v2 runtime end-to-end: create, human lock, conflict-safe patch, chu
       'scene3d_inspect_world',
       'scene3d_look',
       'scene3d_bundle',
+      'scene3d_render',
     ],
   );
 

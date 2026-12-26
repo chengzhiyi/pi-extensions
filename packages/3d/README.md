@@ -16,9 +16,10 @@ Self-contained Hosted Plugin v2 interactive Web 3D stage, animation & interactio
   - Orbit/pan/zoom camera (`OrbitControls`) and lock the camera pose;
   - Drag/rotate/scale objects or GLB sub-parts with `TransformControls` (`W`/`E`/`R`) and lock individual objects;
   - `scene3d_patch` never silently overwrites locked or human-modified camera/objects — conflicts are held in a reviewable candidate banner (**Keep Mine** vs **Apply Proposal**).
-- **One-Click HD PNG & Deterministic `pi-video` Export**:
+- **One-Click HD PNG, Optional Offline Blender (Cycles / EEVEE) & Deterministic `pi-video` Export**:
   - Export 1080p/4K PNG (optional transparent alpha background) to download & workspace `scenes/`;
-  - Export zero-drop-frame MP4/WebM clips (WebCodecs + `mp4-muxer` / `webm-muxer`, `MediaRecorder` fallback) to workspace `scenes/`, then call `scene3d_video_handoff` for a ready-to-use OpenFilm `film.html` clip snippet for `@chengzhiyi/pi-video`.
+  - Export zero-drop-frame MP4/WebM clips (WebCodecs + `mp4-muxer` / `webm-muxer`, `MediaRecorder` fallback) to workspace `scenes/`, then call `scene3d_video_handoff` for a ready-to-use OpenFilm `film.html` clip snippet for `@chengzhiyi/pi-video`;
+  - **Pluggable Offline Render Backends (`RenderBackend`)**: Defaults to fast built-in `three-webgl2` with zero external requirements. When local Blender (>= 4.2) is installed, switch to `blender-cycles` (Apple Metal / CUDA / OptiX / HIP / CPU + OpenImageDenoise) or `blender-eevee` via the Inspector or `scene3d_render` for AgX color management, physical DoF, GI, Subsurface Scattering (`subsurface`), Sheen, and procedural fine surface `fuzz`, exporting PNG frames or H.264 MP4 clips directly into `scenes/`.
 
 ## Agent Tools
 
@@ -30,6 +31,10 @@ Self-contained Hosted Plugin v2 interactive Web 3D stage, animation & interactio
 | `scene3d_patch` | Incrementally update objects, GLB animations/sub-node overrides, lights, camera, environment, timeline tracks/motions & interactions without overwriting human-locked items |
 | `scene3d_save` | Commit `.pi3d` to workspace with CAS hash protection |
 | `scene3d_video_handoff` | Return latest exported `.mp4`/`.webm`/`.png` workspace path & OpenFilm `film.html` snippet for `@chengzhiyi/pi-video` |
+| `scene3d_inspect_world` | Deterministic world-space spatial QA (contact gaps, missing assets, 16:9 / 9:16 safe-zone framing) |
+| `scene3d_look` | Deterministic visual inspection & scene diffs (default `three-webgl2`, optional `blender-cycles` / `blender-eevee`) |
+| `scene3d_bundle` | Inspect, export, or import self-contained portable `.pi3d` scene bundles with SHA-256 verification |
+| `scene3d_render` | Probe local render backends and run/poll/cancel offline Blender PNG frame or PNG/MP4 sequence jobs |
 
 ## Keyboard Shortcuts
 

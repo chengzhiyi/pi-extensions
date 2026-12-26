@@ -283,6 +283,24 @@ export interface Scene3DGeometryParams {
 
 export type MaterialBlending = 'normal' | 'additive';
 
+export interface Scene3DMaterialFuzz {
+  enabled?: boolean;
+  /** Surface strand count (500..40000, default 4000). */
+  density?: number;
+  /** Strand length in scene units (0.001..0.5, default 0.025). */
+  length?: number;
+  /** Base strand radius in scene units (0.0002..0.05, default 0.002). */
+  thickness?: number;
+  /** Random frizz/curl roughness (0..1, default 0.35). */
+  roughness?: number;
+  /** Clumping factor (-1..1, default 0.15). */
+  clump?: number;
+  /** Optional tint color override for fuzz strands; defaults to base color. */
+  color?: string;
+  /** Deterministic PRNG seed for strand placement. */
+  seed?: number;
+}
+
 export interface Scene3DMaterial {
   color?: string;
   metalness?: number;
@@ -306,6 +324,14 @@ export interface Scene3DMaterial {
   sheen?: number;
   sheenRoughness?: number;
   sheenColor?: string;
+  /** Subsurface scattering weight (0..1) for organic/wax/felt/skin surfaces (full GI in offline Blender backend). */
+  subsurface?: number;
+  /** Per-channel RGB scattering radius (e.g. `[1.0, 0.35, 0.2]`). */
+  subsurfaceRadius?: Vec3;
+  /** Overall subsurface scattering scale in scene units (0..5). */
+  subsurfaceScale?: number;
+  /** Optional procedural fine surface fuzz/fiber parameters (e.g. wool, felt, velvet, plush). */
+  fuzz?: Scene3DMaterialFuzz;
   transmission?: number;
   ior?: number;
   thickness?: number;
@@ -440,6 +466,8 @@ export interface Scene3DEnvironment {
 
 export type RenderQualityPreset = 'draft' | 'studio' | 'cinema';
 export type RenderSupersample = 1 | 1.5 | 2;
+export type RenderBackendId = 'three-webgl2' | 'blender-cycles' | 'blender-eevee';
+export type BlenderDevicePreference = 'auto' | 'metal' | 'cuda' | 'optix' | 'hip' | 'cpu';
 
 export interface Scene3DDofSettings {
   enabled?: boolean;
@@ -471,8 +499,16 @@ export interface Scene3DGradeSettings {
 }
 
 export interface Scene3DRenderSettings {
+  /** Active rendering backend (default `'three-webgl2'`; `'blender-cycles'` / `'blender-eevee'` require local Blender >= 4.2). */
+  backend?: RenderBackendId;
   qualityPreset?: RenderQualityPreset;
   supersample?: RenderSupersample;
+  /** Offline path-tracing / TAA sample count (1..512, default 32). */
+  samples?: number;
+  /** Enable OpenImageDenoise for Cycles offline renders (default `true`). */
+  denoise?: boolean;
+  /** Preferred compute device for offline Blender rendering (default `'auto'`). */
+  device?: BlenderDevicePreference;
   dof?: Scene3DDofSettings;
   ao?: Scene3DAoSettings;
   bloom?: Scene3DBloomSettings;
@@ -1441,14 +1477,29 @@ function normalizeVec2(value: unknown, fallback: [number, number], min: number, 
   ];
 }
 
+const VALID_RENDER_BACKENDS = new Set<RenderBackendId>(['three-webgl2', 'blender-cycles', 'blender-eevee']);
+const VALID_BLENDER_DEVICES = new Set<BlenderDevicePreference>(['auto', 'metal', 'cuda', 'optix', 'hip', 'cpu']);
+
 export function normalizeRenderSettings(raw: unknown): Scene3DRenderSettings | undefined {
   if (!isRecord(raw)) return undefined;
   const out: Scene3DRenderSettings = {};
+  if (typeof raw.backend === 'string' && VALID_RENDER_BACKENDS.has(raw.backend as RenderBackendId)) {
+    out.backend = raw.backend as RenderBackendId;
+  }
   if (typeof raw.qualityPreset === 'string' && VALID_QUALITY_PRESETS.has(raw.qualityPreset as RenderQualityPreset)) {
     out.qualityPreset = raw.qualityPreset as RenderQualityPreset;
   }
   if (raw.supersample === 1 || raw.supersample === 1.5 || raw.supersample === 2) {
     out.supersample = raw.supersample;
+  }
+  if (typeof raw.samples === 'number' && Number.isFinite(raw.samples)) {
+    out.samples = Math.round(finiteNumber(raw.samples, 32, 1, 512));
+  }
+  if (typeof raw.denoise === 'boolean') {
+    out.denoise = raw.denoise;
+  }
+  if (typeof raw.device === 'string' && VALID_BLENDER_DEVICES.has(raw.device as BlenderDevicePreference)) {
+    out.device = raw.device as BlenderDevicePreference;
   }
   if (isRecord(raw.dof)) {
     const dof: Scene3DDofSettings = {};
@@ -2001,6 +2052,51 @@ export function normalizeObject(raw: unknown, index: number, warnings?: string[]
         ? { sheenRoughness: finiteNumber(m.sheenRoughness, 1, 0, 1) }
         : {}),
       ...(sheenColor && sheenColor !== 'auto' && sheenColor !== 'transparent' ? { sheenColor } : {}),
+      ...(typeof m.subsurface === 'number' && Number.isFinite(m.subsurface)
+        ? { subsurface: finiteNumber(m.subsurface, 0, 0, 1) }
+        : {}),
+      ...(Array.isArray(m.subsurfaceRadius) && m.subsurfaceRadius.length >= 3
+        ? {
+            subsurfaceRadius: [
+              finiteNumber(m.subsurfaceRadius[0], 1.0, 0, 10),
+              finiteNumber(m.subsurfaceRadius[1], 0.35, 0, 10),
+              finiteNumber(m.subsurfaceRadius[2], 0.2, 0, 10),
+            ] as Vec3,
+          }
+        : {}),
+      ...(typeof m.subsurfaceScale === 'number' && Number.isFinite(m.subsurfaceScale)
+        ? { subsurfaceScale: finiteNumber(m.subsurfaceScale, 0.05, 0, 5) }
+        : {}),
+      ...(isRecord(m.fuzz)
+        ? (() => {
+            const f = m.fuzz;
+            const fuzzOut: Scene3DMaterialFuzz = {};
+            if (typeof f.enabled === 'boolean') fuzzOut.enabled = f.enabled;
+            if (typeof f.density === 'number' && Number.isFinite(f.density)) {
+              fuzzOut.density = Math.round(finiteNumber(f.density, 4000, 100, 40000));
+            }
+            if (typeof f.length === 'number' && Number.isFinite(f.length)) {
+              fuzzOut.length = finiteNumber(f.length, 0.025, 0.001, 0.5);
+            }
+            if (typeof f.thickness === 'number' && Number.isFinite(f.thickness)) {
+              fuzzOut.thickness = finiteNumber(f.thickness, 0.002, 0.0002, 0.05);
+            }
+            if (typeof f.roughness === 'number' && Number.isFinite(f.roughness)) {
+              fuzzOut.roughness = finiteNumber(f.roughness, 0.35, 0, 1);
+            }
+            if (typeof f.clump === 'number' && Number.isFinite(f.clump)) {
+              fuzzOut.clump = finiteNumber(f.clump, 0.15, -1, 1);
+            }
+            if (typeof f.color === 'string') {
+              const fc = normalizeColor(f.color, '');
+              if (fc && fc !== 'auto' && fc !== 'transparent') fuzzOut.color = fc;
+            }
+            if (typeof f.seed === 'number' && Number.isFinite(f.seed)) {
+              fuzzOut.seed = Math.round(finiteNumber(f.seed, 1, 0, 999999));
+            }
+            return Object.keys(fuzzOut).length > 0 ? { fuzz: fuzzOut } : {};
+          })()
+        : {}),
       ...(typeof m.transmission === 'number' && Number.isFinite(m.transmission)
         ? { transmission: finiteNumber(m.transmission, 0, 0, 1) }
         : {}),
