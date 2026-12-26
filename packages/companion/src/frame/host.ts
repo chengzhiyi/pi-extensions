@@ -10,11 +10,18 @@ export interface CompanionHostBridge {
   connected: boolean;
   onMountChange?: (mount: HostedViewMount) => void;
   onSessionActivity?: (event: HostedSessionActivityEvent) => void;
+  onDesktopOverlayPower?: (state: { onBattery?: boolean; sleeping?: boolean }) => void;
+  onDesktopOverlayWake?: () => void;
   hostCall<T = unknown>(method: string, input?: unknown): Promise<T>;
   invokeAction<T = unknown>(action: string, input?: unknown): Promise<T>;
   sendMessage(text: string): Promise<void>;
   notify(message: string, level?: "info" | "error"): void;
   resize(width: number, height: number): void;
+  desktopOverlayStatus(): Promise<{ supported: boolean; visible: boolean }>;
+  desktopOverlayShow(): Promise<unknown>;
+  desktopOverlayHide(): Promise<unknown>;
+  desktopOverlayIgnoreMouse(ignore: boolean): void;
+  desktopOverlayMoveBy(dx: number, dy: number): void;
 }
 
 const params = new URL(window.location.href).searchParams;
@@ -61,6 +68,22 @@ export const hostBridge: CompanionHostBridge = {
   resize(width: number, height: number): void {
     void this.hostCall("resize", { width, height }).catch(() => {});
   },
+  desktopOverlayStatus(): Promise<{ supported: boolean; visible: boolean }> {
+    return this.hostCall<{ supported: boolean; visible: boolean }>("desktopOverlayStatus", {})
+      .catch(() => ({ supported: false, visible: false }));
+  },
+  desktopOverlayShow(): Promise<unknown> {
+    return this.hostCall("desktopOverlayShow", {}).catch(() => ({ ok: false }));
+  },
+  desktopOverlayHide(): Promise<unknown> {
+    return this.hostCall("desktopOverlayHide", {}).catch(() => ({ ok: false }));
+  },
+  desktopOverlayIgnoreMouse(ignore: boolean): void {
+    void this.hostCall("desktopOverlayIgnoreMouse", { ignore }).catch(() => {});
+  },
+  desktopOverlayMoveBy(dx: number, dy: number): void {
+    void this.hostCall("desktopOverlayMoveBy", { dx, dy }).catch(() => {});
+  },
 };
 
 function respondPort(id: string, ok: boolean, value?: unknown, error?: string): void {
@@ -83,14 +106,32 @@ function attachPort(nextPort: MessagePort, initialMount?: HostedViewMount): void
       return;
     }
     if (msg.type === "request" && typeof msg.id === "string") {
-      if (msg.method === "update" && msg.input && typeof msg.input === "object") {
+      if (msg.method === "initialize" && msg.input && typeof msg.input === "object") {
         hostBridge.mount = msg.input as HostedViewMount;
+        hostBridge.connected = true;
+        hostBridge.onMountChange?.(hostBridge.mount);
+        respondPort(msg.id, true, null);
+        void hostBridge.hostCall("changed", { dirty: false, busy: false }).catch(() => {});
+        return;
+      }
+      if (msg.method === "update" && msg.input && typeof msg.input === "object") {
+        hostBridge.mount = { ...(hostBridge.mount ?? {}), ...(msg.input as HostedViewMount) };
         hostBridge.onMountChange?.(hostBridge.mount);
         respondPort(msg.id, true, null);
         return;
       }
       if (msg.method === "sessionActivity" && msg.input && typeof msg.input === "object") {
         hostBridge.onSessionActivity?.(msg.input as HostedSessionActivityEvent);
+        respondPort(msg.id, true, null);
+        return;
+      }
+      if (msg.method === "desktopOverlayPower" && msg.input && typeof msg.input === "object") {
+        hostBridge.onDesktopOverlayPower?.(msg.input as { onBattery?: boolean; sleeping?: boolean });
+        respondPort(msg.id, true, null);
+        return;
+      }
+      if (msg.method === "desktopOverlayWake") {
+        hostBridge.onDesktopOverlayWake?.();
         respondPort(msg.id, true, null);
         return;
       }

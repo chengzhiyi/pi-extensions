@@ -39,12 +39,19 @@ function createMockBroker() {
       }
       if (method === "workspace.read") {
         const rec = files.get(input.path);
-        if (!rec) throw new Error(`Missing file: ${input.path}`);
-        return { content: rec.content };
+        if (!rec) return null;
+        return rec.binary
+          ? { base64: rec.content, bytes: Buffer.from(rec.content, "base64").length, hash: rec.hash }
+          : { text: rec.content, hash: rec.hash };
       }
       if (method === "workspace.commit") {
-        files.set(input.path, { content: input.content, binary: Boolean(input.binary) });
-        return { ok: true };
+        const existing = files.get(input.path);
+        assert.equal(input.expectedHash, existing?.hash ?? null);
+        const isBin = typeof input.base64 === "string";
+        const content = isBin ? input.base64 : input.text;
+        const hash = createHash("sha256").update(isBin ? Buffer.from(content, "base64") : content).digest("hex");
+        files.set(input.path, { content, binary: isBin, hash });
+        return { hash };
       }
       if (method === "voice.capabilities") {
         return { recommendedTrack: "streaming", providers: [{ provider: "local", authState: "ready", realtime: false, tts: true, stt: false }] };

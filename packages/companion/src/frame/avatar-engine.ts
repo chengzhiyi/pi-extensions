@@ -19,10 +19,15 @@ interface BoundAvatar {
   root: THREE.Object3D;
   mixer: THREE.AnimationMixer | null;
   clips: Map<string, THREE.AnimationAction>;
+  baseY: number;
   head?: THREE.Object3D;
+  baseHeadRot?: THREE.Euler;
   mouth?: THREE.Object3D;
+  baseMouthScale?: THREE.Vector3;
   leftArm?: THREE.Object3D;
   rightArm?: THREE.Object3D;
+  baseArmLZ: number;
+  baseArmRZ: number;
   accentLightMesh?: THREE.Mesh;
   morphMeshes: Array<{ mesh: THREE.Mesh; dict: Record<string, number> }>;
   manifest?: AvatarPackManifest;
@@ -121,8 +126,13 @@ function buildDefaultOrbAvatar(): BoundAvatar {
     root,
     mixer: null,
     clips: new Map(),
+    baseY: 0,
     head,
+    baseHeadRot: head.rotation.clone(),
     mouth,
+    baseMouthScale: mouth.scale.clone(),
+    baseArmLZ: 0.35,
+    baseArmRZ: -0.35,
     accentLightMesh: core,
     morphMeshes: [],
     triangles: countTriangles(root),
@@ -156,16 +166,21 @@ export class CompanionAvatarEngine {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     this.renderer.setSize(width, height, false);
     this.renderer.setClearColor(0x000000, 0);
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.08;
 
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(34, width / Math.max(1, height), 0.1, 50);
-    this.camera.position.set(0, 1.05, 3.2);
-    this.camera.lookAt(0, 0.95, 0);
+    this.camera.position.set(0, 0.92, 3.05);
+    this.camera.lookAt(0, 0.80, 0);
 
-    this.scene.add(new THREE.HemisphereLight(0xfff8eb, 0x3b6e8c, 1.45));
-    const key = new THREE.DirectionalLight(0xffffff, 1.15);
-    key.position.set(2.2, 4.0, 3.0);
+    this.scene.add(new THREE.HemisphereLight(0xfff5e4, 0x3b6e8c, 1.35));
+    const key = new THREE.DirectionalLight(0xfff8ee, 1.35);
+    key.position.set(-1.8, 3.6, 3.2);
     this.scene.add(key);
+    const rim = new THREE.DirectionalLight(0xffcf88, 0.65);
+    rim.position.set(2.5, 2.0, -2.0);
+    this.scene.add(rim);
 
     this.avatar = buildDefaultOrbAvatar();
     this.scene.add(this.avatar.root);
@@ -232,13 +247,14 @@ export class CompanionAvatarEngine {
     box.getSize(size);
     box.getCenter(center);
     const maxDim = Math.max(size.x, size.y, size.z, 0.01);
-    const autoScale = (manifest?.scale ?? 1.55) / maxDim;
-    root.scale.setScalar(manifest?.scale !== undefined ? manifest.scale : autoScale);
-    root.position.set(-center.x * root.scale.x, -box.min.y * root.scale.y + (manifest?.yOffset ?? 0.08), -center.z * root.scale.z);
+    const normScale = (1.55 / maxDim) * (manifest?.scale ?? 1.0);
+    root.scale.setScalar(normScale);
+    const baseY = -box.min.y * normScale + (manifest?.yOffset ?? 0.04);
+    root.position.set(-center.x * normScale, baseY, -center.z * normScale);
 
     if (manifest?.cameraDistance) {
-      this.camera.position.set(0, 1.05, manifest.cameraDistance);
-      this.camera.lookAt(0, 0.95, 0);
+      this.camera.position.set(0, 0.92, manifest.cameraDistance);
+      this.camera.lookAt(0, 0.80, 0);
     }
 
     const findObj = (names: readonly (string | undefined)[]): THREE.Object3D | undefined => {
@@ -275,14 +291,23 @@ export class CompanionAvatarEngine {
     }
 
     const accentObj = findObj([manifest?.bones?.accentLight, "LampBulb", "AccentLight", "Bulb"]);
+    const head = findObj([manifest?.bones?.head, "Head", "J_Bip_C_Head", "head"]);
+    const mouth = findObj([manifest?.bones?.mouth, "Mouth", "Jaw", "mouth"]);
+    const leftArm = findObj([manifest?.bones?.leftArm, "ArmL", "LeftUpperArm", "J_Bip_L_UpperArm"]);
+    const rightArm = findObj([manifest?.bones?.rightArm, "ArmR", "RightUpperArm", "J_Bip_R_UpperArm"]);
     const bound: BoundAvatar = {
       root,
       mixer,
       clips,
-      head: findObj([manifest?.bones?.head, "Head", "J_Bip_C_Head", "head"]),
-      mouth: findObj([manifest?.bones?.mouth, "Mouth", "Jaw", "mouth"]),
-      leftArm: findObj([manifest?.bones?.leftArm, "ArmL", "LeftUpperArm", "J_Bip_L_UpperArm"]),
-      rightArm: findObj([manifest?.bones?.rightArm, "ArmR", "RightUpperArm", "J_Bip_R_UpperArm"]),
+      baseY,
+      head,
+      baseHeadRot: head ? head.rotation.clone() : undefined,
+      mouth,
+      baseMouthScale: mouth ? mouth.scale.clone() : undefined,
+      leftArm,
+      rightArm,
+      baseArmLZ: leftArm ? leftArm.rotation.z : 0,
+      baseArmRZ: rightArm ? rightArm.rotation.z : 0,
       accentLightMesh: accentObj && (accentObj as THREE.Mesh).isMesh ? (accentObj as THREE.Mesh) : undefined,
       morphMeshes,
       manifest,
@@ -368,24 +393,32 @@ export class CompanionAvatarEngine {
     this.avatar.mixer?.update(dtSec);
 
     // Subtle idle breathing + emotion posture
-    const bobAmp = this.emotion === "happy" || this.emotion === "wake" ? 0.065 : this.emotion === "sleep" ? 0.01 : 0.03;
+    const bobAmp = this.emotion === "happy" || this.emotion === "wake" ? 0.045 : this.emotion === "sleep" ? 0.008 : 0.022;
     const bobFreq = this.emotion === "working" ? 5.2 : this.emotion === "happy" ? 4.4 : 2.1;
-    this.avatar.root.position.y = (this.avatar.manifest?.yOffset ?? 0) + Math.sin(t * bobFreq) * bobAmp;
+    this.avatar.root.position.y = this.avatar.baseY + Math.sin(t * bobFreq) * bobAmp;
 
     if (this.avatar.head) {
+      const base = this.avatar.baseHeadRot;
+      const baseX = base?.x ?? 0;
+      const baseY = base?.y ?? 0;
+      const baseZ = base?.z ?? 0;
       const lookY = this.pointerNorm.x * 0.22;
       const lookX = this.pointerNorm.y * 0.12;
-      const tiltZ = this.emotion === "thinking" || this.emotion === "confused" ? 0.16 : this.emotion === "listening" ? -0.09 : Math.cos(t * 1.1) * 0.04;
-      const nodX = this.emotion === "listening" ? -0.08 : this.emotion === "sleep" ? 0.25 : 0;
-      this.avatar.head.rotation.y += (lookY + Math.sin(t * 1.2) * 0.06 - this.avatar.head.rotation.y) * 0.15;
-      this.avatar.head.rotation.x += (lookX + nodX - this.avatar.head.rotation.x) * 0.15;
-      this.avatar.head.rotation.z += (tiltZ - this.avatar.head.rotation.z) * 0.15;
+      const tiltZ = this.emotion === "thinking" || this.emotion === "confused" ? 0.14 : this.emotion === "listening" ? -0.08 : Math.cos(t * 1.1) * 0.035;
+      const nodX = this.emotion === "listening" ? -0.07 : this.emotion === "sleep" ? 0.22 : 0;
+      this.avatar.head.rotation.y += (baseY + lookY + Math.sin(t * 1.2) * 0.05 - this.avatar.head.rotation.y) * 0.15;
+      this.avatar.head.rotation.x += (baseX + lookX + nodX - this.avatar.head.rotation.x) * 0.15;
+      this.avatar.head.rotation.z += (baseZ + tiltZ - this.avatar.head.rotation.z) * 0.15;
     }
 
     // Real-time audio RMS mouth lip-sync (both mesh scale & VRM/glTF morph targets!)
     const mouthOpen = this.emotion === "speaking" ? Math.min(1, this.smoothedLip * 4.2 + 0.12) : 0;
     if (this.avatar.mouth) {
-      this.avatar.mouth.scale.set(1, 1 + mouthOpen * 2.2, 1);
+      const bs = this.avatar.baseMouthScale;
+      const sx = bs?.x ?? 1;
+      const sy = bs?.y ?? 1;
+      const sz = bs?.z ?? 1;
+      this.avatar.mouth.scale.set(sx, sy * (1 + mouthOpen * 2.2), sz);
     }
     for (const { mesh, dict } of this.avatar.morphMeshes) {
       const infl = mesh.morphTargetInfluences;
@@ -400,9 +433,9 @@ export class CompanionAvatarEngine {
     }
 
     if (this.avatar.leftArm && this.avatar.rightArm) {
-      const wave = this.emotion === "working" ? Math.sin(t * 9) * 0.24 : this.emotion === "happy" ? Math.sin(t * 6) * 0.35 : 0;
-      this.avatar.leftArm.rotation.z = 0.35 + wave;
-      this.avatar.rightArm.rotation.z = -0.35 - wave;
+      const wave = this.emotion === "working" ? Math.sin(t * 9) * 0.18 : this.emotion === "happy" ? Math.sin(t * 6) * 0.26 : Math.sin(t * 1.8) * 0.025;
+      this.avatar.leftArm.rotation.z = this.avatar.baseArmLZ + wave;
+      this.avatar.rightArm.rotation.z = this.avatar.baseArmRZ - wave;
     }
 
     // Accent emissive glow color tracks emotion state

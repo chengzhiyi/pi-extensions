@@ -35,9 +35,25 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
   return bytes.buffer;
 }
 
+async function waitForInitialMount(): Promise<void> {
+  if (!hostBridge.isHosted || hostBridge.mount) return;
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, 2500);
+    const prev = hostBridge.onMountChange;
+    hostBridge.onMountChange = (mount) => {
+      clearTimeout(timer);
+      hostBridge.onMountChange = prev;
+      prev?.(mount);
+      resolve();
+    };
+  });
+}
+
 async function bootstrap(): Promise<void> {
   const root = document.getElementById("root");
   if (!root) return;
+
+  await waitForInitialMount();
 
   const urlParams = new URL(window.location.href).searchParams;
   const isOverlay = urlParams.get("mode") === "overlay" || hostBridge.mount?.kind === "overlay";
@@ -97,14 +113,31 @@ async function bootstrap(): Promise<void> {
     stopBtn = document.createElement("button");
     stopBtn.className = "dock-btn";
     stopBtn.textContent = "打断";
-    dock.append(micBtn, stopBtn);
+    const hideBtn = document.createElement("button");
+    hideBtn.className = "dock-btn";
+    hideBtn.textContent = "×";
+    hideBtn.title = "隐藏桌面浮窗";
+    hideBtn.onclick = () => {
+      if (desktopOverlay?.hide) void desktopOverlay.hide();
+      else void hostBridge.desktopOverlayHide();
+    };
+    dock.append(micBtn, stopBtn, hideBtn);
     shell.append(canvas, captionEl, dock);
     root.append(shell);
 
     engine = new CompanionAvatarEngine(canvas, Math.max(200, window.innerWidth || 260), Math.max(220, window.innerHeight || 300));
     window.addEventListener("resize", () => engine.resize(window.innerWidth, window.innerHeight));
 
-    // Transparent desktop click-through + drag-to-move
+    const moveOverlayBy = (dx: number, dy: number) => {
+      if (desktopOverlay?.moveBy) desktopOverlay.moveBy(dx, dy);
+      else if (hostBridge.connected) hostBridge.desktopOverlayMoveBy(dx, dy);
+    };
+    const setOverlayIgnoreMouse = (ignore: boolean) => {
+      if (desktopOverlay?.setIgnoreMouse) desktopOverlay.setIgnoreMouse(ignore);
+      else if (hostBridge.connected) hostBridge.desktopOverlayIgnoreMouse(ignore);
+    };
+
+    // Transparent desktop click-through + drag-to-move (works both directly & through hosted iframe bridge)
     let ignoreMouse = false;
     let dragging = false;
     let dragX = 0;
@@ -115,29 +148,29 @@ async function bootstrap(): Promise<void> {
       const w = window.innerWidth || 260;
       const h = window.innerHeight || 300;
       engine.setPointerLookAt((e.clientX / w) * 2 - 1, (e.clientY / h) * 2 - 1);
-      if (dragging && desktopOverlay?.moveBy) {
-        desktopOverlay.moveBy(e.screenX - dragX, e.screenY - dragY);
-        dragX = e.screenX;
-        dragY = e.screenY;
+      if (dragging) {
+        const dx = e.screenX - dragX;
+        const dy = e.screenY - dragY;
+        if (dx !== 0 || dy !== 0) {
+          moveOverlayBy(dx, dy);
+          dragX = e.screenX;
+          dragY = e.screenY;
+        }
         return;
       }
-      if (desktopOverlay?.setIgnoreMouse) {
-        const hit = engine.projectedHitBox(w, h);
-        const onDock = e.clientY >= h - 46;
-        const inside = onDock || (e.clientX >= hit.x1 && e.clientX <= hit.x2 && e.clientY >= hit.y1 && e.clientY <= hit.y2);
-        const nextIgnore = !inside;
-        if (nextIgnore !== ignoreMouse) {
-          ignoreMouse = nextIgnore;
-          desktopOverlay.setIgnoreMouse(nextIgnore);
-        }
+      const hit = engine.projectedHitBox(w, h);
+      const onDock = e.clientY >= h - 46;
+      const inside = onDock || (e.clientX >= hit.x1 && e.clientX <= hit.x2 && e.clientY >= hit.y1 && e.clientY <= hit.y2);
+      const nextIgnore = !inside;
+      if (nextIgnore !== ignoreMouse) {
+        ignoreMouse = nextIgnore;
+        setOverlayIgnoreMouse(nextIgnore);
       }
     });
     canvas.addEventListener("mousedown", (e) => {
-      if (desktopOverlay?.moveBy) {
-        dragging = true;
-        dragX = e.screenX;
-        dragY = e.screenY;
-      }
+      dragging = true;
+      dragX = e.screenX;
+      dragY = e.screenY;
     });
     window.addEventListener("mouseup", () => { dragging = false; });
   } else {
@@ -160,12 +193,19 @@ async function bootstrap(): Promise<void> {
     stopBtn.textContent = "立即打断";
     stageBtns.append(micBtn, stopBtn);
 
-    if (desktopOverlay?.show) {
-      const popBtn = document.createElement("button");
-      popBtn.className = "btn";
-      popBtn.textContent = "弹出到桌面浮窗";
-      popBtn.onclick = () => { void desktopOverlay.show?.({ pluginId: "@chengzhiyi/pi-companion" }); };
-      stageBtns.append(popBtn);
+    const popBtn = document.createElement("button");
+    popBtn.className = "btn";
+    popBtn.textContent = "弹出到桌面浮窗";
+    popBtn.style.display = desktopOverlay?.show ? "" : "none";
+    popBtn.onclick = () => {
+      if (desktopOverlay?.show) void desktopOverlay.show({ pluginId: "@chengzhiyi/pi-companion" });
+      else void hostBridge.desktopOverlayShow();
+    };
+    stageBtns.append(popBtn);
+    if (!desktopOverlay?.show && hostBridge.connected) {
+      void hostBridge.desktopOverlayStatus().then((st) => {
+        if (st.supported) popBtn.style.display = "";
+      });
     }
 
     stage.append(canvas, captionEl, stageBtns, statusLineEl);
@@ -282,6 +322,11 @@ async function bootstrap(): Promise<void> {
     if (voice.isActive) voice.bargeIn();
     else void voice.startCall().catch(() => {});
   });
+  hostBridge.onDesktopOverlayPower = (state) => emotions.setPowerState(state);
+  hostBridge.onDesktopOverlayWake = () => {
+    if (voice.isActive) voice.bargeIn();
+    else void voice.startCall().catch(() => {});
+  };
 
   async function applyAvatar(target: string): Promise<void> {
     if (target === "builtin:orb" || !hostBridge.connected) {
@@ -358,6 +403,12 @@ async function bootstrap(): Promise<void> {
     emotions.onSessionActivity(event);
     voice.onSessionActivity(event);
   };
+
+  if (hostBridge.connected) {
+    const shell = root.querySelector(".studio-shell");
+    if (shell && hostBridge.mount) shell.classList.toggle("dark", hostBridge.mount.theme === "dark");
+    void loadStatus();
+  }
 
   setInterval(refreshControls, 1500);
 }

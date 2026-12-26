@@ -33,7 +33,7 @@ export const createRuntime = (ctx: HostedRuntimeContext): HostedRuntime => {
   };
 
   async function readState(): Promise<{ revision: number; state: CompanionState }> {
-    const rec = (await ctx.broker.call("state.read", { key: STATE_KEY, scope: "workspace" })) as HostedStateRecord | null;
+    const rec = (await ctx.broker.call("state.read", { key: STATE_KEY, scope: "global" }).catch(() => null)) as HostedStateRecord | null;
     if (!rec) return { revision: 0, state: normalizeCompanionState(null) };
     return { revision: rec.revision, state: normalizeCompanionState(rec.value) };
   }
@@ -44,14 +44,14 @@ export const createRuntime = (ctx: HostedRuntimeContext): HostedRuntime => {
       expectedRevision,
       schema: 1,
       value: state,
-      scope: "workspace",
+      scope: "global",
     })) as HostedStateRecord;
     return updated.revision;
   }
 
-  async function listWorkspaceAvatars(): Promise<Array<{ path: string; format: "glb" | "vrm" | "manifest"; size: number }>> {
+  async function listAvatarsInScope(scope: "global" | "workspace"): Promise<Array<{ path: string; format: "glb" | "vrm" | "manifest"; size: number }>> {
     try {
-      const res = await ctx.broker.call("workspace.list", { prefix: "avatars", maxDepth: 4, maxEntries: 120 });
+      const res = await ctx.broker.call("workspace.list", { prefix: "avatars", maxDepth: 4, maxEntries: 120, ...(scope === "global" ? { scope: "global" } : {}) } as never) as { entries?: Array<{ path: string; size: number }> };
       return (res?.entries ?? [])
         .filter((e) => /\.(?:glb|vrm)$/i.test(e.path) || /(?:^|\/)avatar\.json$/i.test(e.path))
         .map((e) => ({
@@ -68,8 +68,23 @@ export const createRuntime = (ctx: HostedRuntimeContext): HostedRuntime => {
     }
   }
 
+  async function listWorkspaceAvatars(): Promise<Array<{ path: string; format: "glb" | "vrm" | "manifest"; size: number }>> {
+    const [globalList, wsList] = await Promise.all([listAvatarsInScope("global"), listAvatarsInScope("workspace")]);
+    const merged = new Map<string, { path: string; format: "glb" | "vrm" | "manifest"; size: number }>();
+    for (const item of wsList) merged.set(item.path, item);
+    for (const item of globalList) merged.set(item.path, item);
+    return [...merged.values()];
+  }
+
+  async function readAvatarFile(path: string): Promise<{ text?: string; base64?: string; content?: string; hash?: string } | null> {
+    const globalRes = await ctx.broker.call("workspace.read", { path, scope: "global" } as never).catch(() => null) as { text?: string; base64?: string; content?: string; hash?: string } | null;
+    if (globalRes) return globalRes;
+    return await ctx.broker.call("workspace.read", { path }).catch(() => null) as { text?: string; base64?: string; content?: string; hash?: string } | null;
+  }
+
   async function loadWorkspaceAvatar(rawPath: unknown): Promise<{
     path: string;
+    modelPath: string;
     format: "glb" | "vrm";
     manifest?: AvatarPackManifest;
     modelBase64: string;
@@ -77,20 +92,27 @@ export const createRuntime = (ctx: HostedRuntimeContext): HostedRuntime => {
     const normalized = normalizeWorkspaceAvatarPath(rawPath);
     if (!normalized) throw new CompanionError("Invalid avatar workspace path");
     if (normalized.toLowerCase().endsWith(".json")) {
-      const manifestRes = (await ctx.broker.call("workspace.read", { path: normalized })) as { content: string };
+      const manifestRes = await readAvatarFile(normalized);
+      const manifestText = manifestRes?.text ?? manifestRes?.content;
+      if (typeof manifestText !== "string") throw new CompanionError(`Avatar manifest not found: ${normalized}`, 404, "not_found");
       let parsed: unknown;
-      try { parsed = JSON.parse(manifestRes.content); } catch { throw new CompanionError("Invalid avatar.json syntax"); }
+      try { parsed = JSON.parse(manifestText); } catch { throw new CompanionError("Invalid avatar.json syntax"); }
       const manifest = normalizeAvatarManifest(parsed);
       const modelPath = normalizeWorkspaceAvatarPath(joinPosix(dirnamePosix(normalized), manifest.modelFile));
       if (!modelPath) throw new CompanionError("Invalid modelFile path in avatar.json");
-      const bin = (await ctx.broker.call("workspace.read", { path: modelPath })) as { content: string };
-      return { path: normalized, format: manifest.format, manifest, modelBase64: bin.content };
+      const bin = await readAvatarFile(modelPath);
+      const modelBase64 = bin?.base64 ?? bin?.content;
+      if (typeof modelBase64 !== "string") throw new CompanionError(`Avatar model not found: ${modelPath}`, 404, "not_found");
+      return { path: normalized, modelPath, format: manifest.format, manifest, modelBase64 };
     }
-    const bin = (await ctx.broker.call("workspace.read", { path: normalized })) as { content: string };
+    const bin = await readAvatarFile(normalized);
+    const modelBase64 = bin?.base64 ?? bin?.content;
+    if (typeof modelBase64 !== "string") throw new CompanionError(`Avatar model not found: ${normalized}`, 404, "not_found");
     return {
       path: normalized,
+      modelPath: normalized,
       format: normalized.toLowerCase().endsWith(".vrm") ? "vrm" : "glb",
-      modelBase64: bin.content,
+      modelBase64,
     };
   }
 
@@ -102,17 +124,25 @@ export const createRuntime = (ctx: HostedRuntimeContext): HostedRuntime => {
     }
     const folder = typeof input.packId === "string" && /^[\w-]{1,48}$/.test(input.packId) ? `avatars/${input.packId}` : "avatars";
     const modelPath = `${folder}/${fileName}`;
-    await ctx.broker.call("workspace.commit", { path: modelPath, content: modelBase64, binary: true });
+    const existingModel = (await ctx.broker.call("workspace.read", { path: modelPath, scope: "global" } as never).catch(() => null)) as { hash?: string } | null;
+    await ctx.broker.call("workspace.commit", {
+      path: modelPath,
+      base64: modelBase64,
+      expectedHash: existingModel?.hash ?? null,
+      scope: "global",
+    } as never);
 
     let savedManifest: string | undefined;
     if (input.manifest !== undefined) {
       const normalized = normalizeAvatarManifest({ ...(isRecord(input.manifest) ? input.manifest : {}), modelFile: fileName });
       savedManifest = `${folder}/avatar.json`;
+      const existingManifest = (await ctx.broker.call("workspace.read", { path: savedManifest, scope: "global" } as never).catch(() => null)) as { hash?: string } | null;
       await ctx.broker.call("workspace.commit", {
         path: savedManifest,
-        content: `${JSON.stringify(normalized, null, 2)}\n`,
-        binary: false,
-      });
+        text: `${JSON.stringify(normalized, null, 2)}\n`,
+        expectedHash: existingManifest?.hash ?? null,
+        scope: "global",
+      } as never);
     }
     return { path: savedManifest ?? modelPath, ...(savedManifest ? { savedManifest } : {}) };
   }
