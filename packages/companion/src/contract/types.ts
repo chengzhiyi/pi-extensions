@@ -60,6 +60,14 @@ export interface AvatarPackManifest {
   wakeWord?: string;
 }
 
+export type CompanionOverlaySize = "mini" | "compact" | "standard";
+
+export const OVERLAY_SIZE_DIMENSIONS: Record<CompanionOverlaySize, { width: number; height: number; label: string }> = {
+  mini: { width: 136, height: 160, label: "小" },
+  compact: { width: 184, height: 216, label: "中" },
+  standard: { width: 236, height: 276, label: "大" },
+};
+
 export interface CompanionConfig {
   /** `"builtin:orb"` or workspace-relative path to `.vrm`, `.glb`, or `avatar.json`. */
   activeAvatar: string;
@@ -72,6 +80,7 @@ export interface CompanionConfig {
   shortcut: string;
   muted: boolean;
   desktopOverlay: boolean;
+  overlaySize: CompanionOverlaySize;
 }
 
 export interface CompanionReaction {
@@ -97,6 +106,7 @@ export const DEFAULT_COMPANION_CONFIG: CompanionConfig = {
   shortcut: "Alt+Space",
   muted: false,
   desktopOverlay: false,
+  overlaySize: "compact",
 };
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -193,6 +203,9 @@ export function normalizeCompanionConfig(raw: unknown, base: CompanionConfig = D
   const preferredProvider = raw.preferredProvider === "auto" || raw.preferredProvider === "google" || raw.preferredProvider === "google-vertex" || raw.preferredProvider === "openai"
     || raw.preferredProvider === "google-cloud-tts" || raw.preferredProvider === "groq"
     ? raw.preferredProvider : base.preferredProvider;
+  const overlaySize: CompanionOverlaySize = raw.overlaySize === "mini" || raw.overlaySize === "compact" || raw.overlaySize === "standard"
+    ? raw.overlaySize
+    : base.overlaySize;
   return {
     activeAvatar,
     voiceTrack,
@@ -204,6 +217,7 @@ export function normalizeCompanionConfig(raw: unknown, base: CompanionConfig = D
     shortcut: typeof raw.shortcut === "string" && raw.shortcut.trim() ? raw.shortcut.trim().slice(0, 40) : base.shortcut,
     muted: typeof raw.muted === "boolean" ? raw.muted : base.muted,
     desktopOverlay: typeof raw.desktopOverlay === "boolean" ? raw.desktopOverlay : base.desktopOverlay,
+    overlaySize,
   };
 }
 

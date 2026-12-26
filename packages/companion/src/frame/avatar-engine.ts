@@ -15,11 +15,15 @@ const EMOTION_ACCENT: Record<CompanionEmotion, number> = {
   sleep: 0x64748b,
 };
 
+const DEFAULT_CAMERA_POS = new THREE.Vector3(0, 0.88, 3.25);
+const DEFAULT_CAMERA_LOOK = new THREE.Vector3(0, 0.78, 0);
+
 interface BoundAvatar {
   root: THREE.Object3D;
   mixer: THREE.AnimationMixer | null;
   clips: Map<string, THREE.AnimationAction>;
   baseY: number;
+  baseScale: number;
   head?: THREE.Object3D;
   baseHeadRot?: THREE.Euler;
   mouth?: THREE.Object3D;
@@ -41,6 +45,8 @@ export interface AvatarRenderMetrics {
   gpuGeometries: number;
   gpuTextures: number;
 }
+
+export type AvatarImpulseKind = "tap" | "wake" | "land" | "happy";
 
 function disposeObjectTree(obj: THREE.Object3D): void {
   obj.traverse((child) => {
@@ -73,6 +79,51 @@ function countTriangles(obj: THREE.Object3D): number {
   return Math.round(tris);
 }
 
+/** Soft radial ground shadow texture so the companion feels physically anchored over any desktop surface. */
+function createContactShadowMesh(): THREE.Mesh {
+  const size = 64;
+  const c = document.createElement("canvas");
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext("2d");
+  if (ctx) {
+    const g = ctx.createRadialGradient(size / 2, size / 2, 2, size / 2, size / 2, size / 2);
+    g.addColorStop(0, "rgba(15, 23, 42, 0.30)");
+    g.addColorStop(0.55, "rgba(15, 23, 42, 0.12)");
+    g.addColorStop(1, "rgba(15, 23, 42, 0)");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, size, size);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  const mat = new THREE.MeshBasicMaterial({
+    map: tex,
+    transparent: true,
+    depthWrite: false,
+    opacity: 0.72,
+  });
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1.15, 1.15), mat);
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.position.y = 0.008;
+  mesh.renderOrder = -2;
+  return mesh;
+}
+
+/** Subtle diegetic floor halo ring that communicates active state (listening/speaking/thinking/attention) with zero chrome. */
+function createStateHaloMesh(): THREE.Mesh {
+  const mat = new THREE.MeshBasicMaterial({
+    color: EMOTION_ACCENT.idle,
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const mesh = new THREE.Mesh(new THREE.RingGeometry(0.45, 0.52, 48), mat);
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.position.y = 0.014;
+  mesh.renderOrder = -1;
+  return mesh;
+}
+
 /** Lightweight neutral procedural default orb (< 2,500 tris, zero IP/mascot coupling). */
 function buildDefaultOrbAvatar(): BoundAvatar {
   const root = new THREE.Group();
@@ -80,7 +131,7 @@ function buildDefaultOrbAvatar(): BoundAvatar {
 
   const head = new THREE.Group();
   head.name = "Head";
-  head.position.y = 1.02;
+  head.position.y = 0.94;
 
   const coreMat = new THREE.MeshStandardMaterial({
     color: 0xe0f2fe,
@@ -89,7 +140,7 @@ function buildDefaultOrbAvatar(): BoundAvatar {
     roughness: 0.28,
     metalness: 0.12,
   });
-  const core = new THREE.Mesh(new THREE.SphereGeometry(0.42, 28, 24), coreMat);
+  const core = new THREE.Mesh(new THREE.SphereGeometry(0.39, 28, 24), coreMat);
   core.name = "AccentLight";
   head.add(core);
 
@@ -100,23 +151,23 @@ function buildDefaultOrbAvatar(): BoundAvatar {
     roughness: 0.35,
     metalness: 0.35,
   });
-  const halo = new THREE.Mesh(new THREE.TorusGeometry(0.56, 0.035, 12, 36), ringMat);
+  const halo = new THREE.Mesh(new THREE.TorusGeometry(0.52, 0.032, 12, 36), ringMat);
   halo.rotation.x = Math.PI * 0.42;
   halo.name = "Halo";
   head.add(halo);
 
   const eyeMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.2 });
-  const eyeGeo = new THREE.SphereGeometry(0.052, 14, 14);
+  const eyeGeo = new THREE.SphereGeometry(0.048, 14, 14);
   const eyeL = new THREE.Mesh(eyeGeo, eyeMat);
-  eyeL.position.set(-0.14, 0.05, 0.37);
+  eyeL.position.set(-0.13, 0.05, 0.34);
   const eyeR = new THREE.Mesh(eyeGeo, eyeMat);
-  eyeR.position.set(0.14, 0.05, 0.37);
+  eyeR.position.set(0.13, 0.05, 0.34);
   head.add(eyeL, eyeR);
 
   const mouthMat = new THREE.MeshStandardMaterial({ color: 0x0369a1, roughness: 0.35 });
-  const mouth = new THREE.Mesh(new THREE.CapsuleGeometry(0.028, 0.08, 8, 12), mouthMat);
+  const mouth = new THREE.Mesh(new THREE.CapsuleGeometry(0.025, 0.075, 8, 12), mouthMat);
   mouth.rotation.z = Math.PI / 2;
-  mouth.position.set(0, -0.1, 0.38);
+  mouth.position.set(0, -0.095, 0.35);
   mouth.name = "Mouth";
   head.add(mouth);
 
@@ -127,6 +178,7 @@ function buildDefaultOrbAvatar(): BoundAvatar {
     mixer: null,
     clips: new Map(),
     baseY: 0,
+    baseScale: 1,
     head,
     baseHeadRot: head.rotation.clone(),
     mouth,
@@ -144,6 +196,8 @@ export class CompanionAvatarEngine {
   private readonly scene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
   private readonly loader = new GLTFLoader();
+  private readonly contactShadow: THREE.Mesh;
+  private readonly stateHalo: THREE.Mesh;
   private avatar: BoundAvatar;
   private emotion: CompanionEmotion = "idle";
   private lipRms = 0;
@@ -154,6 +208,17 @@ export class CompanionAvatarEngine {
   private lastRenderMs = 0;
   private actualFps = 0;
   private pointerNorm = { x: 0, y: 0 };
+  private lastPointerActivityMs = 0;
+  private hopPos = 0;
+  private hopVel = 0;
+  private squash = 0;
+  private squashVel = 0;
+  private dragTilt = 0;
+  private dragTiltTarget = 0;
+  private haloOpacity = 0;
+  private haloColor = new THREE.Color(EMOTION_ACCENT.idle);
+  private nextBlinkMs = performance.now() + 2600;
+  private blinkPhase = 0;
   private disposed = false;
 
   constructor(canvas: HTMLCanvasElement, width: number, height: number) {
@@ -163,24 +228,28 @@ export class CompanionAvatarEngine {
       antialias: true,
       powerPreference: "low-power",
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(width, height, false);
     this.renderer.setClearColor(0x000000, 0);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = 1.06;
 
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(34, width / Math.max(1, height), 0.1, 50);
-    this.camera.position.set(0, 0.92, 3.05);
-    this.camera.lookAt(0, 0.80, 0);
+    this.camera.position.copy(DEFAULT_CAMERA_POS);
+    this.camera.lookAt(DEFAULT_CAMERA_LOOK);
 
-    this.scene.add(new THREE.HemisphereLight(0xfff5e4, 0x3b6e8c, 1.35));
-    const key = new THREE.DirectionalLight(0xfff8ee, 1.35);
+    this.scene.add(new THREE.HemisphereLight(0xfff7ea, 0x3b6e8c, 1.38));
+    const key = new THREE.DirectionalLight(0xfff8ee, 1.32);
     key.position.set(-1.8, 3.6, 3.2);
     this.scene.add(key);
-    const rim = new THREE.DirectionalLight(0xffcf88, 0.65);
-    rim.position.set(2.5, 2.0, -2.0);
+    const rim = new THREE.DirectionalLight(0xffcf88, 0.72);
+    rim.position.set(2.4, 2.2, -2.0);
     this.scene.add(rim);
+
+    this.contactShadow = createContactShadowMesh();
+    this.stateHalo = createStateHaloMesh();
+    this.scene.add(this.contactShadow, this.stateHalo);
 
     this.avatar = buildDefaultOrbAvatar();
     this.scene.add(this.avatar.root);
@@ -189,7 +258,7 @@ export class CompanionAvatarEngine {
 
   resize(width: number, height: number): void {
     if (this.disposed) return;
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(width, height, false);
     this.camera.aspect = width / Math.max(1, height);
     this.camera.updateProjectionMatrix();
@@ -197,7 +266,11 @@ export class CompanionAvatarEngine {
   }
 
   setEmotion(emotion: CompanionEmotion): void {
+    const changed = emotion !== this.emotion;
     this.emotion = emotion;
+    if (changed && (emotion === "wake" || emotion === "happy")) {
+      this.triggerImpulse(emotion);
+    }
     const clipName = this.avatar.manifest?.clips?.[emotion] ?? emotion;
     const action = this.avatar.clips.get(clipName.toLowerCase());
     if (action) {
@@ -215,6 +288,43 @@ export class CompanionAvatarEngine {
   setPointerLookAt(normX: number, normY: number): void {
     this.pointerNorm.x = Math.max(-1, Math.min(1, normX));
     this.pointerNorm.y = Math.max(-1, Math.min(1, normY));
+    this.lastPointerActivityMs = performance.now();
+  }
+
+  /** Accepts desktop-wide cursor offset in screen pixels relative to the overlay window center. */
+  setGlobalCursorOffset(dx: number, dy: number): void {
+    if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
+    this.pointerNorm.x = Math.tanh(dx / 380);
+    this.pointerNorm.y = Math.tanh(dy / 320);
+    this.lastPointerActivityMs = performance.now();
+  }
+
+  /** Adds organic tactile squash-and-stretch + hop physics on tap, wake, drag landing, or celebration. */
+  triggerImpulse(kind: AvatarImpulseKind): void {
+    switch (kind) {
+      case "tap":
+        this.squashVel -= 1.65;
+        this.hopVel = Math.max(this.hopVel, 0.82);
+        break;
+      case "wake":
+        this.squashVel += 1.4;
+        this.hopVel = Math.max(this.hopVel, 1.15);
+        break;
+      case "land":
+        this.squashVel -= 2.1;
+        this.hopVel = 0;
+        break;
+      case "happy":
+        this.squashVel += 1.25;
+        this.hopVel = Math.max(this.hopVel, 1.28);
+        break;
+    }
+  }
+
+  /** Feeds horizontal drag delta so the companion leans gently with inertia while carried across screen. */
+  setDragVelocity(dx: number, _dy: number): void {
+    if (!Number.isFinite(dx)) return;
+    this.dragTiltTarget = Math.max(-0.26, Math.min(0.26, -dx * 0.022));
   }
 
   setTargetFps(fps: 0 | 15 | 30 | 60): void {
@@ -230,6 +340,8 @@ export class CompanionAvatarEngine {
 
   /** Reset back to the built-in neutral orb, disposing previous GPU allocations cleanly. */
   loadBuiltinOrb(): void {
+    this.camera.position.copy(DEFAULT_CAMERA_POS);
+    this.camera.lookAt(DEFAULT_CAMERA_LOOK);
     this.swapAvatar(buildDefaultOrbAvatar());
   }
 
@@ -240,22 +352,21 @@ export class CompanionAvatarEngine {
     });
     const root = gltf.scene;
 
-    // Auto-normalize bounding box to ~1.55m height centered above ground so any user .vrm/.glb frames cleanly
+    // Auto-normalize bounding box to ~1.42m height centered above ground with balanced breathing room for captions & halo
     const box = new THREE.Box3().setFromObject(root);
     const size = new THREE.Vector3();
     const center = new THREE.Vector3();
     box.getSize(size);
     box.getCenter(center);
     const maxDim = Math.max(size.x, size.y, size.z, 0.01);
-    const normScale = (1.55 / maxDim) * (manifest?.scale ?? 1.0);
+    const normScale = (1.42 / maxDim) * (manifest?.scale ?? 1.0);
     root.scale.setScalar(normScale);
-    const baseY = -box.min.y * normScale + (manifest?.yOffset ?? 0.04);
+    const baseY = -box.min.y * normScale + (manifest?.yOffset ?? 0.05);
     root.position.set(-center.x * normScale, baseY, -center.z * normScale);
 
-    if (manifest?.cameraDistance) {
-      this.camera.position.set(0, 0.92, manifest.cameraDistance);
-      this.camera.lookAt(0, 0.80, 0);
-    }
+    const camDist = manifest?.cameraDistance ?? DEFAULT_CAMERA_POS.z;
+    this.camera.position.set(0, DEFAULT_CAMERA_POS.y, camDist);
+    this.camera.lookAt(DEFAULT_CAMERA_LOOK);
 
     const findObj = (names: readonly (string | undefined)[]): THREE.Object3D | undefined => {
       for (const n of names) {
@@ -300,6 +411,7 @@ export class CompanionAvatarEngine {
       mixer,
       clips,
       baseY,
+      baseScale: normScale,
       head,
       baseHeadRot: head ? head.rotation.clone() : undefined,
       mouth,
@@ -325,14 +437,18 @@ export class CompanionAvatarEngine {
       disposeObjectTree(this.avatar.root);
     }
     this.avatar = next;
+    this.hopPos = 0;
+    this.hopVel = 0;
+    this.squash = 0;
+    this.squashVel = 0;
     this.scene.add(next.root);
     this.renderOnce(performance.now());
   }
 
-  /** Fast 2D projected bounding box in CSS pixels for Electron transparent click-through (zero readPixels). */
+  /** Tight 2D projected bounding box in CSS pixels for transparent click-through (zero readPixels). */
   projectedHitBox(cssWidth: number, cssHeight: number): { x1: number; y1: number; x2: number; y2: number } {
     const box = new THREE.Box3().setFromObject(this.avatar.root);
-    if (box.isEmpty()) return { x1: cssWidth * 0.2, y1: cssHeight * 0.12, x2: cssWidth * 0.8, y2: cssHeight * 0.88 };
+    if (box.isEmpty()) return { x1: cssWidth * 0.22, y1: cssHeight * 0.16, x2: cssWidth * 0.78, y2: cssHeight * 0.88 };
     const corners = [
       new THREE.Vector3(box.min.x, box.min.y, box.min.z),
       new THREE.Vector3(box.min.x, box.min.y, box.max.z),
@@ -353,7 +469,7 @@ export class CompanionAvatarEngine {
       if (sy < minY) minY = sy;
       if (sy > maxY) maxY = sy;
     }
-    const pad = 16;
+    const pad = 8;
     return {
       x1: Math.max(0, minX - pad),
       y1: Math.max(0, minY - pad),
@@ -378,7 +494,7 @@ export class CompanionAvatarEngine {
       this.rafId = requestAnimationFrame(tick);
       const minInterval = 1000 / this.targetFps;
       if (this.lastDrawMs && now - this.lastDrawMs < minInterval * 0.92) return;
-      const dt = this.lastDrawMs ? (now - this.lastDrawMs) / 1000 : 1 / this.targetFps;
+      const dt = this.lastDrawMs ? Math.min(0.08, (now - this.lastDrawMs) / 1000) : 1 / this.targetFps;
       this.actualFps = dt > 0 ? 1 / dt : this.targetFps;
       this.lastDrawMs = now;
       this.renderOnce(now, dt);
@@ -389,29 +505,98 @@ export class CompanionAvatarEngine {
   private renderOnce(nowMs: number, dtSec = 0.016): void {
     const t = nowMs * 0.001;
     const t0 = performance.now();
-    this.smoothedLip += (this.lipRms - this.smoothedLip) * 0.45;
+    this.smoothedLip += (this.lipRms - this.smoothedLip) * 0.42;
     this.avatar.mixer?.update(dtSec);
 
-    // Subtle idle breathing + emotion posture
-    const bobAmp = this.emotion === "happy" || this.emotion === "wake" ? 0.045 : this.emotion === "sleep" ? 0.008 : 0.022;
-    const bobFreq = this.emotion === "working" ? 5.2 : this.emotion === "happy" ? 4.4 : 2.1;
-    this.avatar.root.position.y = this.avatar.baseY + Math.sin(t * bobFreq) * bobAmp;
+    // Damped spring hop & squash-and-stretch physics
+    if (this.hopPos > 0 || this.hopVel !== 0) {
+      this.hopVel -= 9.5 * dtSec;
+      this.hopPos += this.hopVel * dtSec;
+      if (this.hopPos <= 0) {
+        if (this.hopVel < -0.35) this.squashVel -= Math.min(1.6, Math.abs(this.hopVel) * 0.9);
+        this.hopPos = 0;
+        this.hopVel = 0;
+      }
+    }
+    const squashAcc = -110 * this.squash - 14 * this.squashVel;
+    this.squashVel += squashAcc * dtSec;
+    this.squash = Math.max(-0.14, Math.min(0.14, this.squash + this.squashVel * dtSec));
+
+    // Drag-inertia lean smooth spring return
+    this.dragTilt += (this.dragTiltTarget - this.dragTilt) * Math.min(1, dtSec * 14);
+    this.dragTiltTarget *= Math.exp(-dtSec * 10);
+
+    // Subtle organic breathing + emotion posture
+    const bobAmp = this.emotion === "happy" || this.emotion === "wake" ? 0.036
+      : this.emotion === "sleep" ? 0.006 : 0.016;
+    const bobFreq = this.emotion === "working" ? 4.8 : this.emotion === "happy" ? 4.2 : 1.95;
+    const bobOffset = Math.sin(t * bobFreq) * bobAmp;
+    this.avatar.root.position.y = this.avatar.baseY + bobOffset + this.hopPos * 0.24;
+
+    const breathScale = 1 + Math.sin(t * 2.1) * 0.009;
+    const scaleY = this.avatar.baseScale * breathScale * (1 + this.squash);
+    const scaleXZ = this.avatar.baseScale * (1 / Math.sqrt(Math.max(0.75, 1 + this.squash)));
+    this.avatar.root.scale.set(scaleXZ, scaleY, scaleXZ);
+    this.avatar.root.rotation.z = this.dragTilt;
+
+    // Ground shadow responds to hop height
+    const shadowScale = Math.max(0.65, 1 - this.hopPos * 0.45 - bobOffset * 1.4);
+    this.contactShadow.scale.setScalar(shadowScale);
+    (this.contactShadow.material as THREE.MeshBasicMaterial).opacity = this.emotion === "sleep" ? 0.45 : 0.72 * shadowScale;
+
+    // Diegetic floor halo ring (invisible in calm idle, softly pulsing when active/listening/speaking/attention)
+    const customAccent = this.avatar.manifest?.accentColors?.[this.emotion];
+    const targetColorHex = customAccent ?? EMOTION_ACCENT[this.emotion];
+    this.haloColor.lerp(new THREE.Color(targetColorHex), Math.min(1, dtSec * 8));
+    const haloActive = this.emotion !== "idle" && this.emotion !== "sleep";
+    const pulse = 0.5 + 0.5 * Math.sin(t * (this.emotion === "listening" ? 3.8 : this.emotion === "confused" || this.emotion === "error" ? 5.2 : 2.8));
+    const targetHaloOpacity = !haloActive ? 0
+      : this.emotion === "speaking" ? 0.22 + this.smoothedLip * 0.45 + pulse * 0.1
+        : this.emotion === "listening" ? 0.24 + pulse * 0.22
+          : this.emotion === "confused" || this.emotion === "error" ? 0.28 + pulse * 0.28
+            : 0.16 + pulse * 0.14;
+    this.haloOpacity += (targetHaloOpacity - this.haloOpacity) * Math.min(1, dtSec * 8);
+    const haloMat = this.stateHalo.material as THREE.MeshBasicMaterial;
+    haloMat.color.copy(this.haloColor);
+    haloMat.opacity = this.haloOpacity;
+    const haloScale = 1 + (this.emotion === "speaking" ? this.smoothedLip * 0.22 : pulse * 0.08);
+    this.stateHalo.scale.setScalar(haloScale);
+
+    // Gaze tracking: follows global/local pointer when active, gently returns to natural idle glances after 4.5s stillness
+    const pointerFresh = nowMs - this.lastPointerActivityMs < 4500;
+    const gazeWeight = pointerFresh ? 1 : Math.max(0, 1 - (nowMs - this.lastPointerActivityMs - 4500) / 1800);
+    const ambientGlanceY = Math.sin(t * 0.55) * 0.06 + Math.sin(t * 1.35) * 0.025;
+    const ambientGlanceX = Math.cos(t * 0.42) * 0.025;
 
     if (this.avatar.head) {
       const base = this.avatar.baseHeadRot;
       const baseX = base?.x ?? 0;
       const baseY = base?.y ?? 0;
       const baseZ = base?.z ?? 0;
-      const lookY = this.pointerNorm.x * 0.22;
-      const lookX = this.pointerNorm.y * 0.12;
-      const tiltZ = this.emotion === "thinking" || this.emotion === "confused" ? 0.14 : this.emotion === "listening" ? -0.08 : Math.cos(t * 1.1) * 0.035;
-      const nodX = this.emotion === "listening" ? -0.07 : this.emotion === "sleep" ? 0.22 : 0;
-      this.avatar.head.rotation.y += (baseY + lookY + Math.sin(t * 1.2) * 0.05 - this.avatar.head.rotation.y) * 0.15;
-      this.avatar.head.rotation.x += (baseX + lookX + nodX - this.avatar.head.rotation.x) * 0.15;
-      this.avatar.head.rotation.z += (baseZ + tiltZ - this.avatar.head.rotation.z) * 0.15;
+      const lookY = this.pointerNorm.x * 0.26 * gazeWeight + ambientGlanceY * (1 - gazeWeight * 0.65);
+      const lookX = this.pointerNorm.y * 0.14 * gazeWeight + ambientGlanceX * (1 - gazeWeight * 0.65);
+      const speakNod = this.emotion === "speaking" ? Math.sin(t * 6.5) * (0.03 + this.smoothedLip * 0.08) : 0;
+      const tiltZ = this.emotion === "thinking" || this.emotion === "confused" ? 0.14
+        : this.emotion === "listening" ? -0.09
+          : Math.cos(t * 0.9) * 0.03;
+      const nodX = this.emotion === "listening" ? -0.075
+        : this.emotion === "sleep" ? 0.24
+          : speakNod;
+      const headLerp = Math.min(1, dtSec * 10);
+      this.avatar.head.rotation.y += (baseY + lookY - this.avatar.head.rotation.y) * headLerp;
+      this.avatar.head.rotation.x += (baseX + lookX + nodX - this.avatar.head.rotation.x) * headLerp;
+      this.avatar.head.rotation.z += (baseZ + tiltZ - this.avatar.head.rotation.z) * headLerp;
     }
 
-    // Real-time audio RMS mouth lip-sync (both mesh scale & VRM/glTF morph targets!)
+    // Procedural natural eye blink for VRM / glTF models with blink morphs
+    if (nowMs >= this.nextBlinkMs && this.emotion !== "sleep") {
+      this.blinkPhase = 1;
+      this.nextBlinkMs = nowMs + 2800 + Math.random() * 3400;
+    }
+    const blinkValue = this.emotion === "sleep" ? 0.92 : this.blinkPhase > 0 ? Math.sin(this.blinkPhase * Math.PI) : 0;
+    if (this.blinkPhase > 0) this.blinkPhase = Math.max(0, this.blinkPhase - dtSec * 6.5);
+
+    // Real-time audio RMS mouth lip-sync (both mesh scale & VRM/glTF morph targets)
     const mouthOpen = this.emotion === "speaking" ? Math.min(1, this.smoothedLip * 4.2 + 0.12) : 0;
     if (this.avatar.mouth) {
       const bs = this.avatar.baseMouthScale;
@@ -426,6 +611,9 @@ export class CompanionAvatarEngine {
       for (const k of [this.avatar.manifest?.morphs?.mouthOpen, "aa", "Fcl_MTH_A", "mouthOpen", "viseme_aa"]) {
         if (k && dict[k] !== undefined) infl[dict[k]!] = mouthOpen;
       }
+      for (const bk of ["blink", "Fcl_EYE_Close", "eyeBlinkLeft", "eyeBlinkRight"]) {
+        if (dict[bk] !== undefined) infl[dict[bk]!] = blinkValue;
+      }
       const emoKey = this.avatar.manifest?.morphs?.[this.emotion] ?? this.emotion;
       for (const [name, idx] of Object.entries(dict)) {
         if (name.toLowerCase() === emoKey.toLowerCase()) infl[idx] = 0.85;
@@ -433,20 +621,24 @@ export class CompanionAvatarEngine {
     }
 
     if (this.avatar.leftArm && this.avatar.rightArm) {
-      const wave = this.emotion === "working" ? Math.sin(t * 9) * 0.18 : this.emotion === "happy" ? Math.sin(t * 6) * 0.26 : Math.sin(t * 1.8) * 0.025;
+      const wave = this.emotion === "working" ? Math.sin(t * 8.5) * 0.18
+        : this.emotion === "happy" || this.emotion === "wake" ? Math.sin(t * 6.2) * 0.28
+          : this.emotion === "speaking" ? Math.sin(t * 4.5) * (0.05 + this.smoothedLip * 0.16)
+            : this.emotion === "confused" ? Math.sin(t * 3.2) * 0.12
+              : Math.sin(t * 1.7) * 0.024;
       this.avatar.leftArm.rotation.z = this.avatar.baseArmLZ + wave;
       this.avatar.rightArm.rotation.z = this.avatar.baseArmRZ - wave;
     }
 
-    // Accent emissive glow color tracks emotion state
+    // Accent emissive glow tracks emotion state & voice energy
     if (this.avatar.accentLightMesh) {
       const mat = this.avatar.accentLightMesh.material as THREE.MeshStandardMaterial;
       if (mat && "emissive" in mat) {
-        const customHex = this.avatar.manifest?.accentColors?.[this.emotion];
-        mat.emissive.set(customHex ?? EMOTION_ACCENT[this.emotion]);
-        mat.emissiveIntensity = this.emotion === "speaking" ? 0.55 + mouthOpen * 0.85
-          : this.emotion === "wake" || this.emotion === "happy" ? 0.95
-            : this.emotion === "sleep" ? 0.08 : 0.38;
+        mat.emissive.copy(this.haloColor);
+        mat.emissiveIntensity = this.emotion === "speaking" ? 0.55 + mouthOpen * 0.9
+          : this.emotion === "listening" ? 0.6 + pulse * 0.35
+            : this.emotion === "wake" || this.emotion === "happy" ? 0.95
+              : this.emotion === "sleep" ? 0.08 : 0.36;
       }
     }
 
@@ -459,6 +651,8 @@ export class CompanionAvatarEngine {
     if (this.rafId !== null) { cancelAnimationFrame(this.rafId); this.rafId = null; }
     this.avatar.mixer?.stopAllAction();
     disposeObjectTree(this.avatar.root);
+    disposeObjectTree(this.contactShadow);
+    disposeObjectTree(this.stateHalo);
     this.renderer.dispose();
   }
 }

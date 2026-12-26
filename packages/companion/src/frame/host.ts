@@ -12,6 +12,7 @@ export interface CompanionHostBridge {
   onSessionActivity?: (event: HostedSessionActivityEvent) => void;
   onDesktopOverlayPower?: (state: { onBattery?: boolean; sleeping?: boolean }) => void;
   onDesktopOverlayWake?: () => void;
+  onDesktopOverlayCursor?: (pos: { dx: number; dy: number }) => void;
   hostCall<T = unknown>(method: string, input?: unknown): Promise<T>;
   invokeAction<T = unknown>(action: string, input?: unknown): Promise<T>;
   sendMessage(text: string): Promise<void>;
@@ -22,6 +23,8 @@ export interface CompanionHostBridge {
   desktopOverlayHide(): Promise<unknown>;
   desktopOverlayIgnoreMouse(ignore: boolean): void;
   desktopOverlayMoveBy(dx: number, dy: number): void;
+  desktopOverlaySetBounds(bounds: { x?: number; y?: number; width?: number; height?: number }): void;
+  desktopOverlayFocusMain(): void;
 }
 
 const params = new URL(window.location.href).searchParams;
@@ -84,6 +87,12 @@ export const hostBridge: CompanionHostBridge = {
   desktopOverlayMoveBy(dx: number, dy: number): void {
     void this.hostCall("desktopOverlayMoveBy", { dx, dy }).catch(() => {});
   },
+  desktopOverlaySetBounds(bounds: { x?: number; y?: number; width?: number; height?: number }): void {
+    void this.hostCall("desktopOverlaySetBounds", bounds).catch(() => {});
+  },
+  desktopOverlayFocusMain(): void {
+    void this.hostCall("desktopOverlayFocusMain", {}).catch(() => {});
+  },
 };
 
 function respondPort(id: string, ok: boolean, value?: unknown, error?: string): void {
@@ -132,6 +141,14 @@ function attachPort(nextPort: MessagePort, initialMount?: HostedViewMount): void
       }
       if (msg.method === "desktopOverlayWake") {
         hostBridge.onDesktopOverlayWake?.();
+        respondPort(msg.id, true, null);
+        return;
+      }
+      if (msg.method === "desktopOverlayCursor" && msg.input && typeof msg.input === "object") {
+        const pos = msg.input as { dx?: unknown; dy?: unknown };
+        if (typeof pos.dx === "number" && typeof pos.dy === "number") {
+          hostBridge.onDesktopOverlayCursor?.({ dx: pos.dx, dy: pos.dy });
+        }
         respondPort(msg.id, true, null);
         return;
       }

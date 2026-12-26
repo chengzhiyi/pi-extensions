@@ -26,73 +26,210 @@ html, body, #root {
   display: block;
   width: 100%;
   height: 100%;
-  cursor: grab;
+  cursor: pointer;
 }
 
-.overlay-canvas:active { cursor: grabbing; }
+.overlay-canvas.dragging {
+  cursor: grabbing;
+}
 
+/* Organic speech bubble floating gently above the companion */
 .overlay-caption {
   position: absolute;
-  left: 10px;
-  right: 10px;
-  top: 8px;
-  padding: 6px 10px;
-  border-radius: 12px;
-  font-size: 12px;
+  left: 50%;
+  top: 6px;
+  max-width: calc(100% - 14px);
+  transform: translate(-50%, -4px) scale(0.96);
+  padding: 5px 10px;
+  border-radius: 13px;
+  font-size: 11px;
+  font-weight: 500;
   line-height: 1.35;
   color: #f8fafc;
-  background: rgba(15, 23, 42, 0.78);
-  backdrop-filter: blur(8px);
+  background: rgba(15, 23, 42, 0.80);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.24);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  text-align: center;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
   pointer-events: none;
   opacity: 0;
-  transform: translateY(-4px);
-  transition: opacity 0.18s ease, transform 0.18s ease;
+  transition: opacity 0.2s ease, transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.18s ease;
+}
+
+.overlay-caption::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: -4px;
+  width: 7px;
+  height: 7px;
+  background: rgba(15, 23, 42, 0.80);
+  border-right: 1px solid rgba(255, 255, 255, 0.12);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+  transform: translateX(-50%) rotate(45deg);
 }
 
 .overlay-caption.visible {
   opacity: 1;
-  transform: translateY(0);
+  transform: translate(-50%, 0) scale(1);
 }
 
-.overlay-dock {
+.overlay-caption.actionable {
+  pointer-events: auto;
+  cursor: pointer;
+  border-color: rgba(251, 146, 60, 0.65);
+}
+
+.overlay-caption.actionable:hover {
+  background: rgba(15, 23, 42, 0.92);
+  border-color: rgba(251, 146, 60, 0.95);
+}
+
+/* Subtle live voice indicator dot shown only during active voice call when dock is hidden */
+.overlay-live-dot {
   position: absolute;
   left: 50%;
   bottom: 8px;
-  transform: translateX(-50%);
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 8px;
+  transform: translateX(-50%) scale(0.8);
+  width: 8px;
+  height: 8px;
   border-radius: 999px;
-  background: rgba(15, 23, 42, 0.78);
-  backdrop-filter: blur(10px);
-  white-space: nowrap;
-  opacity: 0.45;
-  transition: opacity 0.18s ease;
+  background: #22c55e;
+  box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.55);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.2s ease, transform 0.2s ease, background 0.2s ease;
 }
 
-.overlay-shell:hover .overlay-dock,
-.overlay-dock.active {
+.overlay-live-dot.visible {
+  opacity: 0.92;
+  transform: translateX(-50%) scale(1);
+  animation: overlay-pulse 1.6s ease-out infinite;
+}
+
+.overlay-live-dot.speaking {
+  background: #0ea5e9;
+  box-shadow: 0 0 0 0 rgba(14, 165, 233, 0.55);
+}
+
+.overlay-shell.dock-open .overlay-live-dot {
+  opacity: 0;
+}
+
+@keyframes overlay-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.52); }
+  70% { box-shadow: 0 0 0 7px rgba(34, 197, 94, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0); }
+}
+
+/* Zero-chrome idle: compact frosted icon micro-dock appears ONLY on hover or right-click */
+.overlay-dock {
+  position: absolute;
+  left: 50%;
+  bottom: 6px;
+  transform: translate(-50%, 6px) scale(0.92);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.28);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.18s ease, transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.overlay-shell.dock-open .overlay-dock {
   opacity: 1;
+  transform: translate(-50%, 0) scale(1);
+  pointer-events: auto;
 }
 
 .dock-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
   border: 0;
   border-radius: 999px;
-  padding: 5px 10px;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1.2;
-  white-space: nowrap;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
   flex-shrink: 0;
   color: #f8fafc;
-  background: rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.12);
   cursor: pointer;
+  transition: background 0.15s ease, transform 0.12s ease;
 }
 
-.dock-btn:hover { background: rgba(255, 255, 255, 0.24); }
-.dock-btn.primary { background: #0ea5e9; color: #ffffff; }
-.dock-btn.danger { background: #ef4444; color: #ffffff; }
+.dock-btn svg {
+  width: 13px;
+  height: 13px;
+  display: block;
+}
+
+.dock-btn:hover {
+  background: rgba(255, 255, 255, 0.24);
+  transform: scale(1.06);
+}
+
+.dock-btn:active {
+  transform: scale(0.94);
+}
+
+.dock-btn.primary {
+  background: #0ea5e9;
+  color: #ffffff;
+}
+
+.dock-btn.primary:hover {
+  background: #0284c7;
+}
+
+.dock-btn.danger {
+  background: #ef4444;
+  color: #ffffff;
+}
+
+.dock-btn.danger:hover {
+  background: #dc2626;
+}
+
+.dock-btn.hidden {
+  display: none;
+}
+
+@media (max-width: 155px) {
+  .overlay-dock {
+    gap: 3px;
+    padding: 3px 5px;
+  }
+  .dock-btn {
+    width: 23px;
+    height: 23px;
+    font-size: 10px;
+  }
+  .dock-btn svg {
+    width: 12px;
+    height: 12px;
+  }
+  .overlay-caption {
+    font-size: 10px;
+    padding: 4px 8px;
+  }
+}
 
 /* Workspace settings & studio mode */
 .studio-shell {

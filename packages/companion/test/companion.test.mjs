@@ -85,9 +85,11 @@ test("avatar manifest and workspace path validators reject path traversal and no
   assert.equal(manifest.bones?.head, "Head");
   assert.throws(() => normalizeAvatarManifest({ schema: "pi-avatar/v1", modelFile: "../bad.glb" }));
 
-  const cfg = normalizeCompanionConfig({ activeAvatar: "avatars/hero.vrm", voiceTrack: "realtime", shortcut: "Alt+Space" });
+  const cfg = normalizeCompanionConfig({ activeAvatar: "avatars/hero.vrm", voiceTrack: "realtime", shortcut: "Alt+Space", overlaySize: "mini" });
   assert.equal(cfg.activeAvatar, "avatars/hero.vrm");
   assert.equal(cfg.voiceTrack, "realtime");
+  assert.equal(cfg.overlaySize, "mini");
+  assert.equal(normalizeCompanionConfig({ overlaySize: "huge" }).overlaySize, "compact");
 });
 
 test("runtime handles tools, avatar pack import/load, configure, and voice broker relay cleanly", async () => {
@@ -145,7 +147,15 @@ test("EmotionDirector maps session activity & power state to adaptive 0/15/30/60
 
   dir.onSessionActivity({ seq: 2, ts: Date.now(), sessionId: "s1", type: "tool_start", toolName: "sheets_patch" });
   assert.equal(dir.snapshot().emotion, "working");
+  assert.equal(dir.snapshot().actionable, false);
   assert.match(dir.snapshot().caption, /sheets_patch/);
+
+  dir.onSessionActivity({ seq: 3, ts: Date.now(), sessionId: "s1", type: "interaction_pending" });
+  assert.equal(dir.snapshot().emotion, "confused");
+  assert.equal(dir.snapshot().actionable, true);
+  dir.clearCaption();
+  assert.equal(dir.snapshot().caption, "");
+  assert.equal(dir.snapshot().actionable, false);
 
   dir.setPowerState({ onBattery: true });
   assert.equal(dir.snapshot().targetFps, 30);
@@ -153,6 +163,7 @@ test("EmotionDirector maps session activity & power state to adaptive 0/15/30/60
   dir.setPowerState({ sleeping: true });
   assert.equal(dir.snapshot().emotion, "sleep");
   assert.equal(dir.snapshot().targetFps, 0);
+  dir.dispose();
 });
 
 test("StreamingClauseSplitter splits Chinese/English clauses early and PcmRingBuffer flushes cleanly", () => {

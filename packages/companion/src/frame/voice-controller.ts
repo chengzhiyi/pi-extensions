@@ -5,7 +5,7 @@ import type {
   HostedVoiceSynthesizeResult,
   HostedVoiceTranscribeResult,
 } from "@chengzhiyi/pi-web-protocol";
-import type { CompanionConfig } from "../contract/types.ts";
+import type { AvatarPackManifest, CompanionConfig } from "../contract/types.ts";
 import { StreamingClauseSplitter } from "./clause-splitter.ts";
 import type { EmotionDirector } from "./emotion-director.ts";
 import type { CompanionHostBridge } from "./host.ts";
@@ -98,6 +98,7 @@ export class CompanionVoiceController {
   private streamingTurnActive = false;
   private lastUserSpeechEndMs = 0;
   private config: CompanionConfig;
+  private voiceHint: AvatarPackManifest["voiceHint"] | undefined;
   private capabilities: HostedVoiceCapabilitiesResult | null = null;
   private telemetry: VoiceTelemetry = { activeTrack: "idle", lastTtfaMs: null, lastBargeInMs: null, lastError: null };
 
@@ -119,12 +120,20 @@ export class CompanionVoiceController {
     this.config = config;
   }
 
+  updateVoiceHint(hint?: AvatarPackManifest["voiceHint"]): void {
+    this.voiceHint = hint;
+  }
+
   updateCapabilities(caps: HostedVoiceCapabilitiesResult | null): void {
     this.capabilities = caps;
   }
 
   get isActive(): boolean {
     return this.active;
+  }
+
+  get isSpeaking(): boolean {
+    return this.speaking;
   }
 
   private emitTelemetry(patch: Partial<VoiceTelemetry>): void {
@@ -205,7 +214,7 @@ export class CompanionVoiceController {
           ...(this.config.preferredProvider === "google" || this.config.preferredProvider === "google-vertex" || this.config.preferredProvider === "openai"
             ? { provider: this.config.preferredProvider }
             : {}),
-          voice: this.config.preferredVoice,
+          voice: this.voiceHint?.voice || this.config.preferredVoice,
         });
         if ((ticket.provider === "google" || ticket.provider === "google-vertex") && ticket.transport === "websocket") {
           await this.connectGoogleRealtime(ticket);
@@ -263,13 +272,13 @@ export class CompanionVoiceController {
             generationConfig: {
               responseModalities: ["AUDIO"],
               thinkingConfig: { thinkingBudget: 0 },
-              speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: this.config.preferredVoice || "Puck" } } },
+              speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: this.voiceHint?.voice || this.config.preferredVoice || "Puck" } } },
             },
             realtimeInputConfig: {
               automaticActivityDetection: { disabled: true },
             },
             systemInstruction: {
-              parts: [{ text: "你是用户的 3D 桌面语音搭档，用极其简短自然的中文口语回复（1~2句）。需要修改文件、表格、画板、代码或执行任务时，调用 dispatch_to_agent 交给后台 Pi Agent，并立刻用一句简短口语告诉用户已交给后台处理。" }],
+              parts: [{ text: `${this.voiceHint?.instructions || "你是用户的 3D 桌面语音搭档，用极其简短自然的中文口语回复（1~2句）。"}需要修改文件、表格、画板、代码或执行任务时，调用 dispatch_to_agent 交给后台 Pi Agent，并立刻用一句简短口语告诉用户已交给后台处理。` }],
             },
             tools: [{
               functionDeclarations: [{
@@ -448,7 +457,7 @@ export class CompanionVoiceController {
         }
         const res = await this.host.invokeAction<HostedVoiceSynthesizeResult>("voice_synthesize", {
           text: clean,
-          languageCode: this.config.languageCode,
+          languageCode: this.voiceHint?.languageCode || this.config.languageCode,
           format: "pcm24k",
         });
         if (!this.speaking && this.lastUserSpeechEndMs) {
