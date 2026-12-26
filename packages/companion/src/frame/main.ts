@@ -6,11 +6,12 @@ import {
   type AvatarPackManifest,
   type CompanionConfig,
   type CompanionOverlaySize,
-  type CompanionState,
 } from "../contract/types.ts";
+import { createIndexedDbAvatarCache } from "./avatar-cache.ts";
 import { CompanionAvatarEngine } from "./avatar-engine.ts";
 import { EmotionDirector } from "./emotion-director.ts";
 import { hostBridge } from "./host.ts";
+import { base64ToArrayBuffer, createAvatarStartupLoader, type BootstrapPayload } from "./startup-loader.ts";
 import { CompanionVoiceController, type VoiceTelemetry } from "./voice-controller.ts";
 
 interface DesktopOverlayApi {
@@ -29,17 +30,8 @@ const desktopOverlay = (window as unknown as { piDesktopOverlay?: DesktopOverlay
 
 const SIZE_ORDER: readonly CompanionOverlaySize[] = ["mini", "compact", "standard"];
 
-interface StatusPayload {
-  state: CompanionState;
-  voice: HostedVoiceCapabilitiesResult | null;
+interface AvatarListPayload {
   avatars: Array<{ path: string; format: "glb" | "vrm" | "manifest"; size: number }>;
-}
-
-function base64ToArrayBuffer(b64: string): ArrayBuffer {
-  const bin = atob(b64);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  return bytes.buffer;
 }
 
 /** Builds minimal crisp inline SVG icons via DOM APIs (zero innerHTML / external font deps). */
@@ -105,8 +97,10 @@ async function bootstrap(): Promise<void> {
 
   let config: CompanionConfig = { ...DEFAULT_COMPANION_CONFIG };
   let voiceCaps: HostedVoiceCapabilitiesResult | null = null;
-  let avatars: StatusPayload["avatars"] = [];
+  let avatars: AvatarListPayload["avatars"] = [];
   let telemetry: VoiceTelemetry = { activeTrack: "idle", lastTtfaMs: null, lastBargeInMs: null, lastError: null };
+  const avatarCache = createIndexedDbAvatarCache();
+  const deferDefaultAvatar = hostBridge.isHosted;
 
   const canvas = document.createElement("canvas");
   let engine: CompanionAvatarEngine;
@@ -261,7 +255,12 @@ async function bootstrap(): Promise<void> {
     root.append(shell);
 
     const initDims = OVERLAY_SIZE_DIMENSIONS[config.overlaySize];
-    engine = new CompanionAvatarEngine(canvas, Math.max(120, window.innerWidth || initDims.width), Math.max(120, window.innerHeight || initDims.height));
+    engine = new CompanionAvatarEngine(
+      canvas,
+      Math.max(120, window.innerWidth || initDims.width),
+      Math.max(120, window.innerHeight || initDims.height),
+      { deferDefaultAvatar },
+    );
     window.addEventListener("resize", () => engine.resize(window.innerWidth, window.innerHeight));
 
     const moveOverlayBy = (dx: number, dy: number) => {
@@ -522,7 +521,7 @@ async function bootstrap(): Promise<void> {
     shell.append(stage, controls);
     root.append(shell);
 
-    engine = new CompanionAvatarEngine(canvas, 320, 300);
+    engine = new CompanionAvatarEngine(canvas, 320, 300, { deferDefaultAvatar });
 
     fileInput.onchange = async () => {
       const file = fileInput.files?.[0];
@@ -614,18 +613,31 @@ async function bootstrap(): Promise<void> {
     if (target === "builtin:orb" || !hostBridge.connected) {
       voice.updateVoiceHint(undefined);
       engine.loadBuiltinOrb();
+      startupLoader.markLoaded("builtin:orb");
+      void avatarCache.clear().catch(() => {});
       refreshControls();
       return;
     }
     try {
-      const loaded = await hostBridge.invokeAction<{ modelBase64: string; manifest?: AvatarPackManifest }>("avatar_load", { path: target });
+      const loaded = await hostBridge.invokeAction<{ hash?: string; modelBase64: string; manifest?: AvatarPackManifest }>("avatar_load", { path: target });
+      const buffer = base64ToArrayBuffer(loaded.modelBase64);
       voice.updateVoiceHint(loaded.manifest?.voiceHint);
-      await engine.loadModelBuffer(base64ToArrayBuffer(loaded.modelBase64), loaded.manifest);
+      await engine.loadModelBuffer(buffer.slice(0), loaded.manifest);
+      startupLoader.markLoaded(`${target}@${loaded.hash ?? ""}`);
+      if (loaded.hash) {
+        void avatarCache.write({
+          path: target,
+          hash: loaded.hash,
+          ...(loaded.manifest ? { manifest: loaded.manifest } : {}),
+          buffer,
+        }).catch(() => {});
+      }
       refreshControls();
     } catch (err) {
       voice.updateVoiceHint(undefined);
       hostBridge.notify(`加载角色失败，已回退默认形象：${err instanceof Error ? err.message : String(err)}`, "error");
       engine.loadBuiltinOrb();
+      startupLoader.markLoaded("builtin:orb");
     }
   }
 
@@ -664,19 +676,66 @@ async function bootstrap(): Promise<void> {
     capsListEl.append(list);
   }
 
+  let secondaryInFlight: Promise<void> | null = null;
+  function loadSecondaryStatus(): Promise<void> {
+    if (!hostBridge.connected) return Promise.resolve();
+    if (secondaryInFlight) return secondaryInFlight;
+    const tasks: Array<Promise<unknown>> = [
+      hostBridge.invokeAction<HostedVoiceCapabilitiesResult>("voice_capabilities", {})
+        .then((caps) => {
+          voiceCaps = caps;
+          voice.updateCapabilities(voiceCaps);
+          renderVoiceCaps();
+          refreshControls();
+        })
+        .catch(() => {}),
+    ];
+    if (!isOverlay) {
+      tasks.push(
+        hostBridge.invokeAction<AvatarListPayload>("avatar_list", {})
+          .then((res) => {
+            avatars = res?.avatars ?? [];
+            renderAvatarOptions();
+          })
+          .catch(() => {}),
+      );
+    }
+    const pending = Promise.all(tasks).then(() => undefined);
+    secondaryInFlight = pending.finally(() => {
+      if (secondaryInFlight === pending) secondaryInFlight = null;
+    });
+    return secondaryInFlight;
+  }
+
+  const startupLoader = createAvatarStartupLoader({
+    cache: avatarCache,
+    fetchBootstrap: (cacheHint) => hostBridge.invokeAction<BootstrapPayload>("bootstrap", cacheHint ?? {}),
+    fetchSecondary: () => loadSecondaryStatus(),
+    onConfig(nextConfig) {
+      config = nextConfig;
+      voice.updateConfig(config);
+      applyOverlaySize(config.overlaySize, false);
+      renderAvatarOptions();
+    },
+    onVoiceHint(hint) {
+      voice.updateVoiceHint(hint);
+    },
+    async loadModelBuffer(buffer, manifest) {
+      await engine.loadModelBuffer(buffer, manifest);
+      refreshControls();
+    },
+    loadBuiltinOrb() {
+      engine.loadBuiltinOrb();
+      refreshControls();
+    },
+    notifyError(message) {
+      hostBridge.notify(message, "error");
+    },
+  });
+
   async function loadStatus(): Promise<void> {
     if (!hostBridge.connected) return;
-    const status = await hostBridge.invokeAction<StatusPayload>("status", {}).catch(() => null);
-    if (!status) return;
-    config = status.state.config;
-    voiceCaps = status.voice;
-    avatars = status.avatars ?? [];
-    voice.updateConfig(config);
-    voice.updateCapabilities(voiceCaps);
-    applyOverlaySize(config.overlaySize, false);
-    renderAvatarOptions();
-    renderVoiceCaps();
-    await applyAvatar(config.activeAvatar);
+    await startupLoader.sync();
   }
 
   hostBridge.onMountChange = (mount) => {
@@ -694,6 +753,11 @@ async function bootstrap(): Promise<void> {
     const shell = root.querySelector(".studio-shell");
     if (shell && hostBridge.mount) shell.classList.toggle("dark", hostBridge.mount.theme === "dark");
     void loadStatus();
+  } else if (!engine.hasAvatar()) {
+    // Safety fallback if hosted handshake timed out so canvas is never stuck transparent
+    engine.loadBuiltinOrb();
+    startupLoader.markLoaded("builtin:orb");
+    refreshControls();
   }
 
   setInterval(refreshControls, 1500);

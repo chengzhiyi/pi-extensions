@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { HostedRuntime, HostedRuntimeContext, HostedStateRecord } from "@chengzhiyi/pi-web-protocol";
 import {
   COMPANION_EMOTIONS,
@@ -82,10 +83,16 @@ export const createRuntime = (ctx: HostedRuntimeContext): HostedRuntime => {
     return await ctx.broker.call("workspace.read", { path }).catch(() => null) as { text?: string; base64?: string; content?: string; hash?: string } | null;
   }
 
+  function hashContent(raw: string, existing?: string): string {
+    if (typeof existing === "string" && existing.trim()) return existing.trim();
+    return createHash("sha256").update(raw).digest("hex");
+  }
+
   async function loadWorkspaceAvatar(rawPath: unknown): Promise<{
     path: string;
     modelPath: string;
     format: "glb" | "vrm";
+    hash: string;
     manifest?: AvatarPackManifest;
     modelBase64: string;
   }> {
@@ -103,7 +110,8 @@ export const createRuntime = (ctx: HostedRuntimeContext): HostedRuntime => {
       const bin = await readAvatarFile(modelPath);
       const modelBase64 = bin?.base64 ?? bin?.content;
       if (typeof modelBase64 !== "string") throw new CompanionError(`Avatar model not found: ${modelPath}`, 404, "not_found");
-      return { path: normalized, modelPath, format: manifest.format, manifest, modelBase64 };
+      const hash = `${hashContent(manifestText, manifestRes?.hash)}:${hashContent(modelBase64, bin?.hash)}`;
+      return { path: normalized, modelPath, format: manifest.format, hash, manifest, modelBase64 };
     }
     const bin = await readAvatarFile(normalized);
     const modelBase64 = bin?.base64 ?? bin?.content;
@@ -112,6 +120,7 @@ export const createRuntime = (ctx: HostedRuntimeContext): HostedRuntime => {
       path: normalized,
       modelPath: normalized,
       format: normalized.toLowerCase().endsWith(".vrm") ? "vrm" : "glb",
+      hash: hashContent(modelBase64, bin?.hash),
       modelBase64,
     };
   }
@@ -187,6 +196,35 @@ export const createRuntime = (ctx: HostedRuntimeContext): HostedRuntime => {
         }
 
         switch (request.action) {
+          case "bootstrap": {
+            const { state } = await readState();
+            const activeAvatar = state.config.activeAvatar;
+            if (activeAvatar === "builtin:orb") {
+              return { state, avatar: null, avatarCacheHit: false };
+            }
+            const cachedPath = typeof input.cachedPath === "string" ? input.cachedPath : "";
+            const cachedHash = typeof input.cachedHash === "string" ? input.cachedHash : "";
+            try {
+              const loaded = await loadWorkspaceAvatar(activeAvatar);
+              if (cachedPath === loaded.path && cachedHash && cachedHash === loaded.hash) {
+                return {
+                  state,
+                  avatar: null,
+                  avatarCacheHit: true,
+                  avatarHash: loaded.hash,
+                  ...(loaded.manifest ? { avatarManifest: loaded.manifest } : {}),
+                };
+              }
+              return { state, avatar: loaded, avatarCacheHit: false };
+            } catch (err) {
+              return {
+                state,
+                avatar: null,
+                avatarCacheHit: false,
+                avatarError: err instanceof Error ? err.message : String(err),
+              };
+            }
+          }
           case "status": {
             const [{ state }, voice, activity, avatars] = await Promise.all([
               readState(),

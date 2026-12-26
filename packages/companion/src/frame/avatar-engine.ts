@@ -191,6 +191,11 @@ function buildDefaultOrbAvatar(): BoundAvatar {
   };
 }
 
+export interface AvatarEngineOptions {
+  /** Skip mounting the built-in orb on construction so hosted mode can load the user's configured avatar first with zero flash. */
+  deferDefaultAvatar?: boolean;
+}
+
 export class CompanionAvatarEngine {
   private readonly renderer: THREE.WebGLRenderer;
   private readonly scene: THREE.Scene;
@@ -198,7 +203,7 @@ export class CompanionAvatarEngine {
   private readonly loader = new GLTFLoader();
   private readonly contactShadow: THREE.Mesh;
   private readonly stateHalo: THREE.Mesh;
-  private avatar: BoundAvatar;
+  private avatar: BoundAvatar | null = null;
   private emotion: CompanionEmotion = "idle";
   private lipRms = 0;
   private smoothedLip = 0;
@@ -221,7 +226,7 @@ export class CompanionAvatarEngine {
   private blinkPhase = 0;
   private disposed = false;
 
-  constructor(canvas: HTMLCanvasElement, width: number, height: number) {
+  constructor(canvas: HTMLCanvasElement, width: number, height: number, options?: AvatarEngineOptions) {
     this.renderer = new THREE.WebGLRenderer({
       canvas,
       alpha: true,
@@ -251,9 +256,19 @@ export class CompanionAvatarEngine {
     this.stateHalo = createStateHaloMesh();
     this.scene.add(this.contactShadow, this.stateHalo);
 
-    this.avatar = buildDefaultOrbAvatar();
-    this.scene.add(this.avatar.root);
-    this.startLoop();
+    if (options?.deferDefaultAvatar) {
+      this.contactShadow.visible = false;
+      this.stateHalo.visible = false;
+      this.renderer.render(this.scene, this.camera);
+    } else {
+      this.avatar = buildDefaultOrbAvatar();
+      this.scene.add(this.avatar.root);
+      this.startLoop();
+    }
+  }
+
+  hasAvatar(): boolean {
+    return this.avatar !== null;
   }
 
   resize(width: number, height: number): void {
@@ -271,6 +286,7 @@ export class CompanionAvatarEngine {
     if (changed && (emotion === "wake" || emotion === "happy")) {
       this.triggerImpulse(emotion);
     }
+    if (!this.avatar) return;
     const clipName = this.avatar.manifest?.clips?.[emotion] ?? emotion;
     const action = this.avatar.clips.get(clipName.toLowerCase());
     if (action) {
@@ -332,7 +348,7 @@ export class CompanionAvatarEngine {
     if (fps === 0) {
       if (this.rafId !== null) { cancelAnimationFrame(this.rafId); this.rafId = null; }
       this.actualFps = 0;
-    } else if (this.rafId === null && !this.disposed) {
+    } else if (this.rafId === null && !this.disposed && this.avatar !== null) {
       this.lastDrawMs = 0;
       this.startLoop();
     }
@@ -437,16 +453,26 @@ export class CompanionAvatarEngine {
       disposeObjectTree(this.avatar.root);
     }
     this.avatar = next;
+    this.contactShadow.visible = true;
+    this.stateHalo.visible = true;
     this.hopPos = 0;
     this.hopVel = 0;
     this.squash = 0;
     this.squashVel = 0;
     this.scene.add(next.root);
+    const clipName = next.manifest?.clips?.[this.emotion] ?? this.emotion;
+    const action = next.clips.get(clipName.toLowerCase());
+    if (action) action.reset().play();
     this.renderOnce(performance.now());
+    if (this.rafId === null && this.targetFps > 0 && !this.disposed) {
+      this.lastDrawMs = 0;
+      this.startLoop();
+    }
   }
 
   /** Tight 2D projected bounding box in CSS pixels for transparent click-through (zero readPixels). */
   projectedHitBox(cssWidth: number, cssHeight: number): { x1: number; y1: number; x2: number; y2: number } {
+    if (!this.avatar) return { x1: 0, y1: 0, x2: 0, y2: 0 };
     const box = new THREE.Box3().setFromObject(this.avatar.root);
     if (box.isEmpty()) return { x1: cssWidth * 0.22, y1: cssHeight * 0.16, x2: cssWidth * 0.78, y2: cssHeight * 0.88 };
     const corners = [
@@ -480,7 +506,7 @@ export class CompanionAvatarEngine {
 
   metrics(): AvatarRenderMetrics {
     return {
-      triangles: this.avatar.triangles,
+      triangles: this.avatar?.triangles ?? 0,
       fps: Number(this.actualFps.toFixed(1)),
       renderMs: Number(this.lastRenderMs.toFixed(2)),
       gpuGeometries: this.renderer.info.memory.geometries,
@@ -503,6 +529,10 @@ export class CompanionAvatarEngine {
   }
 
   private renderOnce(nowMs: number, dtSec = 0.016): void {
+    if (!this.avatar) {
+      this.renderer.render(this.scene, this.camera);
+      return;
+    }
     const t = nowMs * 0.001;
     const t0 = performance.now();
     this.smoothedLip += (this.lipRms - this.smoothedLip) * 0.42;
@@ -649,8 +679,11 @@ export class CompanionAvatarEngine {
   dispose(): void {
     this.disposed = true;
     if (this.rafId !== null) { cancelAnimationFrame(this.rafId); this.rafId = null; }
-    this.avatar.mixer?.stopAllAction();
-    disposeObjectTree(this.avatar.root);
+    if (this.avatar) {
+      this.avatar.mixer?.stopAllAction();
+      disposeObjectTree(this.avatar.root);
+      this.avatar = null;
+    }
     disposeObjectTree(this.contactShadow);
     disposeObjectTree(this.stateHalo);
     this.renderer.dispose();
