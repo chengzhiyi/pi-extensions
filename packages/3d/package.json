@@ -4,6 +4,14 @@
   "description": "Self-contained hosted v2 interactive 3D stage & motion plugin for pi-webapp, built on Three.js",
   "type": "module",
   "license": "MIT",
+  "keywords": [
+    "pi-webapp-plugin",
+    "pi-webapp",
+    "3d",
+    "threejs",
+    "stage",
+    "media3d"
+  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/chengzhiyi/pi-extensions.git",

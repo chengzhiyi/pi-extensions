@@ -4,6 +4,13 @@
   "description": "Self-contained hosted v2 collaborative Markdown document workbench for pi-webapp, built on BlockNote with distraction-free editing, auto-save, live π orb context, and reviewable AI red/green suggestions",
   "type": "module",
   "license": "MIT",
+  "keywords": [
+    "pi-webapp-plugin",
+    "pi-webapp",
+    "docs",
+    "markdown",
+    "writing"
+  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/chengzhiyi/pi-extensions.git",

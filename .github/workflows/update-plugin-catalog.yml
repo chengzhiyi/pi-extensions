@@ -1,0 +1,65 @@
+name: Update Plugin Catalog
+
+on:
+  schedule:
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-plugin-catalog
+  cancel-in-progress: false
+
+jobs:
+  catalog:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Build verified plugin catalog snapshot
+        run: node scripts/build-plugin-catalog.mjs --out /tmp/catalog.json
+
+      - name: Publish catalog.json to orphan catalog branch when changed
+        run: |
+          set -euo pipefail
+          WORK_DIR="$(mktemp -d)"
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if git ls-remote --exit-code --heads origin catalog >/dev/null 2>&1; then
+            git clone --depth 1 --branch catalog "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$WORK_DIR"
+          else
+            git init "$WORK_DIR"
+            git -C "$WORK_DIR" checkout --orphan catalog
+            git -C "$WORK_DIR" remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          fi
+
+          # Only push if plugin list/metadata actually changed (ignore generatedAt timestamp churn).
+          CHANGED="$(node -e '
+            const fs = require("fs");
+            const next = JSON.parse(fs.readFileSync("/tmp/catalog.json", "utf8"));
+            let prev = null;
+            try { prev = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); } catch {}
+            const strip = c => c ? JSON.stringify({ schemaVersion: c.schemaVersion, keyword: c.keyword, total: c.total, plugins: c.plugins }) : "";
+            process.stdout.write(strip(prev) === strip(next) ? "no" : "yes");
+          ' "$WORK_DIR/catalog.json")"
+
+          if [ "$CHANGED" = "no" ]; then
+            echo "Catalog unchanged; skipping commit."
+            exit 0
+          fi
+
+          cp /tmp/catalog.json "$WORK_DIR/catalog.json"
+          git -C "$WORK_DIR" add catalog.json
+          git -C "$WORK_DIR" commit -m "chore(catalog): refresh verified plugin catalog snapshot"
+          git -C "$WORK_DIR" push origin catalog
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

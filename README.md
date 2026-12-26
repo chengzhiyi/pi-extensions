@@ -132,6 +132,15 @@ pi install npm:pi-webapp
 pi install npm:@chengzhiyi/pi-plan-mode
 ```
 
+## 社区插件自动发现（`pi-webapp-plugin`）
+
+任何遵循 `@chengzhiyi/pi-web-protocol` v2 协议的第三方或官方托管插件，只需满足以下两点并发布到 npm，无需向 `pi-webapp` 提交 PR，即可被 `pi-webapp` 插件页「发现」自动索引：
+
+1. 在 `package.json` 中添加关键词 `"keywords": ["pi-webapp-plugin", ...]`（可补充分类词如 `design` / `docs` / `3d` / `video` / `devdata`）。
+2. 在 `package.json` 的 `piWebapp` 中完整声明 v2 清单、`display`（中英文名称/简介）和 `contribution`（面板/入口）。
+
+本仓库的 `.github/workflows/update-plugin-catalog.yml` 每 6 小时自动运行 `scripts/build-plugin-catalog.mjs`，只读拉取并校验带有 `pi-webapp-plugin` 关键词的 npm 包元数据与近 30 天下载量，将验证通过的索引快照 `catalog.json` 发布到 `catalog` 分支供 `pi-webapp` 全球 CDN 加速读取（`@chengzhiyi/*` 作用域自动识别为官方插件）。
+
 ## 插件生命周期
 
 浏览器入口使用 ES module 默认导出，并声明同步 `activate({ sessionId, signal, onDispose })`。无资源的插件提供 `activate() {}`；监听器、定时器与连接在激活阶段创建并登记同步清理函数，模块顶层只声明定义。宿主先 abort，再逆序清理，组件 effect 单独清理。完整契约和示例见 [协议说明](packages/protocol/README.md#lifecycle-ownership-development-contract-apiversion-remains-1)。
