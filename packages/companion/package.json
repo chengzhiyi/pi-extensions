@@ -124,7 +124,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "check": "tsc --noEmit",
-    "test": "node --experimental-transform-types --test test/*.test.mjs"
+    "test": "node scripts/build.mjs && node --experimental-transform-types --test test/*.test.mjs"
   },
   "devDependencies": {
     "@chengzhiyi/pi-web-protocol": "workspace:*",
