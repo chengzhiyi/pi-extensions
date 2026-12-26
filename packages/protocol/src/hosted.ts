@@ -93,6 +93,9 @@ export const HOSTED_CAPABILITIES = Object.freeze({
   frames: "browser.frames",
   downloads: "browser.downloads",
   declarativeUi: "ui.declarative",
+  overlay: "ui.overlay",
+  sessionEvents: "session.events",
+  voice: "voice.broker",
   jobs: "jobs",
   toolImages: "tool.images",
   binaryFiles: "workspace.binary",
@@ -165,6 +168,11 @@ export interface HostedBroker {
   call(method: "assets.rollback", input: import("./workflow-assets.js").AssetsRollbackInput): Promise<import("./workflow-assets.js").AssetsRollbackResult>;
   call(method: "jobs.dispatch", input: import("./workflow-assets.js").WorkflowJobDispatchInput): Promise<import("./workflow-assets.js").WorkflowJobView>;
   call(method: "peers.list", input?: Record<string, never>): Promise<{ peers: import("./workflow-assets.js").PeerAdapterPeer[] }>;
+  call(method: "voice.capabilities", input?: Record<string, never>): Promise<import("./voice.js").HostedVoiceCapabilitiesResult>;
+  call(method: "voice.mintRealtimeSession", input?: import("./voice.js").HostedVoiceRealtimeInput): Promise<import("./voice.js").HostedVoiceRealtimeResult>;
+  call(method: "voice.synthesize", input: import("./voice.js").HostedVoiceSynthesizeInput): Promise<import("./voice.js").HostedVoiceSynthesizeResult>;
+  call(method: "voice.transcribe", input: import("./voice.js").HostedVoiceTranscribeInput): Promise<import("./voice.js").HostedVoiceTranscribeResult>;
+  call(method: "session.activity", input?: import("./voice.js").HostedSessionActivityQuery): Promise<import("./voice.js").HostedSessionActivityResult>;
 }
 /** Capability `jobs`: run a command of the host's reviewed toolchain for this plugin, in a folder of the invocation's
  *  workspace. The plugin names the command and gives typed `args`; the host builds the arguments. */
@@ -250,7 +258,7 @@ export interface HostedPalette {
   danger: string;
 }
 export interface HostedViewMount {
-  kind: "controller" | "workspace" | "editor" | "tool";
+  kind: "controller" | "workspace" | "editor" | "tool" | "overlay";
   sessionId: string;
   locale: "zh" | "en";
   theme: "light" | "dark";
@@ -475,3 +483,4 @@ export function isHostedToolResult(value: unknown): value is HostedToolResult {
 
 export * from "./production-links.js";
 export * from "./workflow-assets.js";
+export * from "./voice.js";

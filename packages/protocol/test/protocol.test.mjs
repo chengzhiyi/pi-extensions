@@ -682,3 +682,59 @@ test("workflow-assets: capabilities, openResource, pi-assets/v1 manifest, and wo
   );
   assert.equal(failed, false);
 });
+
+test("voice broker, session activity, and overlay capability validators enforce bounds and types", async () => {
+  const {
+    HOSTED_CAPABILITIES,
+    isHostedPluginManifest,
+    isHostedSessionActivityEvent,
+    isHostedVoiceRealtimeInput,
+    isHostedVoiceSynthesizeInput,
+    isHostedVoiceTranscribeInput,
+  } = await import("../dist/index.js");
+
+  assert.equal(HOSTED_CAPABILITIES.overlay, "ui.overlay");
+  assert.equal(HOSTED_CAPABILITIES.sessionEvents, "session.events");
+  assert.equal(HOSTED_CAPABILITIES.voice, "voice.broker");
+
+  const manifest = {
+    apiVersion: 2,
+    hostRange: ">=0.1.0",
+    runtimeProtocol: 1,
+    backend: { entry: "./dist/runtime.js" },
+    frontend: { document: "./dist/frame.html", controller: "./dist/controller.html" },
+    resourcesManifest: "./dist/resources.json",
+    dataSchemaVersion: 1,
+    supportedDataSchemas: [1],
+    capabilities: [HOSTED_CAPABILITIES.overlay, HOSTED_CAPABILITIES.sessionEvents, HOSTED_CAPABILITIES.voice, HOSTED_CAPABILITIES.media],
+    browser: { media: true, allow: ["microphone"] },
+  };
+  assert.equal(isHostedPluginManifest(manifest), true);
+
+  assert.equal(isHostedSessionActivityEvent({
+    seq: 1, ts: Date.now(), sessionId: "s-1", type: "tool_start", toolName: "sheets_patch", textPreview: "Updating inventory",
+  }), true);
+  assert.equal(isHostedSessionActivityEvent({
+    seq: -1, ts: Date.now(), sessionId: "s-1", type: "idle",
+  }), false);
+  assert.equal(isHostedSessionActivityEvent({
+    seq: 2, ts: Date.now(), sessionId: "s-1", type: "unknown_kind",
+  }), false);
+  assert.equal(isHostedSessionActivityEvent({
+    seq: 3, ts: Date.now(), sessionId: "s-1", type: "assistant_delta", textPreview: "x".repeat(241),
+  }), false);
+
+  assert.equal(isHostedVoiceRealtimeInput(undefined), true);
+  assert.equal(isHostedVoiceRealtimeInput({ provider: "google", voice: "Puck", instructions: "Concise Chinese voice" }), true);
+  assert.equal(isHostedVoiceRealtimeInput({ provider: "anthropic" }), false);
+  assert.equal(isHostedVoiceRealtimeInput({ instructions: "a".repeat(4001) }), false);
+
+  assert.equal(isHostedVoiceSynthesizeInput({ text: "好嘞，马上帮你改好。", provider: "google-cloud-tts", languageCode: "cmn-CN", format: "pcm24k" }), true);
+  assert.equal(isHostedVoiceSynthesizeInput({ text: "   " }), false);
+  assert.equal(isHostedVoiceSynthesizeInput({ text: "ok", languageCode: "bad" }), false);
+  assert.equal(isHostedVoiceSynthesizeInput({ text: "a".repeat(1501) }), false);
+
+  assert.equal(isHostedVoiceTranscribeInput({ audioBase64: "UklGRg==", mimeType: "audio/wav", provider: "groq" }), true);
+  assert.equal(isHostedVoiceTranscribeInput({ audioBase64: "UklGRg==", mimeType: "text/plain" }), false);
+  assert.equal(isHostedVoiceTranscribeInput({ audioBase64: "", mimeType: "audio/wav" }), false);
+});
