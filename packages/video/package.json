@@ -1,6 +1,6 @@
 {
   "name": "@chengzhiyi/pi-video",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "Agent-made video for pi-webapp on OpenFilm: the agent makes it, the person adjusts it in Studio, the agent keeps improving it without losing the person's changes",
   "type": "module",
   "license": "MIT",
@@ -142,7 +142,7 @@
     "test": "node --test test/*.test.mjs"
   },
   "piRelease": {
-    "source": "8874d2bcd5b18f0e86958ebaceadd9d2bb2b98ee",
-    "fingerprint": "99be6d4ea926a44d2189c1db8f5704bc894b8b1c4f924dfd4989eeb5a6d94887"
+    "fingerprint": "1e0598a7c9c422708adae777c7a48a4870d78a12d980edb38d239a61d54af66c",
+    "source": "64dca62796c69ebd817d25cc6da8ae6d70d68b89"
   }
 }

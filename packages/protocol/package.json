@@ -1,6 +1,6 @@
 {
   "name": "@chengzhiyi/pi-web-protocol",
-  "version": "0.3.7",
+  "version": "0.3.8",
   "type": "module",
   "license": "MIT",
   "repository": {
@@ -49,7 +49,7 @@
     "typescript": "7.0.2"
   },
   "piRelease": {
-    "source": "4e4af03a61f53323d332476fdf54e51a314a24ee",
-    "fingerprint": "b33a57fffebf2fd1e98e370768cb58dc0571bbccd07ea09b848957af74bc5b1b"
+    "fingerprint": "585fd023a464ae14b8d71bfbf0361b03ba7d1e74ef101eb620451ac18c924002",
+    "source": "64dca62796c69ebd817d25cc6da8ae6d70d68b89"
   }
 }
