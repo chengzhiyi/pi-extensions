@@ -138,7 +138,7 @@
     "vue": "3.5.45"
   },
   "piRelease": {
-    "fingerprint": "9b10a30940bb2ea4818a79baabd05352013c9076733c37932d13da759d7bbaf4",
-    "source": "64dca62796c69ebd817d25cc6da8ae6d70d68b89"
+    "source": "64dca62796c69ebd817d25cc6da8ae6d70d68b89",
+    "fingerprint": "9b10a30940bb2ea4818a79baabd05352013c9076733c37932d13da759d7bbaf4"
   }
 }
