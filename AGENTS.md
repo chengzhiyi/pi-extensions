@@ -1,6 +1,6 @@
 # pi-extensions Agent Guide (L0)
 
-Public monorepo for `@chengzhiyi/pi-web-protocol` and zero-intrusion official `pi-webapp` plugins (`plan-mode`, `excalidraw`, `pencil`, `video`, `sheets`, `3d`, `docs`, `canvas`).
+Public monorepo for `@chengzhiyi/pi-web-protocol` and zero-intrusion official `pi-webapp` plugins (`plan-mode`, `excalidraw`, `pencil`, `video`, `sheets`, `3d`, `docs`, `companion`, `canvas`).
 
 ## Hard Invariants
 
