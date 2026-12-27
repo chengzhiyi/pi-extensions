@@ -45,11 +45,11 @@ html, body, #root {
 .overlay-caption {
   position: absolute;
   left: 50%;
-  top: 6px;
-  max-width: calc(100% - 14px);
+  top: 4px;
+  max-width: calc(100% - 10px);
   transform: translate(-50%, -4px) scale(0.96);
-  padding: 5px 10px;
-  border-radius: 13px;
+  padding: 4px 9px;
+  border-radius: 12px;
   font-size: 11px;
   font-weight: 500;
   line-height: 1.35;
@@ -60,6 +60,9 @@ html, body, #root {
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   text-align: center;
+  text-wrap: balance;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
   display: -webkit-box;
   -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
@@ -103,42 +106,63 @@ html, body, #root {
   border-color: rgba(251, 146, 60, 0.95);
 }
 
-/* Subtle live voice indicator dot shown only during active voice call when dock is hidden */
-.overlay-live-dot {
+/* Subtle reactive 3-bar live voice waveform shown during active call when dock is hidden */
+.overlay-live-wave {
   position: absolute;
   left: 50%;
-  bottom: 8px;
-  transform: translateX(-50%) scale(0.8);
-  width: 8px;
-  height: 8px;
+  bottom: 7px;
+  transform: translateX(-50%) scale(0.85);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2.5px;
+  height: 16px;
+  padding: 0 7px;
   border-radius: 999px;
-  background: #22c55e;
-  box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.55);
+  background: rgba(15, 23, 42, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.12);
   pointer-events: none;
   opacity: 0;
-  transition: opacity 0.2s ease, transform 0.2s ease, background 0.2s ease;
+  transition: opacity 0.2s ease, transform 0.2s ease;
 }
 
-.overlay-live-dot.visible {
-  opacity: 0.92;
+.overlay-live-wave .wave-bar {
+  width: 3px;
+  height: 4px;
+  min-height: 4px;
+  max-height: 14px;
+  border-radius: 999px;
+  background: #22c55e;
+  transition: height 0.06s linear, background 0.18s ease;
+}
+
+.overlay-live-wave.visible {
+  opacity: 0.94;
   transform: translateX(-50%) scale(1);
-  animation: overlay-pulse 1.6s ease-out infinite;
 }
 
-.overlay-live-dot.speaking {
-  background: #0ea5e9;
-  box-shadow: 0 0 0 0 rgba(14, 165, 233, 0.55);
+.overlay-live-wave.speaking .wave-bar {
+  background: #38bdf8;
 }
 
-.overlay-shell.dock-open .overlay-live-dot,
-.overlay-shell.popover-open .overlay-live-dot {
+.overlay-live-wave.muted .wave-bar {
+  background: #f59e0b;
+  opacity: 0.72;
+}
+
+.overlay-live-wave.dispatching .wave-bar {
+  background: #a78bfa;
+  animation: overlay-dispatch-pulse 1.1s ease-in-out infinite;
+}
+
+.overlay-shell.dock-open .overlay-live-wave,
+.overlay-shell.popover-open .overlay-live-wave {
   opacity: 0;
 }
 
-@keyframes overlay-pulse {
-  0% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.52); }
-  70% { box-shadow: 0 0 0 7px rgba(34, 197, 94, 0); }
-  100% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0); }
+@keyframes overlay-dispatch-pulse {
+  0%, 100% { height: 4px; opacity: 0.6; }
+  50% { height: 10px; opacity: 1; }
 }
 
 /* Zero-chrome idle: compact frosted icon micro-dock appears ONLY on hover, right-click, or popover */
@@ -366,23 +390,23 @@ html, body, #root {
 .pop-dot.warn { background: #f59e0b; }
 .pop-dot.info { background: #38bdf8; }
 
-@media (max-width: 155px) {
+@media (max-width: 168px) {
   .overlay-dock {
-    gap: 3px;
-    padding: 3px 5px;
+    gap: 2px;
+    padding: 3px 4px;
   }
   .dock-btn {
-    width: 23px;
-    height: 23px;
+    width: 22px;
+    height: 22px;
     font-size: 10px;
   }
   .dock-btn svg {
-    width: 12px;
-    height: 12px;
+    width: 11px;
+    height: 11px;
   }
   .overlay-caption {
-    font-size: 10px;
-    padding: 4px 8px;
+    font-size: 10.5px;
+    padding: 3px 7px;
   }
 }
 

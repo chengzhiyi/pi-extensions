@@ -190,7 +190,7 @@ export class EmotionDirector {
         break;
       case "tool_start":
         this.emotion = classifyWorkEmotion(event.toolName);
-        this.caption = event.toolName ? `正在调用 ${event.toolName}…` : "正在处理中…";
+        this.caption = event.toolName ? `调用 ${event.toolName}…` : "处理中…";
         this.scheduleCaptionClear(TRANSIENT_CAPTION_TTL_MS);
         break;
       case "tool_end":

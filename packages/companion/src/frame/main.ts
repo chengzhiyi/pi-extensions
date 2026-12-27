@@ -59,6 +59,14 @@ const ICON_MIC = [
   "M19 10v2a7 7 0 0 1-14 0v-2",
   "M12 19v3",
 ];
+const ICON_MIC_OFF = [
+  "M2 2l20 20",
+  "M18.89 13.23A7.12 7.12 0 0 0 19 12v-2",
+  "M5 10v2a7 7 0 0 0 12 5",
+  "M15 9.34V6a3 3 0 0 0-5.68-1.33",
+  "M9 9v3a3 3 0 0 0 5.12 2.12",
+  "M12 19v3",
+];
 const ICON_PHONE_OFF = [
   "M10.7 5.1c.9-.1 1.8-.1 2.6 0",
   "M3 3l18 18",
@@ -122,12 +130,14 @@ async function bootstrap(): Promise<void> {
   fileInput.style.display = "none";
 
   let micBtn: HTMLButtonElement | null = null;
+  let muteBtn: HTMLButtonElement | null = null;
   let stopBtn: HTMLButtonElement | null = null;
   let sizeBtn: HTMLButtonElement | null = null;
   let settingsBtn: HTMLButtonElement | null = null;
   let mainBtn: HTMLButtonElement | null = null;
   let hideBtn: HTMLButtonElement | null = null;
-  let liveDotEl: HTMLDivElement | null = null;
+  let liveWaveEl: HTMLDivElement | null = null;
+  let liveWaveBars: HTMLSpanElement[] = [];
   let dockEl: HTMLDivElement | null = null;
   let popoverEl: HTMLDivElement | null = null;
   let overlayShellEl: HTMLDivElement | null = null;
@@ -228,6 +238,16 @@ async function bootstrap(): Promise<void> {
     renderVoiceSummary();
   };
 
+  const updateLiveWave = (level: number) => {
+    if (!liveWaveEl || !liveWaveBars.length) return;
+    const norm = Math.min(1, Math.max(0, level * 14));
+    const hCenter = Math.round(4 + norm * 10);
+    const hSide = Math.round(4 + norm * 6.5);
+    liveWaveBars[0]!.style.height = `${hSide}px`;
+    liveWaveBars[1]!.style.height = `${hCenter}px`;
+    liveWaveBars[2]!.style.height = `${Math.max(4, hSide - 1)}px`;
+  };
+
   const refreshControls = () => {
     if (micBtn && isOverlay) {
       setButtonIcon(micBtn, voice?.isActive ? ICON_PHONE_OFF : ICON_MIC);
@@ -238,12 +258,22 @@ async function bootstrap(): Promise<void> {
           ? `开始语音对讲 (${config.shortcut || "Alt+Space"})`
           : "开始语音对讲";
     }
+    if (muteBtn && isOverlay) {
+      muteBtn.classList.toggle("hidden", !voice?.isActive);
+      const muted = Boolean(voice?.isMuted);
+      setButtonIcon(muteBtn, muted ? ICON_MIC_OFF : ICON_MIC);
+      muteBtn.classList.toggle("active", muted);
+      muteBtn.title = muted ? "取消静音" : "临时静音";
+    }
     if (stopBtn && isOverlay) {
       stopBtn.classList.toggle("hidden", !voice?.isSpeaking);
     }
-    if (liveDotEl) {
-      liveDotEl.classList.toggle("visible", Boolean(voice?.isActive));
-      liveDotEl.classList.toggle("speaking", Boolean(voice?.isSpeaking));
+    if (liveWaveEl) {
+      liveWaveEl.classList.toggle("visible", Boolean(voice?.isActive));
+      liveWaveEl.classList.toggle("speaking", Boolean(voice?.isSpeaking));
+      liveWaveEl.classList.toggle("muted", Boolean(voice?.isActive && voice?.isMuted));
+      liveWaveEl.classList.toggle("dispatching", Boolean(voice?.isActive && voice?.isDispatching && !voice?.isSpeaking));
+      if (!voice?.isActive || voice?.isMuted) updateLiveWave(0);
     }
   };
 
@@ -350,8 +380,14 @@ async function bootstrap(): Promise<void> {
 
     popover.append(avatarRow, sizeRow, voiceRow);
 
-    liveDotEl = document.createElement("div");
-    liveDotEl.className = "overlay-live-dot";
+    liveWaveEl = document.createElement("div");
+    liveWaveEl.className = "overlay-live-wave";
+    liveWaveBars = [0, 1, 2].map(() => {
+      const bar = document.createElement("span");
+      bar.className = "wave-bar";
+      liveWaveEl!.append(bar);
+      return bar;
+    });
 
     const dock = document.createElement("div");
     dock.className = "overlay-dock";
@@ -362,6 +398,12 @@ async function bootstrap(): Promise<void> {
     micBtn.className = "dock-btn primary";
     setButtonIcon(micBtn, ICON_MIC);
     micBtn.title = "开始语音对讲";
+
+    muteBtn = document.createElement("button");
+    muteBtn.type = "button";
+    muteBtn.className = "dock-btn hidden";
+    setButtonIcon(muteBtn, ICON_MIC);
+    muteBtn.title = "临时静音";
 
     stopBtn = document.createElement("button");
     stopBtn.type = "button";
@@ -412,8 +454,8 @@ async function bootstrap(): Promise<void> {
       else void hostBridge.desktopOverlayHide();
     };
 
-    dock.append(micBtn, stopBtn, sizeBtn, settingsBtn, mainBtn, hideBtn);
-    shell.append(canvas, popover, captionEl, liveDotEl, dock);
+    dock.append(micBtn, muteBtn, stopBtn, sizeBtn, settingsBtn, mainBtn, hideBtn);
+    shell.append(canvas, popover, captionEl, liveWaveEl, dock);
     root.append(shell);
 
     const initDims = OVERLAY_SIZE_DIMENSIONS[config.overlaySize];
@@ -647,8 +689,14 @@ async function bootstrap(): Promise<void> {
     hostBridge,
     emotions,
     config,
-    (rms) => engine.setLipRms(rms),
+    (rms) => {
+      engine.setLipRms(rms);
+      if (voice?.isSpeaking) updateLiveWave(rms * 0.7);
+    },
     (next) => { telemetry = next; refreshControls(); },
+    (micRms) => {
+      if (voice?.isActive && !voice?.isSpeaking && !voice?.isMuted) updateLiveWave(micRms);
+    },
   );
 
   if (micBtn) {
@@ -664,6 +712,13 @@ async function bootstrap(): Promise<void> {
           refreshControls();
         });
       }
+    };
+  }
+  if (muteBtn) {
+    muteBtn.onclick = (ev) => {
+      ev.stopPropagation();
+      voice.setMuted(!voice.isMuted);
+      refreshControls();
     };
   }
   if (stopBtn) {

@@ -26,6 +26,21 @@ export function classifyVoiceErrorCaption(message: string): string {
   return "语音识别不可用，请检查账号或改用文字输入";
 }
 
+/** Strips Markdown syntax and decorative symbols so relayed agent summaries read cleanly aloud. */
+export function stripMarkdownForSpeech(text: string): string {
+  return text
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/^#{1,6}\s*/gm, "")
+    .replace(/^\s*[-*+•]\s+/gm, "")
+    .replace(/(\*\*|__|~~|\*|_)/g, "")
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 /**
  * Lightweight adaptive-floor RMS voice activity detector with hysteresis.
  * Tracks ambient background noise when silent so laptop mics at normal desktop
@@ -100,7 +115,10 @@ const TRACK_B_SILENCE_FRAMES = 40; // 800ms trailing silence (40 * 20ms) avoids 
 const TRACK_B_PREROLL_FRAMES = 20; // 400ms pre-roll preserves initial syllables (e.g. "I'm")
 const BARGE_IN_MIN_RMS = 0.025;
 const BARGE_IN_FRAMES = 4; // 80ms strong user speech triggers <10ms local barge-in without echo false-positives
+const UI_SPEECH_CAPTION_RMS = 0.018;
+const UI_SPEECH_CAPTION_FRAMES = 3; // 60ms sustained voice prevents keyboard/fan clicks from flickering "听你说…"
 const REALTIME_THINKING_HINT_FRAMES = 32; // ~640ms quiet after user speech shows "思考中…" hint
+const QUICK_DISPATCH_SUFFIX = "（语音速答：请用最少工具调用直接给出核心结论和关键数字，回复简洁）";
 
 /**
  * Dual-track low-latency voice controller:
@@ -113,6 +131,7 @@ export class CompanionVoiceController {
   private readonly emotions: EmotionDirector;
   private readonly onLipRms: (rms: number) => void;
   private readonly onTelemetry: (t: VoiceTelemetry) => void;
+  private readonly onMicRms?: (rms: number) => void;
 
   private audioCtx: AudioContext | null = null;
   private mediaStream: MediaStream | null = null;
@@ -129,8 +148,10 @@ export class CompanionVoiceController {
   private active = false;
   private connecting = false;
   private speaking = false;
+  private muted = false;
   private vadSpeechFrames = 0;
   private vadSilenceFrames = 0;
+  private uiSpeechFrames = 0;
   private bargeInFrames = 0;
   private streamingTurnActive = false;
   private pendingAgentDispatches = 0;
@@ -151,16 +172,20 @@ export class CompanionVoiceController {
     config: CompanionConfig,
     onLipRms: (rms: number) => void,
     onTelemetry: (t: VoiceTelemetry) => void,
+    onMicRms?: (rms: number) => void,
   ) {
     this.host = host;
     this.emotions = emotions;
     this.config = config;
+    this.muted = Boolean(config.muted);
     this.onLipRms = onLipRms;
     this.onTelemetry = onTelemetry;
+    this.onMicRms = onMicRms;
   }
 
   updateConfig(config: CompanionConfig): void {
     this.config = config;
+    this.muted = Boolean(config.muted);
   }
 
   updateVoiceHint(hint?: AvatarPackManifest["voiceHint"]): void {
@@ -179,6 +204,31 @@ export class CompanionVoiceController {
     return this.speaking;
   }
 
+  get isMuted(): boolean {
+    return this.muted;
+  }
+
+  get isDispatching(): boolean {
+    return this.pendingAgentDispatches > 0;
+  }
+
+  setMuted(muted: boolean): void {
+    this.muted = muted;
+    this.config = { ...this.config, muted };
+    this.uiSpeechFrames = 0;
+    this.vadSpeechFrames = 0;
+    this.vadSilenceFrames = 0;
+    this.bargeInFrames = 0;
+    if (muted) {
+      this.onMicRms?.(0);
+      if (this.active && !this.speaking) {
+        this.emotions.setVoiceState("idle", "已静音");
+      }
+    } else if (this.active && !this.speaking) {
+      this.emotions.setVoiceState("listening", "听你说…");
+    }
+  }
+
   private emitTelemetry(patch: Partial<VoiceTelemetry>): void {
     this.telemetry = { ...this.telemetry, ...patch };
     this.onTelemetry(this.telemetry);
@@ -189,6 +239,7 @@ export class CompanionVoiceController {
     this.preRollFrames = [];
     this.vadSpeechFrames = 0;
     this.vadSilenceFrames = 0;
+    this.uiSpeechFrames = 0;
     this.bargeInFrames = 0;
     this.realtimeInputText = "";
     this.realtimeOutputText = "";
@@ -210,8 +261,10 @@ export class CompanionVoiceController {
           this.onLipRms(msg.rms ?? 0);
           if (this.speaking && !msg.playing) {
             this.speaking = false;
-            const nextCaption = this.active ? (this.realtimeOutputText.trim() || "请继续说话…") : "";
-            this.emotions.setVoiceState(this.active ? "listening" : "idle", nextCaption);
+            const nextCaption = this.active
+              ? (this.muted ? "已静音" : this.realtimeOutputText.trim() || "请继续说…")
+              : "";
+            this.emotions.setVoiceState(this.active && !this.muted ? "listening" : "idle", nextCaption);
           }
         }
       };
@@ -265,7 +318,7 @@ export class CompanionVoiceController {
     this.emitTelemetry({ lastError: null });
     this.resetTurnState();
     this.connecting = true;
-    this.emotions.setVoiceState("listening", "正在接通语音…");
+    this.emotions.setVoiceState("listening", "接通中…");
     try {
       await this.ensureAudioGraph();
     } catch (err) {
@@ -330,7 +383,7 @@ export class CompanionVoiceController {
             this.resetTurnState();
             this.connecting = false;
             this.emitTelemetry({ activeTrack: "realtime", lastError: null });
-            this.emotions.setVoiceState("listening", "已接通实时通话，请说话…");
+            this.emotions.setVoiceState(this.muted ? "idle" : "listening", this.muted ? "已静音" : "已接通，请说…");
             return;
           }
         } catch (err) {
@@ -352,8 +405,8 @@ export class CompanionVoiceController {
     this.connecting = false;
     this.emitTelemetry({ activeTrack: track });
     this.emotions.setVoiceState(
-      "listening",
-      realtimeFallbackReason ? "实时通道不可用，已切至流式模式，请说话…" : "已接通（流式模式），请说话…",
+      this.muted ? "idle" : "listening",
+      this.muted ? "已静音" : (realtimeFallbackReason ? "已切流式，请说…" : "流式已通，请说…"),
     );
   }
 
@@ -379,6 +432,7 @@ export class CompanionVoiceController {
     this.captureNode = null;
     this.captureSink?.disconnect();
     this.captureSink = null;
+    this.onMicRms?.(0);
     this.emitTelemetry({ activeTrack: "idle" });
     this.emotions.setVoiceState("idle", "");
   }
@@ -418,13 +472,20 @@ export class CompanionVoiceController {
               activityHandling: "START_OF_ACTIVITY_INTERRUPTS",
             },
             systemInstruction: {
-              parts: [{ text: `${this.voiceHint?.instructions || "你是用户的 3D 桌面语音搭档，像正常打电话一样用极其简短自然的中文口语回复（1~2句，不念标点符号或 Markdown）。"}需要修改文件、表格、画板、代码或执行任务时，调用 dispatch_to_agent 交给后台 Pi Agent，并立刻用一句简短口语告诉用户已交给后台处理。` }],
+              parts: [{ text: `${this.voiceHint?.instructions || "你是用户的 3D 桌面语音搭档，像正常打电话一样用极其简短自然的中文口语回复（1~2句，不念标点符号或 Markdown）。"}日常闲聊和常识问题直接口语秒答，不要派发后台。只有需要查本机信息、读文件、改代码、改表格/画板或执行系统命令时，才调用 dispatch_to_agent 交给后台 Pi Agent：简单查询（如查磁盘、查状态、看单个文件）设 mode="quick"，复杂多步改动设 mode="task"，并立刻用一句极短口语告诉用户（如“好，帮你查一下”）。` }],
             },
             tools: [{
               functionDeclarations: [{
                 name: "dispatch_to_agent",
-                description: "异步派发真实工作区任务给 Pi Agent 执行",
-                parameters: { type: "OBJECT", properties: { instruction: { type: "STRING" } }, required: ["instruction"] },
+                description: "异步派发真实本机/工作区查询或任务给后台 Pi Agent 执行",
+                parameters: {
+                  type: "OBJECT",
+                  properties: {
+                    instruction: { type: "STRING", description: "清晰具体的任务指令" },
+                    mode: { type: "STRING", enum: ["quick", "task"], description: "简单查询用 quick（追求秒级速答），复杂编辑/多步任务用 task" },
+                  },
+                  required: ["instruction"],
+                },
               }],
             }],
           },
@@ -434,10 +495,11 @@ export class CompanionVoiceController {
         const text = typeof ev.data === "string" ? ev.data : await (ev.data as Blob).text();
         const msg = JSON.parse(text) as {
           setupComplete?: boolean;
-          toolCall?: { functionCalls?: Array<{ id: string; name: string; args?: { instruction?: string } }> };
+          toolCall?: { functionCalls?: Array<{ id: string; name: string; args?: { instruction?: string; mode?: "quick" | "task" } }> };
           serverContent?: {
             interrupted?: boolean;
             turnComplete?: boolean;
+            generationComplete?: boolean;
             inputTranscription?: { text?: string };
             outputTranscription?: { text?: string };
             modelTurn?: { parts?: Array<{ inlineData?: { data?: string } }> };
@@ -462,7 +524,12 @@ export class CompanionVoiceController {
               this.pendingAgentDispatches++;
               this.dispatchSummaryPrev = "";
               this.dispatchSummaryText = "";
-              void this.host.sendMessage(fc.args.instruction).catch(() => {
+              const rawInstruction = fc.args.instruction.trim();
+              const isTask = fc.args.mode === "task";
+              const dispatchText = !isTask && !rawInstruction.includes("语音速答")
+                ? `${rawInstruction}${QUICK_DISPATCH_SUFFIX}`
+                : rawInstruction;
+              void this.host.sendMessage(dispatchText).catch(() => {
                 this.pendingAgentDispatches = Math.max(0, this.pendingAgentDispatches - 1);
               });
               ws.send(JSON.stringify({
@@ -497,14 +564,14 @@ export class CompanionVoiceController {
             const wasSpeaking = this.speaking;
             this.speaking = true;
             if (!wasSpeaking) {
-              this.emotions.setVoiceState("speaking", this.realtimeOutputText.trim() || "正在回复…");
+              this.emotions.setVoiceState("speaking", this.realtimeOutputText.trim() || "回复中…");
             }
             const pcm16 = base64ToInt16(p.inlineData.data);
             const buf = pcm16.slice().buffer;
             this.playbackNode?.port.postMessage({ type: "push", pcm16: buf }, [buf]);
           }
         }
-        if (msg.serverContent?.turnComplete) {
+        if (msg.serverContent?.turnComplete || msg.serverContent?.generationComplete) {
           this.realtimeInputText = "";
         }
       };
@@ -527,7 +594,11 @@ export class CompanionVoiceController {
   }
 
   private onCaptureFrame(pcm16: Int16Array, rms: number): void {
-    if (!this.active || this.connecting || this.config.muted) return;
+    if (!this.active || this.connecting || this.muted) {
+      this.onMicRms?.(0);
+      return;
+    }
+    this.onMicRms?.(rms);
     const { isSpeech } = this.vad.evaluate(rms, this.vadSpeechFrames > 0);
 
     // Track A: continuously stream 20ms PCM directly over realtime WebSocket so server-side
@@ -552,21 +623,33 @@ export class CompanionVoiceController {
         return;
       }
 
-      if (isSpeech) {
-        if (this.vadSpeechFrames === 0) {
-          this.realtimeOutputText = "";
-          this.emotions.setVoiceState("listening", this.realtimeInputText.trim() ? `「${this.realtimeInputText.trim()}」` : "正在听你说…");
-        }
-        this.vadSpeechFrames++;
+      // Debounce UI caption transitions so brief keyboard clicks or fan bumps never stomp
+      // background tool progress or flicker "听你说…", while raw PCM still streams uninterrupted.
+      const uiRmsFloor = this.pendingAgentDispatches > 0 ? BARGE_IN_MIN_RMS : UI_SPEECH_CAPTION_RMS;
+      const strongSpeech = isSpeech && rms >= uiRmsFloor;
+      if (strongSpeech) {
+        this.uiSpeechFrames++;
         this.vadSilenceFrames = 0;
-      } else if (this.vadSpeechFrames > 0) {
-        this.vadSilenceFrames++;
-        if (this.vadSilenceFrames >= REALTIME_THINKING_HINT_FRAMES) {
-          this.lastUserSpeechEndMs = performance.now();
-          this.vadSpeechFrames = 0;
-          this.vadSilenceFrames = 0;
-          const heard = this.realtimeInputText.trim();
-          this.emotions.setVoiceState("idle", heard ? `「${heard}」` : "思考中…");
+        if (this.vadSpeechFrames === 0 && this.uiSpeechFrames >= UI_SPEECH_CAPTION_FRAMES) {
+          this.realtimeOutputText = "";
+          this.vadSpeechFrames = this.uiSpeechFrames;
+          this.emotions.setVoiceState("listening", this.realtimeInputText.trim() ? `「${this.realtimeInputText.trim()}」` : "听你说…");
+        } else if (this.vadSpeechFrames > 0) {
+          this.vadSpeechFrames++;
+        }
+      } else {
+        this.uiSpeechFrames = 0;
+        if (this.vadSpeechFrames > 0) {
+          this.vadSilenceFrames++;
+          if (this.vadSilenceFrames >= REALTIME_THINKING_HINT_FRAMES) {
+            this.lastUserSpeechEndMs = performance.now();
+            this.vadSpeechFrames = 0;
+            this.vadSilenceFrames = 0;
+            const heard = this.realtimeInputText.trim();
+            if (this.pendingAgentDispatches === 0) {
+              this.emotions.setVoiceState("idle", heard ? `「${heard}」` : "思考中…");
+            }
+          }
         }
       }
       return;
@@ -592,7 +675,7 @@ export class CompanionVoiceController {
           this.recordedFrames.push(...this.preRollFrames);
           this.preRollFrames = [];
         }
-        this.emotions.setVoiceState("listening", "正在听你说…");
+        this.emotions.setVoiceState("listening", "听你说…");
       }
       this.vadSpeechFrames++;
       this.vadSilenceFrames = 0;
@@ -662,18 +745,15 @@ export class CompanionVoiceController {
         this.pendingAgentDispatches = Math.max(0, this.pendingAgentDispatches - 1);
         const summary = event.type === "error"
           ? `后台任务执行遇到错误（${event.errorCode || "unknown"}）。`
-          : this.dispatchSummaryText.trim().slice(0, 400);
+          : stripMarkdownForSpeech(this.dispatchSummaryText).slice(0, 360);
         this.dispatchSummaryPrev = "";
         this.dispatchSummaryText = "";
         if (summary) {
           try {
+            // Use realtimeInput.text so it interleaves cleanly with active realtimeInput.audio streams on Gemini Live.
             this.realtimeWs.send(JSON.stringify({
-              clientContent: {
-                turns: [{
-                  role: "user",
-                  parts: [{ text: `[后台任务已完成，请用1~2句自然中文口语直接告诉用户结果]：${summary}` }],
-                }],
-                turnComplete: true,
+              realtimeInput: {
+                text: `[后台任务已完成，请用1~2句自然中文口语直接告诉用户结果]：${summary}`,
               },
             }));
           } catch { /* ignore if WS closed concurrently */ }
