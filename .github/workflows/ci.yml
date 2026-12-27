@@ -2,9 +2,9 @@ name: CI and npm publish
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, alpha]
   push:
-    branches: [main]
+    branches: [main, alpha]
   workflow_dispatch:
     inputs:
       stage_new_packages:
@@ -45,14 +45,14 @@ jobs:
       - run: pnpm build
       - name: Check npm initialization
         id: readiness
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         run: node scripts/publish-readiness.mjs
         env:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
           CI_STAGE_NEW_PACKAGES: ${{ github.event_name == 'workflow_dispatch' && inputs.stage_new_packages }}
-      # On PRs (or when publish will not run), validate packed archives here.
+      # On PRs, alpha integration pushes, or when publish will not run, validate packed archives here.
       # On publishable pushes to main, `pnpm release` runs the exact same pack + install verification.
-      - if: github.event_name == 'pull_request' || steps.readiness.outputs.ready != 'true'
+      - if: github.event_name == 'pull_request' || github.ref != 'refs/heads/main' || steps.readiness.outputs.ready != 'true'
         run: pnpm pack:check
 
   publish:

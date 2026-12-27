@@ -1,6 +1,7 @@
 {
   "name": "@chengzhiyi/pi-web-protocol",
   "version": "0.3.7",
+  "description": "Versioned Hosted v2 and Web v1 plugin protocol shared by pi-webapp and standalone plugins",
   "type": "module",
   "license": "MIT",
   "repository": {
