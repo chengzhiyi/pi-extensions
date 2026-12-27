@@ -167,11 +167,24 @@ test("EmotionDirector maps session activity & power state to adaptive 0/15/30/60
   dir.dispose();
 });
 
-test("StreamingClauseSplitter splits Chinese/English clauses early and PcmRingBuffer flushes cleanly", () => {
+test("StreamingClauseSplitter splits Chinese/English clauses early, handles >200-char sliding windows, and PcmRingBuffer flushes cleanly", () => {
   const splitter = new StreamingClauseSplitter();
   assert.deepEqual(splitter.pushCumulative("好嘞，我马上"), ["好嘞，"]);
   assert.deepEqual(splitter.pushCumulative("好嘞，我马上帮你改好表格！接下来"), ["我马上帮你改好表格！"]);
   assert.equal(splitter.flush(), "接下来");
+
+  // Long streaming reply truncated to trailing 200-char sliding windows must never stall or drop text
+  splitter.reset();
+  const longReply = `${Array.from({ length: 12 }, (_, i) => `第${i + 1}条内容先说明背景信息，确保总长度超过两百字。`).join("")}最后一句：搞定啦！`;
+  assert.ok(longReply.length > 260);
+  const emitted = [];
+  for (let end = 40; end <= longReply.length; end += 45) {
+    emitted.push(...splitter.pushCumulative(longReply.slice(Math.max(0, end - 200), end)));
+  }
+  emitted.push(...splitter.pushCumulative(longReply.slice(-200)));
+  const tail = splitter.flush();
+  if (tail) emitted.push(tail);
+  assert.equal(emitted.join(""), longReply);
 
   const ring = new PcmRingBuffer(4800);
   const frame = new Int16Array(480).fill(12000);
