@@ -6,9 +6,13 @@ export type CompanionEmotion =
   | "listening"
   | "thinking"
   | "working"
+  | "working_typing"
+  | "working_crafting"
+  | "working_reading"
   | "speaking"
   | "happy"
   | "confused"
+  | "dragged"
   | "error"
   | "sleep";
 
@@ -18,12 +22,33 @@ export const COMPANION_EMOTIONS: readonly CompanionEmotion[] = [
   "listening",
   "thinking",
   "working",
+  "working_typing",
+  "working_crafting",
+  "working_reading",
   "speaking",
   "happy",
   "confused",
+  "dragged",
   "error",
   "sleep",
 ];
+
+export function isWorkingEmotion(emotion: CompanionEmotion): boolean {
+  return emotion === "working"
+    || emotion === "working_typing"
+    || emotion === "working_crafting"
+    || emotion === "working_reading";
+}
+
+export function emotionFallbackKey(emotion: CompanionEmotion): CompanionEmotion | null {
+  if (emotion === "working_typing" || emotion === "working_crafting" || emotion === "working_reading") {
+    return "working";
+  }
+  if (emotion === "dragged") {
+    return "wake";
+  }
+  return null;
+}
 
 /** Open, character-agnostic Avatar Pack specification (`avatars/<name>/avatar.json`). */
 export interface AvatarPackManifest {
@@ -36,12 +61,19 @@ export interface AvatarPackManifest {
   scale?: number;
   yOffset?: number;
   cameraDistance?: number;
-  /** Optional named bone/object mappings for stylized `.glb` characters. */
+  /** Optional named bone/object mappings for stylized `.glb` / `.vrm` characters. */
   bones?: {
+    spine?: string;
     head?: string;
     mouth?: string;
+    leftEye?: string;
+    rightEye?: string;
     leftArm?: string;
     rightArm?: string;
+    leftForearm?: string;
+    rightForearm?: string;
+    leftLeg?: string;
+    rightLeg?: string;
     accentLight?: string;
   };
   /** Optional morph target names keyed by emotion or viseme. */
@@ -158,13 +190,24 @@ export function normalizeAvatarManifest(raw: unknown, fallbackId = "custom"): Av
     return Object.keys(out).length ? out : undefined;
   };
   const bonesRaw = isRecord(raw.bones) ? raw.bones : undefined;
+  const boneSlot = (key: string) =>
+    bonesRaw && typeof bonesRaw[key] === "string" && bonesRaw[key].trim()
+      ? { [key]: bonesRaw[key].trim().slice(0, 80) }
+      : {};
   const bones = bonesRaw
     ? {
-        ...(typeof bonesRaw.head === "string" ? { head: bonesRaw.head.slice(0, 80) } : {}),
-        ...(typeof bonesRaw.mouth === "string" ? { mouth: bonesRaw.mouth.slice(0, 80) } : {}),
-        ...(typeof bonesRaw.leftArm === "string" ? { leftArm: bonesRaw.leftArm.slice(0, 80) } : {}),
-        ...(typeof bonesRaw.rightArm === "string" ? { rightArm: bonesRaw.rightArm.slice(0, 80) } : {}),
-        ...(typeof bonesRaw.accentLight === "string" ? { accentLight: bonesRaw.accentLight.slice(0, 80) } : {}),
+        ...boneSlot("spine"),
+        ...boneSlot("head"),
+        ...boneSlot("mouth"),
+        ...boneSlot("leftEye"),
+        ...boneSlot("rightEye"),
+        ...boneSlot("leftArm"),
+        ...boneSlot("rightArm"),
+        ...boneSlot("leftForearm"),
+        ...boneSlot("rightForearm"),
+        ...boneSlot("leftLeg"),
+        ...boneSlot("rightLeg"),
+        ...boneSlot("accentLight"),
       }
     : undefined;
   const voiceRaw = isRecord(raw.voiceHint) ? raw.voiceHint : undefined;

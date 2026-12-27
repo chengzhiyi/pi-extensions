@@ -14,9 +14,10 @@ test("AdaptiveEnergyVad detects normal desktop speech around 0.012 RMS and adapt
   assert.equal(vad.evaluate(0.002, true).isSpeech, false);
 });
 
-test("CompanionVoiceController sends activityStart after handshake, enables transcriptions, and updates live captions", async () => {
+test("CompanionVoiceController uses native server-side VAD, streams continuous PCM without dropping barge-in frames, and relays agent completion", async () => {
   const sent = [];
   let wsInstance = null;
+  const dispatched = [];
   const origWs = globalThis.WebSocket;
   class FakeWebSocket {
     static OPEN = 1;
@@ -58,7 +59,9 @@ test("CompanionVoiceController sends activityStart after handshake, enables tran
         }
         throw new Error(`Unexpected action ${action}`);
       },
-      async sendMessage() {},
+      async sendMessage(text) {
+        dispatched.push(text);
+      },
     };
     const voice = new CompanionVoiceController(
       host,
@@ -67,22 +70,22 @@ test("CompanionVoiceController sends activityStart after handshake, enables tran
       () => {},
       () => {},
     );
-    // Stub ensureAudioGraph so Node test exercises pure state machine without WebAudio hardware
     voice.ensureAudioGraph = async () => {};
 
     const startPromise = voice.startCall();
     await new Promise((r) => setTimeout(r, 10));
 
-    // Simulate mic noise arriving WHILE realtime handshake is still pending (must not pollute VAD!)
+    // Simulate mic frames arriving while handshake is pending (must not be sent before setupComplete)
     const frame = new Int16Array(320).fill(500);
     for (let i = 0; i < 6; i++) voice.onCaptureFrame(frame, 0.03);
+    assert.equal(sent.length, 0);
 
     resolveMint({
       provider: "google",
       transport: "websocket",
-      url: "wss://generativelanguage.googleapis.com/ws/test",
-      token: "auth_tokens/demo",
-      authQueryParam: "access_token",
+      url: "ws://127.0.0.1:4567/api/hosted-voice/realtime",
+      token: "rt_demo_ticket",
+      authQueryParam: "ticket",
       model: "models/gemini-3.1-flash-live-preview",
       expiresAt: new Date(Date.now() + 60_000).toISOString(),
     });
@@ -92,30 +95,222 @@ test("CompanionVoiceController sends activityStart after handshake, enables tran
     assert.ok(setupMsg, "setup message must be sent");
     assert.deepEqual(setupMsg.inputAudioTranscription, {});
     assert.deepEqual(setupMsg.outputAudioTranscription, {});
-    assert.equal(emotions.snapshot().caption, "已接通，请说话…");
+    assert.equal(setupMsg.realtimeInputConfig?.automaticActivityDetection?.disabled, false, "native server-side VAD must be enabled");
+    assert.equal(setupMsg.realtimeInputConfig?.activityHandling, "START_OF_ACTIVITY_INTERRUPTS");
+    assert.match(emotions.snapshot().caption, /实时通话/);
 
-    // Normal desktop speech at 0.014 RMS must trigger activityStart + caption update
+    // Continuous PCM streaming: both speech and natural pauses stream audio directly, never manual activityStart/activityEnd
     voice.onCaptureFrame(frame, 0.014);
-    assert.ok(sent.some((m) => m.realtimeInput?.activityStart), "activityStart must be sent even if audio arrived during handshake");
     assert.equal(emotions.snapshot().caption, "正在听你说…");
-
-    // Trailing silence must trigger activityEnd + thinking caption
     const silent = new Int16Array(320);
     for (let i = 0; i < 16; i++) voice.onCaptureFrame(silent, 0.001);
-    assert.ok(sent.some((m) => m.realtimeInput?.activityEnd), "activityEnd must be sent after trailing silence");
-    assert.equal(emotions.snapshot().caption, "思考中…");
+    assert.equal(sent.some((m) => m.realtimeInput?.activityStart || m.realtimeInput?.activityEnd), false, "must not send brittle client activityStart/activityEnd");
+    assert.ok(sent.filter((m) => m.realtimeInput?.audio?.data).length >= 17, "must stream continuous PCM frames");
 
-    // Server outputTranscription + audio chunk must update caption & speaking emotion
+    // Server outputTranscription + audio chunk updates caption & speaking state
     await wsInstance.onmessage({ data: JSON.stringify({ serverContent: { outputTranscription: { text: "你好，我在！" } } }) });
     await wsInstance.onmessage({ data: JSON.stringify({ serverContent: { modelTurn: { parts: [{ inlineData: { data: Buffer.from(frame.buffer).toString("base64") } }] } } }) });
     assert.equal(emotions.snapshot().emotion, "speaking");
     assert.equal(emotions.snapshot().caption, "你好，我在！");
+
+    // User barges in while speaking: audio frames MUST still stream to server (never dropped!) and local playback flushes
+    const audioCountBeforeBargeIn = sent.filter((m) => m.realtimeInput?.audio?.data).length;
+    for (let i = 0; i < 4; i++) voice.onCaptureFrame(frame, 0.04);
+    assert.equal(voice.isSpeaking, false, "strong user speech should trigger instant local barge-in");
+    assert.equal(sent.filter((m) => m.realtimeInput?.audio?.data).length, audioCountBeforeBargeIn + 4, "barge-in audio frames must still stream to realtime WS");
+
+    // Dual-brain handoff: toolCall -> Pi Agent -> sessionActivity idle relays result back to live call
+    await wsInstance.onmessage({
+      data: JSON.stringify({
+        toolCall: { functionCalls: [{ id: "fc-1", name: "dispatch_to_agent", args: { instruction: "修改表格A1为100" } }] },
+      }),
+    });
+    assert.deepEqual(dispatched, ["修改表格A1为100"]);
+    voice.onSessionActivity({ seq: 1, ts: Date.now(), sessionId: "s1", type: "assistant_delta", textPreview: "已经把表格 A1 改成了 100。" });
+    voice.onSessionActivity({ seq: 2, ts: Date.now(), sessionId: "s1", type: "idle" });
+    const completionPush = sent.find((m) => m.clientContent?.turns?.[0]?.parts?.[0]?.text?.includes("已经把表格 A1 改成了 100"));
+    assert.ok(completionPush, "completed background dispatch must be relayed back into active realtime call");
+    assert.equal(completionPush.clientContent.turnComplete, true);
 
     voice.stopCall();
     emotions.dispose();
   } finally {
     globalThis.WebSocket = origWs;
   }
+});
+
+test("CompanionVoiceController fails over to backup realtime provider when first realtime WS fails", async () => {
+  const attemptedProviders = [];
+  const origWs = globalThis.WebSocket;
+  class FlakyWebSocket {
+    static OPEN = 1;
+    readyState = 1;
+    onopen = null;
+    onmessage = null;
+    onerror = null;
+    onclose = null;
+    constructor(url) {
+      this.url = url;
+      if (url.includes("first_fail")) {
+        queueMicrotask(() => {
+          this.onerror?.();
+          this.onclose?.({ code: 1006, reason: "proxy reset" });
+        });
+      } else {
+        queueMicrotask(() => this.onopen?.());
+      }
+    }
+    send(data) {
+      const msg = JSON.parse(data);
+      if (msg.setup) queueMicrotask(() => this.onmessage?.({ data: JSON.stringify({ setupComplete: {} }) }));
+    }
+    close() { this.readyState = 3; }
+  }
+  globalThis.WebSocket = FlakyWebSocket;
+
+  try {
+    const emotions = new EmotionDirector();
+    let lastTelemetry = null;
+    const host = {
+      async invokeAction(action, input) {
+        if (action === "voice_capabilities") {
+          return {
+            recommendedTrack: "realtime",
+            providers: [
+              { provider: "google", authState: "ready", realtime: true, tts: false, stt: true },
+              { provider: "google-vertex", authState: "ready", realtime: true, tts: false, stt: true },
+            ],
+          };
+        }
+        if (action === "voice_mint_realtime") {
+          attemptedProviders.push(input.provider ?? "auto");
+          if (attemptedProviders.length === 1) {
+            return {
+              provider: "google",
+              transport: "websocket",
+              url: "ws://127.0.0.1:4567/api/hosted-voice/realtime",
+              token: "first_fail",
+              authQueryParam: "ticket",
+              model: "models/gemini-3.1-flash-live-preview",
+              expiresAt: new Date(Date.now() + 60_000).toISOString(),
+            };
+          }
+          return {
+            provider: "google-vertex",
+            transport: "websocket",
+            url: "ws://127.0.0.1:4567/api/hosted-voice/realtime",
+            token: "second_ok",
+            authQueryParam: "ticket",
+            model: "publishers/google/models/gemini-live-2.5-flash-native-audio",
+            expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          };
+        }
+        throw new Error(`Unexpected action ${action}`);
+      },
+      async sendMessage() {},
+    };
+    const voice = new CompanionVoiceController(
+      host,
+      emotions,
+      normalizeCompanionConfig({ voiceTrack: "auto" }),
+      () => {},
+      (t) => { lastTelemetry = t; },
+    );
+    voice.ensureAudioGraph = async () => {};
+    await voice.startCall();
+    assert.deepEqual(attemptedProviders, ["google", "google-vertex"]);
+    assert.equal(lastTelemetry?.activeTrack, "realtime");
+    voice.stopCall();
+    emotions.dispose();
+  } finally {
+    globalThis.WebSocket = origWs;
+  }
+});
+
+test("CompanionVoiceController Track B waits 800ms before end-of-utterance and prefetches TTS clauses concurrently in order", async () => {
+  const emotions = new EmotionDirector();
+  let transcribeCalls = 0;
+  let inFlightTts = 0;
+  let maxConcurrentTts = 0;
+  const playedClauses = [];
+  const pendingResolvers = [];
+
+  const host = {
+    async invokeAction(action, input) {
+      if (action === "voice_capabilities") {
+        return { recommendedTrack: "streaming", providers: [{ provider: "google-cloud-tts", authState: "ready", realtime: false, tts: true, stt: false }] };
+      }
+      if (action === "voice_transcribe") {
+        transcribeCalls++;
+        return { provider: "google", text: "测试不断句", elapsedMs: 120 };
+      }
+      if (action === "voice_synthesize") {
+        inFlightTts++;
+        maxConcurrentTts = Math.max(maxConcurrentTts, inFlightTts);
+        return await new Promise((resolve) => {
+          pendingResolvers.push(() => {
+            inFlightTts--;
+            resolve({
+              provider: "google-cloud-tts",
+              mimeType: "audio/pcm;rate=24000",
+              sampleRateHz: 24000,
+              audioBase64: Buffer.from(new Int16Array([100, 200]).buffer).toString("base64"),
+              elapsedMs: 50,
+            });
+          });
+        });
+      }
+      throw new Error(`Unexpected action ${action}`);
+    },
+    async sendMessage() {},
+  };
+
+  const voice = new CompanionVoiceController(
+    host,
+    emotions,
+    normalizeCompanionConfig({ voiceTrack: "streaming" }),
+    () => {},
+    () => {},
+  );
+  voice.ensureAudioGraph = async () => {};
+  voice.playbackNode = {
+    port: {
+      postMessage(msg) {
+        if (msg.type === "push") playedClauses.push(emotions.snapshot().caption);
+      },
+    },
+  };
+
+  await voice.startCall();
+
+  // Speak 10 frames (200ms), then pause 20 frames (400ms) -> MUST NOT trigger premature cutoff!
+  const speechFrame = new Int16Array(320).fill(600);
+  const silentFrame = new Int16Array(320);
+  for (let i = 0; i < 10; i++) voice.onCaptureFrame(speechFrame, 0.02);
+  for (let i = 0; i < 20; i++) voice.onCaptureFrame(silentFrame, 0.001);
+  assert.equal(transcribeCalls, 0, "400ms breath pause must not cut off utterance");
+
+  // Continue trailing silence past 800ms (another 22 frames -> total 42 frames = 840ms) -> triggers transcribe
+  for (let i = 0; i < 22; i++) voice.onCaptureFrame(silentFrame, 0.001);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(transcribeCalls, 1, "840ms silence should finalize utterance");
+
+  // Enqueue two clauses: both synthesize requests should start concurrently, while playback stays ordered
+  voice.enqueueSpeak("第一句，");
+  voice.enqueueSpeak("第二句。");
+  assert.equal(pendingResolvers.length, 2, "both TTS synthesis requests should prefetch concurrently");
+  assert.equal(maxConcurrentTts, 2);
+
+  // Resolve second clause BEFORE first clause — playback MUST still wait for first clause first!
+  pendingResolvers[1]();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(playedClauses, [], "second clause must wait for first clause playback order");
+  pendingResolvers[0]();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(playedClauses, ["第一句，", "第二句。"]);
+
+  voice.stopCall();
+  emotions.dispose();
 });
 
 test("classifyVoiceErrorCaption distinguishes billing/spend-cap exhaustion from generic STT failure", () => {

@@ -1,23 +1,40 @@
 /**
+ * Extracts only the newly appended suffix from two consecutive cumulative or
+ * fixed-length sliding-window previews (e.g. 200-char trailing slices).
+ */
+export function extractSlidingDelta(prev: string, next: string): string {
+  if (!next || next === prev) return "";
+  if (!prev) return next;
+  if (next.startsWith(prev)) return next.slice(prev.length);
+  const maxOverlap = Math.min(prev.length, next.length);
+  for (let len = maxOverlap; len >= 1; len--) {
+    if (prev.endsWith(next.slice(0, len))) {
+      return next.slice(len);
+    }
+  }
+  return next;
+}
+
+/**
  * Incremental clause splitter for Track B streaming TTS.
  * Emits speakable clauses immediately upon Chinese/English sentence boundaries so TTS
  * starts on the first short clause instead of waiting for full LLM completion.
  */
 export class StreamingClauseSplitter {
-  private consumedLength = 0;
+  private lastPreview = "";
   private buffer = "";
 
   reset(): void {
-    this.consumedLength = 0;
+    this.lastPreview = "";
     this.buffer = "";
   }
 
-  /** Accepts cumulative assistant preview text or incremental deltas and returns any newly ready clauses. */
+  /** Accepts cumulative assistant preview text or sliding 200-char windows and returns newly ready clauses. */
   pushCumulative(fullText: string): string[] {
-    if (!fullText || fullText.length <= this.consumedLength) return [];
-    const delta = fullText.slice(this.consumedLength);
-    this.consumedLength = fullText.length;
-    return this.pushDelta(delta);
+    if (!fullText) return [];
+    const delta = extractSlidingDelta(this.lastPreview, fullText);
+    this.lastPreview = fullText;
+    return delta ? this.pushDelta(delta) : [];
   }
 
   pushDelta(delta: string): string[] {
