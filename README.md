@@ -10,6 +10,8 @@ Pi 扩展与 pi-webapp 浏览器 UI 的 pnpm 工作区。已包含的包：
 - [`@chengzhiyi/pi-sheets`](packages/sheets/README.md)：托管 v2 本地电子表格插件（基于 Apache-2.0 Univer Core，支持 `.xlsx`/`.csv`/`.pisheet`、实时公式与手改单元格锁）。
 - [`@chengzhiyi/pi-3d`](packages/3d/README.md)：托管 v2 本地 Web 3D 交互舞台插件（基于 MIT Three.js，支持空白画布自由共创、拖入 `.glb/.gltf/.obj/.stl`、GLB 内置动画与子部件操控、点击交互开关、人机防覆盖锁、抗共面闪烁，以及高清 PNG / 确定性 MP4 视频导出对接 `pi-video`）。
 - [`@chengzhiyi/pi-docs`](packages/docs/README.md)：托管 v2 协作 Markdown 文档工作台插件（基于 BlockNote / Tiptap / ProseMirror 全离线同源打包，支持单列专注纸面画布、模板首页、无损 YAML Frontmatter/H1/Callout 往返、绑定工作区 `.md`/`.pidoc` 静默自动保存与磁盘冲突恢复、实时悬浮 `π` 球选区上下文、划词 AI 改写/批注与红绿审阅修订）。
+- [`@chengzhiyi/pi-companion`](packages/companion/README.md)：托管 v2 角色无关 3D 语音搭档插件（基于 MIT Three.js 全离线同源打包，支持自定义 `.vrm` / `.glb` + `avatar.json` 形象包、桌面透明悬浮窗与页内浮窗、`Alt+Space` 唤起、复用宿主 `voice.broker` 的低延迟实时语音与自动重连/流式回退，以及基于 `session.events` 的情绪与口型同步）。
+- [`@chengzhiyi/pi-canvas`](packages/canvas/README.md)：托管 v2 本地无限画布与四闸门故事板审片台插件（私有研发中，兼容 Obsidian `.canvas`，支持多模态卡片与人类锁定防覆盖）。
 
 要求 Node.js 22.19+、pnpm 10.18.1。联合开发使用相邻目录中的 `pi-webapp`。
 根项目保持私有；协议包和计划插件通过 GitHub Actions 独立发布到 npm。
