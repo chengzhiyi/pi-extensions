@@ -29,8 +29,8 @@ interface DesktopOverlayApi {
 const desktopOverlay = (window as unknown as { piDesktopOverlay?: DesktopOverlayApi }).piDesktopOverlay;
 
 const SIZE_ORDER: readonly CompanionOverlaySize[] = ["mini", "compact", "standard"];
-const POPOVER_MIN_WIDTH = 260;
-const POPOVER_MIN_HEIGHT = 344;
+const POPOVER_MIN_WIDTH = 264;
+const POPOVER_MIN_HEIGHT = 356;
 
 interface AvatarListPayload {
   avatars: Array<{ path: string; format: "glb" | "vrm" | "manifest"; size: number }>;
@@ -67,13 +67,13 @@ const ICON_MIC_OFF = [
   "M9 9v3a3 3 0 0 0 5.12 2.12",
   "M12 19v3",
 ];
+// Crisp horizontal downward handset (universal hang-up silhouette, clearly legible at 12-13px)
 const ICON_PHONE_OFF = [
-  "M10.7 5.1c.9-.1 1.8-.1 2.6 0",
-  "M3 3l18 18",
-  "M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1",
-  "M5.1 9.8A19.8 19.8 0 0 1 2 4.2 2 2 0 0 1 4 2h3l1.5 4-2.2 1.8",
+  "M3 14.5c2.5-2.6 5.6-4 9-4s6.5 1.4 9 4",
+  "M3 14.5l1.5 2a1.4 1.4 0 0 0 2 .2l1.8-1.3c.4-.3.5-.8.3-1.3",
+  "M21 14.5l-1.5 2a1.4 1.4 0 0 1-2 .2l-1.8-1.3c-.4-.3-.5-.8-.3-1.3",
 ];
-const ICON_STOP = ["M6 6h12v12H6z"];
+const ICON_STOP = ["M8.5 7.5h7a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1Z"];
 const ICON_SETTINGS = [
   "M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z",
   "M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z",
@@ -122,7 +122,9 @@ async function bootstrap(): Promise<void> {
   let engine: CompanionAvatarEngine;
   let voice: CompanionVoiceController;
 
+  const captionSlotEl = document.createElement("div");
   const captionEl = document.createElement("div");
+  const captionTextEl = document.createElement("span");
   const avatarSelectEl = document.createElement("select");
   const fileInput = document.createElement("input");
   fileInput.type = "file";
@@ -132,7 +134,6 @@ async function bootstrap(): Promise<void> {
   let micBtn: HTMLButtonElement | null = null;
   let muteBtn: HTMLButtonElement | null = null;
   let stopBtn: HTMLButtonElement | null = null;
-  let sizeBtn: HTMLButtonElement | null = null;
   let settingsBtn: HTMLButtonElement | null = null;
   let mainBtn: HTMLButtonElement | null = null;
   let hideBtn: HTMLButtonElement | null = null;
@@ -197,13 +198,8 @@ async function bootstrap(): Promise<void> {
 
   const applyOverlaySize = (size: CompanionOverlaySize, persist: boolean) => {
     config = { ...config, overlaySize: size };
-    const dims = OVERLAY_SIZE_DIMENSIONS[size];
     if (isOverlay) {
       syncOverlayBounds();
-    }
-    if (sizeBtn) {
-      sizeBtn.textContent = dims.label;
-      sizeBtn.title = `大小：${dims.label}（点击切换，或 Ctrl/⌘ + 滚轮缩放）`;
     }
     for (const [sz, btn] of sizeSegButtons) {
       btn.classList.toggle("active", sz === size);
@@ -262,11 +258,12 @@ async function bootstrap(): Promise<void> {
       muteBtn.classList.toggle("hidden", !voice?.isActive);
       const muted = Boolean(voice?.isMuted);
       setButtonIcon(muteBtn, muted ? ICON_MIC_OFF : ICON_MIC);
-      muteBtn.classList.toggle("active", muted);
+      muteBtn.classList.toggle("muted", muted);
       muteBtn.title = muted ? "取消静音" : "临时静音";
     }
     if (stopBtn && isOverlay) {
       stopBtn.classList.toggle("hidden", !voice?.isSpeaking);
+      stopBtn.classList.toggle("speaking-stop", Boolean(voice?.isSpeaking));
     }
     if (liveWaveEl) {
       liveWaveEl.classList.toggle("visible", Boolean(voice?.isActive));
@@ -318,7 +315,11 @@ async function bootstrap(): Promise<void> {
     shell.className = "overlay-shell";
     overlayShellEl = shell;
     canvas.className = "overlay-canvas";
+    captionSlotEl.className = "overlay-caption-slot";
     captionEl.className = "overlay-caption";
+    captionTextEl.className = "overlay-caption-text";
+    captionEl.append(captionTextEl);
+    captionSlotEl.append(captionEl);
     captionEl.onclick = () => {
       if (captionEl.classList.contains("actionable")) {
         if (isDesktopMode) focusMainWindow();
@@ -411,21 +412,11 @@ async function bootstrap(): Promise<void> {
     setButtonIcon(stopBtn, ICON_STOP);
     stopBtn.title = "立即打断";
 
-    sizeBtn = document.createElement("button");
-    sizeBtn.type = "button";
-    sizeBtn.className = "dock-btn";
-    sizeBtn.textContent = OVERLAY_SIZE_DIMENSIONS[config.overlaySize].label;
-    sizeBtn.title = "切换大小（小 / 中 / 大）";
-    sizeBtn.onclick = (ev) => {
-      ev.stopPropagation();
-      stepOverlaySize(1);
-    };
-
     settingsBtn = document.createElement("button");
     settingsBtn.type = "button";
     settingsBtn.className = "dock-btn";
     setButtonIcon(settingsBtn, ICON_SETTINGS);
-    settingsBtn.title = "更换形象与轻量设置";
+    settingsBtn.title = "更换形象、调整大小与语音状态";
     settingsBtn.onclick = (ev) => {
       ev.stopPropagation();
       setPopoverOpen(!popoverOpen);
@@ -454,8 +445,12 @@ async function bootstrap(): Promise<void> {
       else void hostBridge.desktopOverlayHide();
     };
 
-    dock.append(micBtn, muteBtn, stopBtn, sizeBtn, settingsBtn, mainBtn, hideBtn);
-    shell.append(canvas, popover, captionEl, liveWaveEl, dock);
+    const dockSep = document.createElement("span");
+    dockSep.className = "dock-sep";
+    dockSep.setAttribute("aria-hidden", "true");
+
+    dock.append(micBtn, muteBtn, stopBtn, dockSep, settingsBtn, mainBtn, hideBtn);
+    shell.append(canvas, popover, captionSlotEl, liveWaveEl, dock);
     root.append(shell);
 
     const initDims = OVERLAY_SIZE_DIMENSIONS[config.overlaySize];
@@ -732,7 +727,7 @@ async function bootstrap(): Promise<void> {
   emotions.subscribe((snap) => {
     engine.setEmotion(snap.emotion);
     engine.setTargetFps(snap.targetFps);
-    captionEl.textContent = snap.caption;
+    captionTextEl.textContent = snap.caption;
     if (isOverlay) {
       captionEl.classList.toggle("visible", Boolean(snap.caption));
       captionEl.classList.toggle("actionable", snap.actionable);
