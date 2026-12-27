@@ -60,7 +60,7 @@ You can build and publish standalone `pi-webapp` plugins in your own repository 
 2. Choose a frontend mode:
    - **Iframe mode** (`frontend.mode: "iframe"`): ship a self-contained web app under `./dist/` for rich interactive canvases, editors, or 3D stages.
    - **Declarative UI mode** (`frontend.mode: "declarative"`): return `HostedDeclarativeView` JSON from action `"ui.render"` using native host UI primitives, with zero frontend build step.
-3. Add `"pi-webapp-plugin"` to `package.json#keywords` if you want your published npm package to be discoverable from **Plugins → Discover**.
+3. Add `"pi-webapp-plugin"` (plus optional category keywords such as `design`, `docs`, `3d`, `video`, `devdata`) to `package.json#keywords` and declare `piWebapp.display` + `piWebapp.contribution`. `.github/workflows/update-plugin-catalog.yml` runs `scripts/build-plugin-catalog.mjs` every 6 hours to index verified npm packages into `catalog.json` on the `catalog` branch for **Plugins → Discover** without requiring a PR to `pi-webapp`.
 
 See [`@chengzhiyi/pi-web-protocol`](packages/protocol/README.md) for the full Hosted v2 and Web v1 contract, and [`packages/excalidraw/FRONTEND.md`](packages/excalidraw/FRONTEND.md) for iframe handshake and lifecycle details.
 

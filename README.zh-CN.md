@@ -60,7 +60,7 @@ pi install npm:@chengzhiyi/pi-plan-mode
 2. 选择前端模式：
    - **Iframe 模式**（`frontend.mode: "iframe"`）：在 `./dist/` 下随包打包独立前端应用，适合画布、编辑器或 3D 舞台等复杂交互界面。
    - **声明式 UI 模式**（`frontend.mode: "declarative"`）：无需前端构建，由动作 `"ui.render"` 返回 `HostedDeclarativeView` JSON，直接调用宿主原生 UI 组件渲染。
-3. 如希望发布到 npm 后可被 **插件 → 发现** 检索，在 `package.json#keywords` 中添加 `"pi-webapp-plugin"`。
+3. 在 `package.json#keywords` 中添加 `"pi-webapp-plugin"`（可补充 `design` / `docs` / `3d` / `video` / `devdata` 等分类词）并完善 `piWebapp.display` 与 `piWebapp.contribution`。`.github/workflows/update-plugin-catalog.yml` 每 6 小时运行 `scripts/build-plugin-catalog.mjs`，将校验通过的 npm 插件索引为 `catalog` 分支的 `catalog.json`，无需向 `pi-webapp` 提 PR 即可出现在 **插件 → 发现** 中。
 
 完整协议契约见 [`@chengzhiyi/pi-web-protocol`](packages/protocol/README.md)，iframe 握手与生命周期细节见 [`packages/excalidraw/FRONTEND.md`](packages/excalidraw/FRONTEND.md)。
 
