@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { normalizeCompanionConfig } from "../src/contract/types.ts";
+import { normalizeCompanionConfig, OVERLAY_SIZE_DIMENSIONS } from "../src/contract/types.ts";
 import { EmotionDirector } from "../src/frame/emotion-director.ts";
-import { AdaptiveEnergyVad, CompanionVoiceController, classifyVoiceErrorCaption } from "../src/frame/voice-controller.ts";
+import { AdaptiveEnergyVad, CompanionVoiceController, classifyVoiceErrorCaption, stripMarkdownForSpeech } from "../src/frame/voice-controller.ts";
 
 test("AdaptiveEnergyVad detects normal desktop speech around 0.012 RMS and adapts to ambient floor", () => {
   const vad = new AdaptiveEnergyVad();
@@ -97,15 +97,19 @@ test("CompanionVoiceController uses native server-side VAD, streams continuous P
     assert.deepEqual(setupMsg.outputAudioTranscription, {});
     assert.equal(setupMsg.realtimeInputConfig?.automaticActivityDetection?.disabled, false, "native server-side VAD must be enabled");
     assert.equal(setupMsg.realtimeInputConfig?.activityHandling, "START_OF_ACTIVITY_INTERRUPTS");
-    assert.match(emotions.snapshot().caption, /实时通话/);
+    assert.match(emotions.snapshot().caption, /已接通/);
 
-    // Continuous PCM streaming: both speech and natural pauses stream audio directly, never manual activityStart/activityEnd
-    voice.onCaptureFrame(frame, 0.014);
-    assert.equal(emotions.snapshot().caption, "正在听你说…");
+    // Brief single-frame ambient bump still streams PCM to server without flickering UI caption
+    voice.onCaptureFrame(frame, 0.013);
+    assert.match(emotions.snapshot().caption, /已接通/, "single low-energy bump must not flicker caption");
+
+    // Sustained clear speech updates caption cleanly & streams continuous PCM without client activityStart/activityEnd
+    for (let i = 0; i < 3; i++) voice.onCaptureFrame(frame, 0.024);
+    assert.equal(emotions.snapshot().caption, "听你说…");
     const silent = new Int16Array(320);
     for (let i = 0; i < 16; i++) voice.onCaptureFrame(silent, 0.001);
     assert.equal(sent.some((m) => m.realtimeInput?.activityStart || m.realtimeInput?.activityEnd), false, "must not send brittle client activityStart/activityEnd");
-    assert.ok(sent.filter((m) => m.realtimeInput?.audio?.data).length >= 17, "must stream continuous PCM frames");
+    assert.ok(sent.filter((m) => m.realtimeInput?.audio?.data).length >= 20, "must stream continuous PCM frames");
 
     // Server outputTranscription + audio chunk updates caption & speaking state
     await wsInstance.onmessage({ data: JSON.stringify({ serverContent: { outputTranscription: { text: "你好，我在！" } } }) });
@@ -119,24 +123,66 @@ test("CompanionVoiceController uses native server-side VAD, streams continuous P
     assert.equal(voice.isSpeaking, false, "strong user speech should trigger instant local barge-in");
     assert.equal(sent.filter((m) => m.realtimeInput?.audio?.data).length, audioCountBeforeBargeIn + 4, "barge-in audio frames must still stream to realtime WS");
 
-    // Dual-brain handoff: toolCall -> Pi Agent -> sessionActivity idle relays result back to live call
+    // Dual-brain handoff: quick query appends concise-answer guidance, preserves progress caption over ambient noise,
+    // strips markdown, and relays completion via realtimeInput.text (compatible with active realtimeInput.audio stream)
     await wsInstance.onmessage({
       data: JSON.stringify({
-        toolCall: { functionCalls: [{ id: "fc-1", name: "dispatch_to_agent", args: { instruction: "修改表格A1为100" } }] },
+        toolCall: { functionCalls: [{ id: "fc-1", name: "dispatch_to_agent", args: { instruction: "查看当前磁盘剩余空间", mode: "quick" } }] },
       }),
     });
-    assert.deepEqual(dispatched, ["修改表格A1为100"]);
-    voice.onSessionActivity({ seq: 1, ts: Date.now(), sessionId: "s1", type: "assistant_delta", textPreview: "已经把表格 A1 改成了 100。" });
-    voice.onSessionActivity({ seq: 2, ts: Date.now(), sessionId: "s1", type: "idle" });
-    const completionPush = sent.find((m) => m.clientContent?.turns?.[0]?.parts?.[0]?.text?.includes("已经把表格 A1 改成了 100"));
-    assert.ok(completionPush, "completed background dispatch must be relayed back into active realtime call");
-    assert.equal(completionPush.clientContent.turnComplete, true);
+    assert.equal(dispatched.length, 1);
+    assert.match(dispatched[0], /查看当前磁盘剩余空间/);
+    assert.match(dispatched[0], /语音速答/);
+
+    emotions.onSessionActivity({ seq: 1, ts: Date.now(), sessionId: "s1", type: "tool_start", toolName: "bash" });
+    voice.onSessionActivity({ seq: 1, ts: Date.now(), sessionId: "s1", type: "tool_start", toolName: "bash" });
+    // Ambient noise during background tool execution must NOT stomp progress caption back to "听你说…"
+    for (let i = 0; i < 4; i++) voice.onCaptureFrame(frame, 0.015);
+    assert.match(emotions.snapshot().caption, /bash/);
+
+    voice.onSessionActivity({ seq: 2, ts: Date.now(), sessionId: "s1", type: "assistant_delta", textPreview: "### 📊 磁盘概览\n* **剩余**：**58.9 GB**" });
+    voice.onSessionActivity({ seq: 3, ts: Date.now(), sessionId: "s1", type: "idle" });
+    const completionPush = sent.find((m) => typeof m.realtimeInput?.text === "string" && m.realtimeInput.text.includes("58.9 GB"));
+    assert.ok(completionPush, "completed background dispatch must be relayed via realtimeInput.text");
+    assert.doesNotMatch(completionPush.realtimeInput.text, /###|\*\*/);
+
+    // Task mode dispatches full instruction verbatim without quick-answer suffix
+    await wsInstance.onmessage({
+      data: JSON.stringify({
+        toolCall: { functionCalls: [{ id: "fc-2", name: "dispatch_to_agent", args: { instruction: "重构整个导出模块并补单测", mode: "task" } }] },
+      }),
+    });
+    assert.equal(dispatched[1], "重构整个导出模块并补单测");
+
+    // In-call mute pauses outbound PCM frames and notifies mic level = 0
+    const audioBeforeMute = sent.filter((m) => m.realtimeInput?.audio?.data).length;
+    voice.setMuted(true);
+    assert.equal(voice.isMuted, true);
+    assert.equal(emotions.snapshot().caption, "已静音");
+    voice.onCaptureFrame(frame, 0.05);
+    assert.equal(sent.filter((m) => m.realtimeInput?.audio?.data).length, audioBeforeMute, "muted call must not transmit PCM frames");
+    voice.setMuted(false);
+    assert.equal(voice.isMuted, false);
+    voice.onCaptureFrame(frame, 0.05);
+    assert.equal(sent.filter((m) => m.realtimeInput?.audio?.data).length, audioBeforeMute + 1, "unmuted call resumes PCM frames");
+
+    // generationComplete also cleanly resets realtime input transcript
+    await wsInstance.onmessage({ data: JSON.stringify({ serverContent: { inputTranscription: { text: "测试" } } }) });
+    await wsInstance.onmessage({ data: JSON.stringify({ serverContent: { generationComplete: true } }) });
 
     voice.stopCall();
     emotions.dispose();
   } finally {
     globalThis.WebSocket = origWs;
   }
+});
+
+test("stripMarkdownForSpeech cleans headings/bold/bullets and mini overlay fits single-line cues", () => {
+  assert.equal(
+    stripMarkdownForSpeech("### 📊 磁盘空间概览\n* **总容量**：`494.4 GB`\n- **剩余**：58.9 GB"),
+    "磁盘空间概览 总容量：494.4 GB 剩余：58.9 GB",
+  );
+  assert.ok(OVERLAY_SIZE_DIMENSIONS.mini.width >= 152, "mini width must prevent orphan Chinese character wrapping and dock overflow");
 });
 
 test("CompanionVoiceController fails over to backup realtime provider when first realtime WS fails", async () => {
