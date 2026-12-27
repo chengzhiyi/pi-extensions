@@ -147,6 +147,13 @@ export class CompanionVoiceController {
   private preRollFrames: Int16Array[] = [];
   private active = false;
   private connecting = false;
+  private reconnecting = false;
+  private reconnectAttempts = 0;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private thinkingTimer: ReturnType<typeof setTimeout> | null = null;
+  private sessionResumptionHandle: string | null = null;
+  reconnectBaseDelayMs = 400;
+  realtimeResponseTimeoutMs = 5500;
   private speaking = false;
   private muted = false;
   private vadSpeechFrames = 0;
@@ -213,6 +220,7 @@ export class CompanionVoiceController {
   }
 
   setMuted(muted: boolean): void {
+    this.clearThinkingTimer();
     this.muted = muted;
     this.config = { ...this.config, muted };
     this.uiSpeechFrames = 0;
@@ -235,6 +243,7 @@ export class CompanionVoiceController {
   }
 
   private resetTurnState(): void {
+    this.clearThinkingTimer();
     this.recordedFrames = [];
     this.preRollFrames = [];
     this.vadSpeechFrames = 0;
@@ -251,7 +260,17 @@ export class CompanionVoiceController {
       this.audioCtx = new AudioContext({ sampleRate: 24000 });
       await this.audioCtx.audioWorklet.addModule("./audio-worklet.js");
     }
-    if (this.audioCtx.state === "suspended") await this.audioCtx.resume();
+    const tryResumeAudio = async () => {
+      if (!this.audioCtx || this.audioCtx.state !== "suspended") return;
+      await Promise.race([
+        this.audioCtx.resume().catch(() => {}),
+        new Promise<void>((r) => {
+          const t = setTimeout(r, 1500);
+          (t as { unref?: () => void }).unref?.();
+        }),
+      ]);
+    };
+    await tryResumeAudio();
     if (!this.playbackNode) {
       this.playbackNode = new AudioWorkletNode(this.audioCtx, "companion-playback-processor");
       this.playbackNode.connect(this.audioCtx.destination);
@@ -280,6 +299,8 @@ export class CompanionVoiceController {
       },
       video: false,
     });
+    // Granting getUserMedia unlocks audio playback if AudioContext was still suspended.
+    if (this.audioCtx.state === "suspended") void this.audioCtx.resume().catch(() => {});
     const source = this.audioCtx.createMediaStreamSource(this.mediaStream);
     this.captureNode = new AudioWorkletNode(this.audioCtx, "companion-capture-processor");
     // Connect through a zero-gain sink so all Chromium/Electron versions keep pulling capture frames.
@@ -298,6 +319,7 @@ export class CompanionVoiceController {
 
   /** Instant <10ms barge-in: flushes AudioWorklet RingBuffer & cancels browser speechSynthesis immediately. */
   bargeIn(): void {
+    this.clearThinkingTimer();
     const t0 = performance.now();
     this.ttsGeneration++;
     this.playbackNode?.port.postMessage({ type: "flush" });
@@ -312,9 +334,139 @@ export class CompanionVoiceController {
     if (this.active) this.emotions.setVoiceState("listening", "你说，我在听…");
   }
 
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  private clearThinkingTimer(): void {
+    if (this.thinkingTimer) {
+      clearTimeout(this.thinkingTimer);
+      this.thinkingTimer = null;
+    }
+  }
+
+  private armRealtimeResponseWatchdog(seq: number): void {
+    this.clearThinkingTimer();
+    if (this.realtimeResponseTimeoutMs <= 0) return;
+    this.thinkingTimer = setTimeout(() => {
+      this.thinkingTimer = null;
+      if (!this.active || this.callSeq !== seq || this.speaking || this.reconnecting || this.muted || this.pendingAgentDispatches > 0) {
+        return;
+      }
+      if (!this.realtimeWs || this.realtimeWs.readyState !== WebSocket.OPEN) {
+        this.scheduleRealtimeReconnect(seq, "response timeout");
+        return;
+      }
+      this.emotions.setVoiceState("listening", "没听清，可以再说一遍吗？");
+    }, this.realtimeResponseTimeoutMs);
+    (this.thinkingTimer as { unref?: () => void }).unref?.();
+  }
+
+  private async tryConnectRealtime(
+    seq: number,
+    caps: HostedVoiceCapabilitiesResult | null,
+  ): Promise<{ connected: boolean; lastError: string | null }> {
+    const pinned = this.config.preferredProvider === "google"
+      || this.config.preferredProvider === "google-vertex"
+      || this.config.preferredProvider === "openai"
+      ? this.config.preferredProvider
+      : null;
+    const readyRealtimeProviders = pinned
+      ? [pinned]
+      : (caps?.providers ?? [])
+          .filter((p) => (p.provider === "google" || p.provider === "google-vertex" || p.provider === "openai") && p.authState === "ready" && p.realtime)
+          .map((p) => p.provider as "google" | "google-vertex" | "openai");
+    const candidates: Array<"google" | "google-vertex" | "openai" | undefined> = readyRealtimeProviders.length
+      ? readyRealtimeProviders
+      : [undefined];
+
+    let lastError: string | null = null;
+    for (const provider of candidates) {
+      if (!this.active || this.callSeq !== seq) {
+        return { connected: false, lastError };
+      }
+      try {
+        const ticket = await this.host.invokeAction<HostedVoiceRealtimeResult>("voice_mint_realtime", {
+          ...(provider ? { provider } : {}),
+          voice: this.voiceHint?.voice || this.config.preferredVoice,
+        });
+        if (!this.active || this.callSeq !== seq) {
+          return { connected: false, lastError };
+        }
+        if ((ticket.provider === "google" || ticket.provider === "google-vertex") && ticket.transport === "websocket") {
+          await this.connectGoogleRealtime(ticket, seq);
+          if (!this.active || this.callSeq !== seq) {
+            try { this.realtimeWs?.close(); } catch {}
+            this.realtimeWs = null;
+            return { connected: false, lastError };
+          }
+          return { connected: true, lastError: null };
+        }
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : String(err);
+        // Drop potentially expired resumption handle before trying fallback provider / next retry
+        this.sessionResumptionHandle = null;
+      }
+    }
+    return { connected: false, lastError };
+  }
+
+  private fallbackToStreamingAfterClose(reason: string): void {
+    this.clearReconnectTimer();
+    this.reconnecting = false;
+    this.resetTurnState();
+    this.emitTelemetry({ lastError: `实时通道已关闭 (${reason})，切回流式模式`, activeTrack: "streaming" });
+    if (this.active) {
+      this.emotions.setVoiceState(this.muted ? "idle" : "listening", this.muted ? "已静音" : "实时通道断开，已切回流式模式，请说话…");
+    }
+  }
+
+  private scheduleRealtimeReconnect(seq: number, reason: string): void {
+    if (!this.active || this.callSeq !== seq) return;
+    if (this.reconnectAttempts >= 3) {
+      this.fallbackToStreamingAfterClose(reason);
+      return;
+    }
+    this.clearReconnectTimer();
+    this.reconnectAttempts++;
+    this.reconnecting = true;
+    this.resetTurnState();
+    this.emotions.setVoiceState(this.muted ? "idle" : "listening", this.muted ? "已静音" : "语音重连中…");
+    const delayMs = Math.max(0, this.reconnectBaseDelayMs * this.reconnectAttempts);
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      if (!this.active || this.callSeq !== seq) return;
+      void this.tryConnectRealtime(seq, this.capabilities).then((result) => {
+        if (!this.active || this.callSeq !== seq) return;
+        if (result.connected) {
+          this.reconnecting = false;
+          this.reconnectAttempts = 0;
+          this.resetTurnState();
+          this.emitTelemetry({ activeTrack: "realtime", lastError: null });
+          this.emotions.setVoiceState(this.muted ? "idle" : "listening", this.muted ? "已静音" : "已重新接通，请说…");
+          return;
+        }
+        if (this.reconnectAttempts < 3) {
+          this.scheduleRealtimeReconnect(seq, result.lastError || reason);
+          return;
+        }
+        this.fallbackToStreamingAfterClose(result.lastError || reason);
+      });
+    }, delayMs);
+    (this.reconnectTimer as { unref?: () => void }).unref?.();
+  }
+
   async startCall(): Promise<void> {
-    if (this.active) return;
+    if (this.active || this.connecting) return;
+    this.clearReconnectTimer();
+    this.clearThinkingTimer();
     const seq = ++this.callSeq;
+    this.reconnectAttempts = 0;
+    this.reconnecting = false;
+    this.sessionResumptionHandle = null;
     this.emitTelemetry({ lastError: null });
     this.resetTurnState();
     this.connecting = true;
@@ -344,53 +496,19 @@ export class CompanionVoiceController {
 
     let realtimeFallbackReason: string | null = null;
     if (wantRealtime) {
-      const pinned = this.config.preferredProvider === "google"
-        || this.config.preferredProvider === "google-vertex"
-        || this.config.preferredProvider === "openai"
-        ? this.config.preferredProvider
-        : null;
-      const readyRealtimeProviders = pinned
-        ? [pinned]
-        : (caps?.providers ?? [])
-            .filter((p) => (p.provider === "google" || p.provider === "google-vertex" || p.provider === "openai") && p.authState === "ready" && p.realtime)
-            .map((p) => p.provider as "google" | "google-vertex" | "openai");
-      const candidates: Array<"google" | "google-vertex" | "openai" | undefined> = readyRealtimeProviders.length
-        ? readyRealtimeProviders
-        : [undefined];
-
-      for (const provider of candidates) {
-        if (!this.active || this.callSeq !== seq) {
-          this.connecting = false;
-          return;
-        }
-        try {
-          const ticket = await this.host.invokeAction<HostedVoiceRealtimeResult>("voice_mint_realtime", {
-            ...(provider ? { provider } : {}),
-            voice: this.voiceHint?.voice || this.config.preferredVoice,
-          });
-          if (!this.active || this.callSeq !== seq) {
-            this.connecting = false;
-            return;
-          }
-          if ((ticket.provider === "google" || ticket.provider === "google-vertex") && ticket.transport === "websocket") {
-            await this.connectGoogleRealtime(ticket);
-            if (!this.active || this.callSeq !== seq) {
-              try { this.realtimeWs?.close(); } catch {}
-              this.realtimeWs = null;
-              this.connecting = false;
-              return;
-            }
-            this.resetTurnState();
-            this.connecting = false;
-            this.emitTelemetry({ activeTrack: "realtime", lastError: null });
-            this.emotions.setVoiceState(this.muted ? "idle" : "listening", this.muted ? "已静音" : "已接通，请说…");
-            return;
-          }
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          realtimeFallbackReason = msg;
-        }
+      const result = await this.tryConnectRealtime(seq, caps);
+      if (!this.active || this.callSeq !== seq) {
+        this.connecting = false;
+        return;
       }
+      if (result.connected) {
+        this.resetTurnState();
+        this.connecting = false;
+        this.emitTelemetry({ activeTrack: "realtime", lastError: null });
+        this.emotions.setVoiceState(this.muted ? "idle" : "listening", this.muted ? "已静音" : "已接通，请说…");
+        return;
+      }
+      realtimeFallbackReason = result.lastError;
       if (realtimeFallbackReason) {
         this.emitTelemetry({ lastError: `实时通道不可用，已自动切至流式模式：${realtimeFallbackReason}` });
       }
@@ -412,8 +530,13 @@ export class CompanionVoiceController {
 
   stopCall(): void {
     this.callSeq++;
+    this.clearReconnectTimer();
+    this.clearThinkingTimer();
     this.active = false;
     this.connecting = false;
+    this.reconnecting = false;
+    this.reconnectAttempts = 0;
+    this.sessionResumptionHandle = null;
     this.streamingTurnActive = false;
     this.pendingAgentDispatches = 0;
     this.dispatchSummaryPrev = "";
@@ -437,7 +560,7 @@ export class CompanionVoiceController {
     this.emotions.setVoiceState("idle", "");
   }
 
-  private async connectGoogleRealtime(ticket: HostedVoiceRealtimeResult): Promise<void> {
+  private async connectGoogleRealtime(ticket: HostedVoiceRealtimeResult, seq: number): Promise<void> {
     const queryParam = ticket.authQueryParam ?? (ticket.provider === "google-vertex" ? "ticket" : "access_token");
     const ws = new WebSocket(`${ticket.url}?${queryParam}=${encodeURIComponent(ticket.token)}`);
     this.realtimeWs = ws;
@@ -459,6 +582,7 @@ export class CompanionVoiceController {
               thinkingConfig: { thinkingBudget: 0 },
               speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: this.voiceHint?.voice || this.config.preferredVoice || "Puck" } } },
             },
+            sessionResumption: this.sessionResumptionHandle ? { handle: this.sessionResumptionHandle } : {},
             inputAudioTranscription: {},
             outputAudioTranscription: {},
             realtimeInputConfig: {
@@ -495,6 +619,8 @@ export class CompanionVoiceController {
         const text = typeof ev.data === "string" ? ev.data : await (ev.data as Blob).text();
         const msg = JSON.parse(text) as {
           setupComplete?: boolean;
+          goAway?: { timeLeft?: string };
+          sessionResumptionUpdate?: { newHandle?: string; resumable?: boolean };
           toolCall?: { functionCalls?: Array<{ id: string; name: string; args?: { instruction?: string; mode?: "quick" | "task" } }> };
           serverContent?: {
             interrupted?: boolean;
@@ -513,12 +639,25 @@ export class CompanionVoiceController {
           }
           return;
         }
+        if (msg.sessionResumptionUpdate?.newHandle && msg.sessionResumptionUpdate.resumable !== false) {
+          this.sessionResumptionHandle = msg.sessionResumptionUpdate.newHandle;
+        }
+        if (msg.goAway) {
+          if (this.realtimeWs === ws) this.realtimeWs = null;
+          try { ws.close(); } catch {}
+          if (this.active && this.callSeq === seq && !this.reconnecting) {
+            this.scheduleRealtimeReconnect(seq, "goAway");
+          }
+          return;
+        }
         if (msg.serverContent?.interrupted) {
+          this.clearThinkingTimer();
           this.realtimeOutputText = "";
           this.bargeIn();
           return;
         }
         if (msg.toolCall?.functionCalls?.length) {
+          this.clearThinkingTimer();
           for (const fc of msg.toolCall.functionCalls) {
             if (fc.name === "dispatch_to_agent" && fc.args?.instruction) {
               this.pendingAgentDispatches++;
@@ -539,6 +678,7 @@ export class CompanionVoiceController {
           }
         }
         if (msg.serverContent?.inputTranscription?.text) {
+          this.clearThinkingTimer();
           if (this.realtimeOutputText) this.realtimeOutputText = "";
           this.realtimeInputText += msg.serverContent.inputTranscription.text;
           const heard = this.realtimeInputText.trim();
@@ -547,6 +687,7 @@ export class CompanionVoiceController {
           }
         }
         if (msg.serverContent?.outputTranscription?.text) {
+          this.clearThinkingTimer();
           this.realtimeInputText = "";
           this.realtimeOutputText += msg.serverContent.outputTranscription.text;
           const spoken = this.realtimeOutputText.trim();
@@ -557,6 +698,7 @@ export class CompanionVoiceController {
         const parts = msg.serverContent?.modelTurn?.parts ?? [];
         for (const p of parts) {
           if (p.inlineData?.data) {
+            this.clearThinkingTimer();
             if (!this.speaking && this.lastUserSpeechEndMs) {
               this.emitTelemetry({ lastTtfaMs: Math.round(performance.now() - this.lastUserSpeechEndMs) });
               this.lastUserSpeechEndMs = 0;
@@ -572,29 +714,31 @@ export class CompanionVoiceController {
           }
         }
         if (msg.serverContent?.turnComplete || msg.serverContent?.generationComplete) {
+          this.clearThinkingTimer();
           this.realtimeInputText = "";
         }
       };
       ws.onerror = () => { failSetup(new Error("Realtime WebSocket error")); };
       ws.onclose = (ev) => {
-        if (this.realtimeWs === ws) this.realtimeWs = null;
+        const wasCurrent = this.realtimeWs === ws;
+        if (wasCurrent) this.realtimeWs = null;
         if (!settled) {
           failSetup(new Error(`Realtime closed (${ev.code}${ev.reason ? `: ${ev.reason}` : ""})`));
           return;
         }
-        if (ev.code === 1008 || ev.code === 1011) {
-          this.resetTurnState();
-          this.emitTelemetry({ lastError: `实时通道已关闭 (${ev.reason || ev.code})，切回流式模式`, activeTrack: "streaming" });
-          if (this.active) {
-            this.emotions.setVoiceState("listening", "实时通道断开，已切回流式模式，请说话…");
-          }
+        if (!wasCurrent || !this.active || this.callSeq !== seq || this.reconnecting) return;
+        const reason = ev.reason || String(ev.code);
+        if (ev.code === 1008) {
+          this.fallbackToStreamingAfterClose(reason);
+          return;
         }
+        this.scheduleRealtimeReconnect(seq, reason);
       };
     });
   }
 
   private onCaptureFrame(pcm16: Int16Array, rms: number): void {
-    if (!this.active || this.connecting || this.muted) {
+    if (!this.active || this.connecting || this.reconnecting || this.muted) {
       this.onMicRms?.(0);
       return;
     }
@@ -605,9 +749,17 @@ export class CompanionVoiceController {
     // semantic VAD handles natural breath pauses and native interruption without client cutoffs.
     if (this.realtimeWs && this.realtimeWs.readyState === WebSocket.OPEN) {
       const bytes = new Uint8Array(pcm16.buffer, pcm16.byteOffset, pcm16.byteLength);
-      this.realtimeWs.send(JSON.stringify({
-        realtimeInput: { audio: { mimeType: "audio/pcm;rate=16000", data: bytesToBase64(bytes) } },
-      }));
+      try {
+        this.realtimeWs.send(JSON.stringify({
+          realtimeInput: { audio: { mimeType: "audio/pcm;rate=16000", data: bytesToBase64(bytes) } },
+        }));
+      } catch {
+        const broken = this.realtimeWs;
+        this.realtimeWs = null;
+        try { broken.close(); } catch {}
+        this.scheduleRealtimeReconnect(this.callSeq, "send error");
+        return;
+      }
 
       if (this.speaking) {
         // Conservative local barge-in flushes RingBuffer in <10ms while audio continues streaming to server
@@ -628,6 +780,7 @@ export class CompanionVoiceController {
       const uiRmsFloor = this.pendingAgentDispatches > 0 ? BARGE_IN_MIN_RMS : UI_SPEECH_CAPTION_RMS;
       const strongSpeech = isSpeech && rms >= uiRmsFloor;
       if (strongSpeech) {
+        this.clearThinkingTimer();
         this.uiSpeechFrames++;
         this.vadSilenceFrames = 0;
         if (this.vadSpeechFrames === 0 && this.uiSpeechFrames >= UI_SPEECH_CAPTION_FRAMES) {
@@ -648,6 +801,7 @@ export class CompanionVoiceController {
             const heard = this.realtimeInputText.trim();
             if (this.pendingAgentDispatches === 0) {
               this.emotions.setVoiceState("idle", heard ? `「${heard}」` : "思考中…");
+              this.armRealtimeResponseWatchdog(this.callSeq);
             }
           }
         }
