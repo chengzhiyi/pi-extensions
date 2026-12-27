@@ -29,8 +29,8 @@ const EMOTION_ACCENT: Record<CompanionEmotion, number> = {
   sleep: 0x64748b,
 };
 
-const DEFAULT_CAMERA_POS = new THREE.Vector3(0, 0.88, 3.25);
-const DEFAULT_CAMERA_LOOK = new THREE.Vector3(0, 0.78, 0);
+const DEFAULT_CAMERA_POS = new THREE.Vector3(0, 0.90, 3.80);
+const DEFAULT_CAMERA_LOOK = new THREE.Vector3(0, 0.82, 0);
 const CLIP_CROSSFADE_SEC = 0.25;
 
 interface BoundBone {
@@ -502,21 +502,23 @@ export class CompanionAvatarEngine {
     });
     const root = gltf.scene;
 
-    // Auto-normalize bounding box to ~1.42m height centered above ground with balanced breathing room for captions & halo
+    // Auto-normalize bounding box to ~1.34m height with clear top (caption) and bottom (dock) safe zones
     const box = new THREE.Box3().setFromObject(root);
     const size = new THREE.Vector3();
     const center = new THREE.Vector3();
     box.getSize(size);
     box.getCenter(center);
     const maxDim = Math.max(size.x, size.y, size.z, 0.01);
-    const normScale = (1.42 / maxDim) * (manifest?.scale ?? 1.0);
+    const normScale = (1.34 / maxDim) * (manifest?.scale ?? 1.0);
     root.scale.setScalar(normScale);
     const baseX = -center.x * normScale;
-    const baseY = -box.min.y * normScale + (manifest?.yOffset ?? 0.05);
+    const baseY = -box.min.y * normScale + (manifest?.yOffset ?? 0.08);
     const baseZ = -center.z * normScale;
     root.position.set(baseX, baseY, baseZ);
 
-    const camDist = manifest?.cameraDistance ?? DEFAULT_CAMERA_POS.z;
+    const camDist = manifest?.cameraDistance
+      ? Math.max(3.55, manifest.cameraDistance * 1.12)
+      : DEFAULT_CAMERA_POS.z;
     this.camera.position.set(0, DEFAULT_CAMERA_POS.y, camDist);
     this.camera.lookAt(DEFAULT_CAMERA_LOOK);
 

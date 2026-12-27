@@ -363,3 +363,263 @@ test("classifyVoiceErrorCaption distinguishes billing/spend-cap exhaustion from 
   assert.match(classifyVoiceErrorCaption("google-vertex billing credits are depleted"), /额度已达上限/);
   assert.equal(classifyVoiceErrorCaption("network timeout"), "语音识别不可用，请检查账号或改用文字输入");
 });
+
+test("CompanionVoiceController ignores re-entrant startCall while connecting and preserves the in-flight handshake", async () => {
+  let mintCalls = 0;
+  let resolveAudio;
+  const audioGate = new Promise((r) => { resolveAudio = r; });
+  const origWs = globalThis.WebSocket;
+  class OkWebSocket {
+    static OPEN = 1;
+    readyState = 1;
+    onopen = null;
+    onmessage = null;
+    onerror = null;
+    onclose = null;
+    constructor() { queueMicrotask(() => this.onopen?.()); }
+    send(data) {
+      const msg = JSON.parse(data);
+      if (msg.setup) queueMicrotask(() => this.onmessage?.({ data: JSON.stringify({ setupComplete: {} }) }));
+    }
+    close() { this.readyState = 3; }
+  }
+  globalThis.WebSocket = OkWebSocket;
+
+  try {
+    const emotions = new EmotionDirector();
+    const host = {
+      async invokeAction(action) {
+        if (action === "voice_capabilities") {
+          return { recommendedTrack: "realtime", providers: [{ provider: "google", authState: "ready", realtime: true, tts: false, stt: true }] };
+        }
+        if (action === "voice_mint_realtime") {
+          mintCalls++;
+          return {
+            provider: "google",
+            transport: "websocket",
+            url: "ws://127.0.0.1:4567/api/hosted-voice/realtime",
+            token: "ok",
+            authQueryParam: "ticket",
+            model: "models/gemini-3.1-flash-live-preview",
+            expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          };
+        }
+        throw new Error(`Unexpected action ${action}`);
+      },
+      async sendMessage() {},
+    };
+    const voice = new CompanionVoiceController(
+      host,
+      emotions,
+      normalizeCompanionConfig({ voiceTrack: "auto" }),
+      () => {},
+      () => {},
+    );
+    let ensureCalls = 0;
+    voice.ensureAudioGraph = async () => { ensureCalls++; await audioGate; };
+
+    const p1 = voice.startCall();
+    const p2 = voice.startCall();
+    resolveAudio();
+    await Promise.all([p1, p2]);
+
+    assert.equal(ensureCalls, 1, "second startCall while connecting must be ignored");
+    assert.equal(mintCalls, 1, "second startCall must not re-mint or cancel first call");
+    assert.equal(voice.isActive, true);
+    voice.stopCall();
+    emotions.dispose();
+  } finally {
+    globalThis.WebSocket = origWs;
+  }
+});
+
+test("CompanionVoiceController auto-reconnects realtime WS on idle/transient close without falling into Track B STT", async () => {
+  const sockets = [];
+  let mintCalls = 0;
+  let transcribeCalls = 0;
+  const origWs = globalThis.WebSocket;
+  class ReconnectableWebSocket {
+    static OPEN = 1;
+    readyState = 1;
+    onopen = null;
+    onmessage = null;
+    onerror = null;
+    onclose = null;
+    constructor(url) {
+      this.url = url;
+      sockets.push(this);
+      queueMicrotask(() => this.onopen?.());
+    }
+    send(data) {
+      const msg = JSON.parse(data);
+      if (msg.setup) queueMicrotask(() => this.onmessage?.({ data: JSON.stringify({ setupComplete: {} }) }));
+    }
+    close() { this.readyState = 3; }
+    simulateDrop(code, reason = "") {
+      this.readyState = 3;
+      this.onclose?.({ code, reason });
+    }
+  }
+  globalThis.WebSocket = ReconnectableWebSocket;
+
+  try {
+    const emotions = new EmotionDirector();
+    let lastTelemetry = null;
+    const host = {
+      async invokeAction(action) {
+        if (action === "voice_capabilities") {
+          return { recommendedTrack: "realtime", providers: [{ provider: "google", authState: "ready", realtime: true, tts: false, stt: true }] };
+        }
+        if (action === "voice_mint_realtime") {
+          mintCalls++;
+          return {
+            provider: "google",
+            transport: "websocket",
+            url: "ws://127.0.0.1:4567/api/hosted-voice/realtime",
+            token: `rt_${mintCalls}`,
+            authQueryParam: "ticket",
+            model: "models/gemini-3.1-flash-live-preview",
+            expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          };
+        }
+        if (action === "voice_transcribe") {
+          transcribeCalls++;
+          return { provider: "google", text: "should not run", elapsedMs: 10 };
+        }
+        throw new Error(`Unexpected action ${action}`);
+      },
+      async sendMessage() {},
+    };
+    const voice = new CompanionVoiceController(
+      host,
+      emotions,
+      normalizeCompanionConfig({ voiceTrack: "auto" }),
+      () => {},
+      (t) => { lastTelemetry = t; },
+    );
+    voice.ensureAudioGraph = async () => {};
+    voice.reconnectBaseDelayMs = 15;
+
+    await voice.startCall();
+    assert.equal(sockets.length, 1);
+    assert.equal(lastTelemetry?.activeTrack, "realtime");
+
+    // Simulate Gemini Live session idle/proxy drop (code 1000 or 1006)
+    sockets[0].simulateDrop(1006, "idle drop");
+    assert.match(emotions.snapshot().caption, /重连/);
+
+    // Speech frames arriving during the brief reconnect window must NOT trigger Track B STT
+    const speechFrame = new Int16Array(320).fill(700);
+    const silentFrame = new Int16Array(320);
+    for (let i = 0; i < 8; i++) voice.onCaptureFrame(speechFrame, 0.03);
+    for (let i = 0; i < 45; i++) voice.onCaptureFrame(silentFrame, 0.001);
+    assert.equal(transcribeCalls, 0, "must not fall into Track B STT while reconnecting realtime WS");
+
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(sockets.length, 2, "must automatically open a replacement realtime WS");
+    assert.equal(mintCalls, 2);
+    assert.equal(lastTelemetry?.activeTrack, "realtime");
+    assert.match(emotions.snapshot().caption, /重新接通|已接通/);
+
+    voice.stopCall();
+    emotions.dispose();
+  } finally {
+    globalThis.WebSocket = origWs;
+  }
+});
+
+test("CompanionVoiceController resumes session handle on proactive goAway and recovers when realtime thinking times out", async () => {
+  const sockets = [];
+  const setups = [];
+  let mintCalls = 0;
+  const origWs = globalThis.WebSocket;
+  class ResumableWebSocket {
+    static OPEN = 1;
+    readyState = 1;
+    onopen = null;
+    onmessage = null;
+    onerror = null;
+    onclose = null;
+    constructor(url) {
+      this.url = url;
+      sockets.push(this);
+      queueMicrotask(() => this.onopen?.());
+    }
+    send(data) {
+      const msg = JSON.parse(data);
+      if (msg.setup) {
+        setups.push(msg.setup);
+        queueMicrotask(() => this.onmessage?.({ data: JSON.stringify({ setupComplete: {} }) }));
+      }
+    }
+    close() {
+      if (this.readyState === 3) return;
+      this.readyState = 3;
+      this.onclose?.({ code: 1000, reason: "" });
+    }
+  }
+  globalThis.WebSocket = ResumableWebSocket;
+
+  try {
+    const emotions = new EmotionDirector();
+    const host = {
+      async invokeAction(action) {
+        if (action === "voice_capabilities") {
+          return { recommendedTrack: "realtime", providers: [{ provider: "google", authState: "ready", realtime: true, tts: false, stt: true }] };
+        }
+        if (action === "voice_mint_realtime") {
+          mintCalls++;
+          return {
+            provider: "google",
+            transport: "websocket",
+            url: "ws://127.0.0.1:4567/api/hosted-voice/realtime",
+            token: `rt_resume_${mintCalls}`,
+            authQueryParam: "ticket",
+            model: "models/gemini-3.1-flash-live-preview",
+            expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          };
+        }
+        throw new Error(`Unexpected action ${action}`);
+      },
+      async sendMessage() {},
+    };
+    const voice = new CompanionVoiceController(
+      host,
+      emotions,
+      normalizeCompanionConfig({ voiceTrack: "auto" }),
+      () => {},
+      () => {},
+    );
+    voice.ensureAudioGraph = async () => {};
+    voice.reconnectBaseDelayMs = 10;
+    voice.realtimeResponseTimeoutMs = 45;
+
+    await voice.startCall();
+    assert.equal(sockets.length, 1);
+    assert.deepEqual(setups[0]?.sessionResumption, {});
+
+    // Server issues resumption handle, then proactive goAway before closing
+    await sockets[0].onmessage({ data: JSON.stringify({ sessionResumptionUpdate: { newHandle: "handle-xyz-1", resumable: true } }) });
+    await sockets[0].onmessage({ data: JSON.stringify({ goAway: { timeLeft: "5s" } }) });
+
+    await new Promise((r) => setTimeout(r, 70));
+    assert.equal(sockets.length, 2, "proactive goAway must trigger reconnect");
+    assert.deepEqual(setups[1]?.sessionResumption, { handle: "handle-xyz-1" }, "reconnected setup must pass saved sessionResumption handle");
+
+    // Speak briefly then go silent: enters "思考中…", and if server never replies, surfaces retry hint
+    const speechFrame = new Int16Array(320).fill(700);
+    const silentFrame = new Int16Array(320);
+    for (let i = 0; i < 4; i++) voice.onCaptureFrame(speechFrame, 0.03);
+    for (let i = 0; i < 33; i++) voice.onCaptureFrame(silentFrame, 0.001);
+    assert.equal(emotions.snapshot().caption, "思考中…");
+
+    await new Promise((r) => setTimeout(r, 80));
+    assert.match(emotions.snapshot().caption, /没听清/, "silent thinking timeout must prompt user instead of hanging silently");
+    assert.equal(emotions.snapshot().emotion, "listening");
+
+    voice.stopCall();
+    emotions.dispose();
+  } finally {
+    globalThis.WebSocket = origWs;
+  }
+});

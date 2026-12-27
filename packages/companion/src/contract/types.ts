@@ -95,9 +95,9 @@ export interface AvatarPackManifest {
 export type CompanionOverlaySize = "mini" | "compact" | "standard";
 
 export const OVERLAY_SIZE_DIMENSIONS: Record<CompanionOverlaySize, { width: number; height: number; label: string }> = {
-  mini: { width: 156, height: 176, label: "小" },
-  compact: { width: 184, height: 216, label: "中" },
-  standard: { width: 236, height: 276, label: "大" },
+  mini: { width: 180, height: 218, label: "小" },
+  compact: { width: 214, height: 258, label: "中" },
+  standard: { width: 264, height: 314, label: "大" },
 };
 
 export interface CompanionConfig {

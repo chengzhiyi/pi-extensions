@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { createRuntime } from "../dist/runtime.js";
 import {
   COMPANION_EMOTIONS,
+  OVERLAY_SIZE_DIMENSIONS,
   emotionFallbackKey,
   isWorkingEmotion,
   normalizeAvatarManifest,
@@ -434,6 +435,22 @@ test("evaluateProceduralPose produces distinct silhouettes across emotions and r
   assert.ok(happy.leftArm.z > 1.0 && happy.rightArm.z < -1.0, "happy raises arms high in celebration");
   assert.ok(dragged.leftArm.z > 0.6 && Math.abs(dragged.leftLeg.x - dragged.rightLeg.x) > 0.1, "dragged spreads arms and dangles legs");
   assert.ok(sleep.head.x > 0.25 && sleep.eyeClose > 0.85, "sleep droops head and closes eyes");
+});
+
+test("overlay size dimensions and CSS protect speech bubble tail and dock bounds against clipping", async () => {
+  // Worst-case 6 icon buttons + separator must fit inside every overlay size with clean margins
+  assert.ok(OVERLAY_SIZE_DIMENSIONS.mini.width >= 176);
+  assert.ok(OVERLAY_SIZE_DIMENSIONS.mini.height >= 210);
+  assert.ok(OVERLAY_SIZE_DIMENSIONS.compact.width >= 208);
+  assert.ok(OVERLAY_SIZE_DIMENSIONS.standard.width > OVERLAY_SIZE_DIMENSIONS.compact.width);
+
+  const css = await readFile(resolve(pkgRoot, "src/frame/frame.css"), "utf8");
+  const captionBlock = css.match(/\.overlay-caption\s*\{[^}]*\}/)?.[0] ?? "";
+  assert.ok(captionBlock.length > 0, "expected .overlay-caption rule");
+  assert.doesNotMatch(captionBlock, /overflow\s*:\s*hidden/, "outer .overlay-caption must not clip ::after tail");
+  assert.doesNotMatch(css, /word-break\s*:\s*keep-all/, "keep-all causes awkward CJK/number line breaks");
+  assert.match(css, /\.overlay-caption-text\s*\{[^}]*-webkit-line-clamp\s*:\s*3/s);
+  assert.match(css, /prefers-reduced-motion:\s*reduce/);
 });
 
 test("dist/resources.json matches every controlled asset byte size and SHA-256 with zero inline script", async () => {
