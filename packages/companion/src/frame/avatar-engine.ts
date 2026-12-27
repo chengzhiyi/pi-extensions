@@ -1,6 +1,16 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
-import type { AvatarPackManifest, CompanionEmotion } from "../contract/types.ts";
+import {
+  emotionFallbackKey,
+  type AvatarPackManifest,
+  type CompanionEmotion,
+} from "../contract/types.ts";
+import {
+  detectArmRestPose,
+  resolveAvatarBones,
+  type AvatarBoneSlot,
+} from "./bone-resolver.ts";
+import { evaluateProceduralPose, type EulerDelta } from "./pose-library.ts";
 
 const EMOTION_ACCENT: Record<CompanionEmotion, number> = {
   idle: 0x38bdf8,
@@ -8,32 +18,56 @@ const EMOTION_ACCENT: Record<CompanionEmotion, number> = {
   listening: 0x22c55e,
   thinking: 0x818cf8,
   working: 0xf59e0b,
+  working_typing: 0xf59e0b,
+  working_crafting: 0xa855f7,
+  working_reading: 0x06b6d4,
   speaking: 0x0ea5e9,
   happy: 0x34d399,
   confused: 0xfb923c,
+  dragged: 0xfacc15,
   error: 0xef4444,
   sleep: 0x64748b,
 };
 
 const DEFAULT_CAMERA_POS = new THREE.Vector3(0, 0.88, 3.25);
 const DEFAULT_CAMERA_LOOK = new THREE.Vector3(0, 0.78, 0);
+const CLIP_CROSSFADE_SEC = 0.25;
+
+interface BoundBone {
+  node: THREE.Object3D;
+  baseQuat: THREE.Quaternion;
+  currentDelta: THREE.Quaternion;
+  /** Optional T-pose -> relaxed A-pose neutralizer applied before procedural pose deltas. */
+  restOffset?: THREE.Quaternion;
+  /** Axis remapping for horizontal T-pose forearms so elbow flex bends forward (+Z) rather than twisting. */
+  forearmAxisMode?: "t-pose-left" | "t-pose-right";
+}
 
 interface BoundAvatar {
   root: THREE.Object3D;
   mixer: THREE.AnimationMixer | null;
   clips: Map<string, THREE.AnimationAction>;
+  baseX: number;
   baseY: number;
+  baseZ: number;
   baseScale: number;
-  head?: THREE.Object3D;
-  baseHeadRot?: THREE.Euler;
+  spine?: BoundBone;
+  head?: BoundBone;
+  leftArm?: BoundBone;
+  rightArm?: BoundBone;
+  leftForearm?: BoundBone;
+  rightForearm?: BoundBone;
+  leftLeg?: BoundBone;
+  rightLeg?: BoundBone;
   mouth?: THREE.Object3D;
   baseMouthScale?: THREE.Vector3;
-  leftArm?: THREE.Object3D;
-  rightArm?: THREE.Object3D;
-  baseArmLZ: number;
-  baseArmRZ: number;
+  leftEye?: THREE.Object3D;
+  baseLeftEyeScale?: THREE.Vector3;
+  rightEye?: THREE.Object3D;
+  baseRightEyeScale?: THREE.Vector3;
   accentLightMesh?: THREE.Mesh;
   morphMeshes: Array<{ mesh: THREE.Mesh; dict: Record<string, number> }>;
+  boundNames: Partial<Record<AvatarBoneSlot, string>>;
   manifest?: AvatarPackManifest;
   triangles: number;
 }
@@ -47,6 +81,24 @@ export interface AvatarRenderMetrics {
 }
 
 export type AvatarImpulseKind = "tap" | "wake" | "land" | "happy";
+
+const _tmpEuler = new THREE.Euler(0, 0, 0, "XYZ");
+const _tmpTargetDelta = new THREE.Quaternion();
+const _tmpGazeQuat = new THREE.Quaternion();
+
+function makeBoundBone(
+  node?: THREE.Object3D,
+  opts?: { restOffset?: THREE.Quaternion; forearmAxisMode?: "t-pose-left" | "t-pose-right" },
+): BoundBone | undefined {
+  if (!node) return undefined;
+  return {
+    node,
+    baseQuat: node.quaternion.clone(),
+    currentDelta: new THREE.Quaternion(),
+    ...(opts?.restOffset ? { restOffset: opts.restOffset } : {}),
+    ...(opts?.forearmAxisMode ? { forearmAxisMode: opts.forearmAxisMode } : {}),
+  };
+}
 
 function disposeObjectTree(obj: THREE.Object3D): void {
   obj.traverse((child) => {
@@ -159,8 +211,10 @@ function buildDefaultOrbAvatar(): BoundAvatar {
   const eyeMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.2 });
   const eyeGeo = new THREE.SphereGeometry(0.048, 14, 14);
   const eyeL = new THREE.Mesh(eyeGeo, eyeMat);
+  eyeL.name = "EyeL";
   eyeL.position.set(-0.13, 0.05, 0.34);
   const eyeR = new THREE.Mesh(eyeGeo, eyeMat);
+  eyeR.name = "EyeR";
   eyeR.position.set(0.13, 0.05, 0.34);
   head.add(eyeL, eyeR);
 
@@ -177,18 +231,72 @@ function buildDefaultOrbAvatar(): BoundAvatar {
     root,
     mixer: null,
     clips: new Map(),
+    baseX: 0,
     baseY: 0,
+    baseZ: 0,
     baseScale: 1,
-    head,
-    baseHeadRot: head.rotation.clone(),
+    head: makeBoundBone(head),
     mouth,
     baseMouthScale: mouth.scale.clone(),
-    baseArmLZ: 0.35,
-    baseArmRZ: -0.35,
+    leftEye: eyeL,
+    baseLeftEyeScale: eyeL.scale.clone(),
+    rightEye: eyeR,
+    baseRightEyeScale: eyeR.scale.clone(),
     accentLightMesh: core,
     morphMeshes: [],
+    boundNames: { head: "Head", mouth: "Mouth", leftEye: "EyeL", rightEye: "EyeR", accentLight: "AccentLight" },
     triangles: countTriangles(root),
   };
+}
+
+function resolveAccentColor(manifest: AvatarPackManifest | undefined, emotion: CompanionEmotion): string | number {
+  const custom = manifest?.accentColors?.[emotion];
+  if (custom) return custom;
+  const fallback = emotionFallbackKey(emotion);
+  if (fallback && manifest?.accentColors?.[fallback]) return manifest.accentColors[fallback]!;
+  return EMOTION_ACCENT[emotion];
+}
+
+function resolveMorphKey(manifest: AvatarPackManifest | undefined, emotion: CompanionEmotion): string {
+  const custom = manifest?.morphs?.[emotion];
+  if (custom) return custom;
+  const fallback = emotionFallbackKey(emotion);
+  if (fallback && manifest?.morphs?.[fallback]) return manifest.morphs[fallback]!;
+  return emotion;
+}
+
+function resolveClipAction(avatar: BoundAvatar, emotion: CompanionEmotion): THREE.AnimationAction | null {
+  if (!avatar.clips.size) return null;
+  const fallback = emotionFallbackKey(emotion);
+  const candidates = [
+    avatar.manifest?.clips?.[emotion],
+    fallback ? avatar.manifest?.clips?.[fallback] : undefined,
+    emotion,
+    fallback ?? undefined,
+  ];
+  for (const name of candidates) {
+    if (!name) continue;
+    const hit = avatar.clips.get(name.toLowerCase());
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function applyProceduralBone(bone: BoundBone | undefined, delta: EulerDelta, alpha: number): void {
+  if (!bone) return;
+  if (bone.forearmAxisMode === "t-pose-left") {
+    _tmpEuler.set(delta.y, delta.x, delta.z, "XYZ");
+  } else if (bone.forearmAxisMode === "t-pose-right") {
+    _tmpEuler.set(-delta.y, -delta.x, delta.z, "XYZ");
+  } else {
+    _tmpEuler.set(delta.x, delta.y, delta.z, "XYZ");
+  }
+  _tmpTargetDelta.setFromEuler(_tmpEuler);
+  if (bone.restOffset) {
+    _tmpTargetDelta.multiply(bone.restOffset);
+  }
+  bone.currentDelta.slerp(_tmpTargetDelta, alpha);
+  bone.node.quaternion.copy(bone.currentDelta).multiply(bone.baseQuat);
 }
 
 export interface AvatarEngineOptions {
@@ -204,7 +312,9 @@ export class CompanionAvatarEngine {
   private readonly contactShadow: THREE.Mesh;
   private readonly stateHalo: THREE.Mesh;
   private avatar: BoundAvatar | null = null;
+  private activeAction: THREE.AnimationAction | null = null;
   private emotion: CompanionEmotion = "idle";
+  private emotionEnteredMs = performance.now();
   private lipRms = 0;
   private smoothedLip = 0;
   private targetFps: 0 | 15 | 30 | 60 = 15;
@@ -214,6 +324,9 @@ export class CompanionAvatarEngine {
   private actualFps = 0;
   private pointerNorm = { x: 0, y: 0 };
   private lastPointerActivityMs = 0;
+  private smoothedGazeX = 0;
+  private smoothedGazeY = 0;
+  private smoothedEyeClose = 0;
   private hopPos = 0;
   private hopVel = 0;
   private squash = 0;
@@ -271,6 +384,10 @@ export class CompanionAvatarEngine {
     return this.avatar !== null;
   }
 
+  boundBoneNames(): Partial<Record<AvatarBoneSlot, string>> {
+    return this.avatar ? { ...this.avatar.boundNames } : {};
+  }
+
   resize(width: number, height: number): void {
     if (this.disposed) return;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -283,17 +400,28 @@ export class CompanionAvatarEngine {
   setEmotion(emotion: CompanionEmotion): void {
     const changed = emotion !== this.emotion;
     this.emotion = emotion;
-    if (changed && (emotion === "wake" || emotion === "happy")) {
-      this.triggerImpulse(emotion);
+    if (changed) {
+      this.emotionEnteredMs = performance.now();
+      if (emotion === "wake" || emotion === "happy") {
+        this.triggerImpulse(emotion);
+      }
     }
     if (!this.avatar) return;
-    const clipName = this.avatar.manifest?.clips?.[emotion] ?? emotion;
-    const action = this.avatar.clips.get(clipName.toLowerCase());
-    if (action) {
-      for (const other of this.avatar.clips.values()) {
-        if (other !== action) other.fadeOut(0.2);
+    const nextAction = resolveClipAction(this.avatar, emotion);
+    if (nextAction) {
+      if (nextAction !== this.activeAction) {
+        nextAction.enabled = true;
+        nextAction.reset().setEffectiveTimeScale(1).setEffectiveWeight(1).play();
+        if (this.activeAction) {
+          this.activeAction.crossFadeTo(nextAction, CLIP_CROSSFADE_SEC, false);
+        } else {
+          nextAction.fadeIn(CLIP_CROSSFADE_SEC);
+        }
+        this.activeAction = nextAction;
       }
-      action.reset().fadeIn(0.2).play();
+    } else if (this.activeAction) {
+      this.activeAction.fadeOut(CLIP_CROSSFADE_SEC);
+      this.activeAction = null;
     }
   }
 
@@ -340,7 +468,13 @@ export class CompanionAvatarEngine {
   /** Feeds horizontal drag delta so the companion leans gently with inertia while carried across screen. */
   setDragVelocity(dx: number, _dy: number): void {
     if (!Number.isFinite(dx)) return;
-    this.dragTiltTarget = Math.max(-0.26, Math.min(0.26, -dx * 0.022));
+    this.dragTiltTarget = Math.max(-0.28, Math.min(0.28, -dx * 0.022));
+  }
+
+  /** Deterministic single-frame advance useful for pause-mode rendering and visual QA harnesses. */
+  stepFrame(nowMs: number, dtSec = 1 / 30): void {
+    if (this.disposed) return;
+    this.renderOnce(nowMs, dtSec);
   }
 
   setTargetFps(fps: 0 | 15 | 30 | 60): void {
@@ -377,28 +511,14 @@ export class CompanionAvatarEngine {
     const maxDim = Math.max(size.x, size.y, size.z, 0.01);
     const normScale = (1.42 / maxDim) * (manifest?.scale ?? 1.0);
     root.scale.setScalar(normScale);
+    const baseX = -center.x * normScale;
     const baseY = -box.min.y * normScale + (manifest?.yOffset ?? 0.05);
-    root.position.set(-center.x * normScale, baseY, -center.z * normScale);
+    const baseZ = -center.z * normScale;
+    root.position.set(baseX, baseY, baseZ);
 
     const camDist = manifest?.cameraDistance ?? DEFAULT_CAMERA_POS.z;
     this.camera.position.set(0, DEFAULT_CAMERA_POS.y, camDist);
     this.camera.lookAt(DEFAULT_CAMERA_LOOK);
-
-    const findObj = (names: readonly (string | undefined)[]): THREE.Object3D | undefined => {
-      for (const n of names) {
-        if (!n) continue;
-        const exact = root.getObjectByName(n);
-        if (exact) return exact;
-      }
-      const lower = names.filter((n): n is string => Boolean(n)).map((n) => n.toLowerCase());
-      let found: THREE.Object3D | undefined;
-      root.traverse((obj) => {
-        if (found) return;
-        const on = obj.name.toLowerCase();
-        if (lower.some((token) => on === token || on.includes(token))) found = obj;
-      });
-      return found;
-    };
 
     const morphMeshes: Array<{ mesh: THREE.Mesh; dict: Record<string, number> }> = [];
     root.traverse((obj) => {
@@ -417,27 +537,52 @@ export class CompanionAvatarEngine {
       }
     }
 
-    const accentObj = findObj([manifest?.bones?.accentLight, "LampBulb", "AccentLight", "Bulb"]);
-    const head = findObj([manifest?.bones?.head, "Head", "J_Bip_C_Head", "head"]);
-    const mouth = findObj([manifest?.bones?.mouth, "Mouth", "Jaw", "mouth"]);
-    const leftArm = findObj([manifest?.bones?.leftArm, "ArmL", "LeftUpperArm", "J_Bip_L_UpperArm"]);
-    const rightArm = findObj([manifest?.bones?.rightArm, "ArmR", "RightUpperArm", "J_Bip_R_UpperArm"]);
+    const resolved = resolveAvatarBones<THREE.Object3D>(root, manifest?.bones);
+    const armRestPose = detectArmRestPose(
+      resolved.leftArm,
+      resolved.leftForearm,
+      resolved.rightArm,
+      resolved.rightForearm,
+    );
+    const leftArmNeutral = armRestPose === "t-pose"
+      ? new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, -1.12, "XYZ"))
+      : undefined;
+    const rightArmNeutral = armRestPose === "t-pose"
+      ? new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, 1.12, "XYZ"))
+      : undefined;
+
+    const boundNames: Partial<Record<AvatarBoneSlot, string>> = {};
+    for (const [slot, node] of Object.entries(resolved) as Array<[AvatarBoneSlot, THREE.Object3D]>) {
+      if (node) boundNames[slot] = node.name;
+    }
+
     const bound: BoundAvatar = {
       root,
       mixer,
       clips,
+      baseX,
       baseY,
+      baseZ,
       baseScale: normScale,
-      head,
-      baseHeadRot: head ? head.rotation.clone() : undefined,
-      mouth,
-      baseMouthScale: mouth ? mouth.scale.clone() : undefined,
-      leftArm,
-      rightArm,
-      baseArmLZ: leftArm ? leftArm.rotation.z : 0,
-      baseArmRZ: rightArm ? rightArm.rotation.z : 0,
-      accentLightMesh: accentObj && (accentObj as THREE.Mesh).isMesh ? (accentObj as THREE.Mesh) : undefined,
+      spine: makeBoundBone(resolved.spine),
+      head: makeBoundBone(resolved.head),
+      leftArm: makeBoundBone(resolved.leftArm, { restOffset: leftArmNeutral }),
+      rightArm: makeBoundBone(resolved.rightArm, { restOffset: rightArmNeutral }),
+      leftForearm: makeBoundBone(resolved.leftForearm, armRestPose === "t-pose" ? { forearmAxisMode: "t-pose-left" } : undefined),
+      rightForearm: makeBoundBone(resolved.rightForearm, armRestPose === "t-pose" ? { forearmAxisMode: "t-pose-right" } : undefined),
+      leftLeg: makeBoundBone(resolved.leftLeg),
+      rightLeg: makeBoundBone(resolved.rightLeg),
+      mouth: resolved.mouth,
+      baseMouthScale: resolved.mouth ? resolved.mouth.scale.clone() : undefined,
+      leftEye: resolved.leftEye,
+      baseLeftEyeScale: resolved.leftEye ? resolved.leftEye.scale.clone() : undefined,
+      rightEye: resolved.rightEye,
+      baseRightEyeScale: resolved.rightEye ? resolved.rightEye.scale.clone() : undefined,
+      accentLightMesh: resolved.accentLight && (resolved.accentLight as THREE.Mesh).isMesh
+        ? (resolved.accentLight as THREE.Mesh)
+        : undefined,
       morphMeshes,
+      boundNames,
       manifest,
       triangles: countTriangles(root),
     };
@@ -453,6 +598,7 @@ export class CompanionAvatarEngine {
       disposeObjectTree(this.avatar.root);
     }
     this.avatar = next;
+    this.activeAction = null;
     this.contactShadow.visible = true;
     this.stateHalo.visible = true;
     this.hopPos = 0;
@@ -460,9 +606,12 @@ export class CompanionAvatarEngine {
     this.squash = 0;
     this.squashVel = 0;
     this.scene.add(next.root);
-    const clipName = next.manifest?.clips?.[this.emotion] ?? this.emotion;
-    const action = next.clips.get(clipName.toLowerCase());
-    if (action) action.reset().play();
+    const initialAction = resolveClipAction(next, this.emotion);
+    if (initialAction) {
+      initialAction.enabled = true;
+      initialAction.reset().setEffectiveWeight(1).play();
+      this.activeAction = initialAction;
+    }
     this.renderOnce(performance.now());
     if (this.rafId === null && this.targetFps > 0 && !this.disposed) {
       this.lastDrawMs = 0;
@@ -534,6 +683,7 @@ export class CompanionAvatarEngine {
       return;
     }
     const t = nowMs * 0.001;
+    const stateElapsed = Math.max(0, (nowMs - this.emotionEnteredMs) * 0.001);
     const t0 = performance.now();
     this.smoothedLip += (this.lipRms - this.smoothedLip) * 0.42;
     this.avatar.mixer?.update(dtSec);
@@ -556,12 +706,24 @@ export class CompanionAvatarEngine {
     this.dragTilt += (this.dragTiltTarget - this.dragTilt) * Math.min(1, dtSec * 14);
     this.dragTiltTarget *= Math.exp(-dtSec * 10);
 
-    // Subtle organic breathing + emotion posture
-    const bobAmp = this.emotion === "happy" || this.emotion === "wake" ? 0.036
-      : this.emotion === "sleep" ? 0.006 : 0.016;
-    const bobFreq = this.emotion === "working" ? 4.8 : this.emotion === "happy" ? 4.2 : 1.95;
-    const bobOffset = Math.sin(t * bobFreq) * bobAmp;
-    this.avatar.root.position.y = this.avatar.baseY + bobOffset + this.hopPos * 0.24;
+    const pose = evaluateProceduralPose({
+      emotion: this.emotion,
+      t,
+      stateElapsed,
+      lipRms: this.smoothedLip,
+      dragTilt: this.dragTilt,
+    });
+    const poseAlpha = 1 - Math.exp(-pose.blendSpeed * dtSec);
+    const hasActiveClip = Boolean(this.activeAction && this.activeAction.getEffectiveWeight() > 0.01);
+
+    // Root body position, breathing scale & drag physics (always active, even layered with clips)
+    const rootBobY = hasActiveClip ? 0 : pose.rootYOffset;
+    const rootSwayX = hasActiveClip ? 0 : pose.rootXOffset;
+    this.avatar.root.position.set(
+      this.avatar.baseX + rootSwayX,
+      this.avatar.baseY + rootBobY + this.hopPos * 0.24,
+      this.avatar.baseZ,
+    );
 
     const breathScale = 1 + Math.sin(t * 2.1) * 0.009;
     const scaleY = this.avatar.baseScale * breathScale * (1 + this.squash);
@@ -569,14 +731,18 @@ export class CompanionAvatarEngine {
     this.avatar.root.scale.set(scaleXZ, scaleY, scaleXZ);
     this.avatar.root.rotation.z = this.dragTilt;
 
-    // Ground shadow responds to hop height
-    const shadowScale = Math.max(0.65, 1 - this.hopPos * 0.45 - bobOffset * 1.4);
+    // Ground shadow responds to hop height and airborne dragged state
+    const airborneLift = (this.emotion === "dragged" ? 0.18 : 0) + this.hopPos * 0.45 + rootBobY * 1.4;
+    const shadowScale = Math.max(0.55, 1 - airborneLift);
     this.contactShadow.scale.setScalar(shadowScale);
-    (this.contactShadow.material as THREE.MeshBasicMaterial).opacity = this.emotion === "sleep" ? 0.45 : 0.72 * shadowScale;
+    (this.contactShadow.material as THREE.MeshBasicMaterial).opacity = this.emotion === "sleep"
+      ? 0.45
+      : this.emotion === "dragged"
+        ? 0.34
+        : 0.72 * shadowScale;
 
-    // Diegetic floor halo ring (invisible in calm idle, softly pulsing when active/listening/speaking/attention)
-    const customAccent = this.avatar.manifest?.accentColors?.[this.emotion];
-    const targetColorHex = customAccent ?? EMOTION_ACCENT[this.emotion];
+    // Diegetic floor halo ring (invisible in calm idle/sleep, softly pulsing when active)
+    const targetColorHex = resolveAccentColor(this.avatar.manifest, this.emotion);
     this.haloColor.lerp(new THREE.Color(targetColorHex), Math.min(1, dtSec * 8));
     const haloActive = this.emotion !== "idle" && this.emotion !== "sleep";
     const pulse = 0.5 + 0.5 * Math.sin(t * (this.emotion === "listening" ? 3.8 : this.emotion === "confused" || this.emotion === "error" ? 5.2 : 2.8));
@@ -595,36 +761,52 @@ export class CompanionAvatarEngine {
     // Gaze tracking: follows global/local pointer when active, gently returns to natural idle glances after 4.5s stillness
     const pointerFresh = nowMs - this.lastPointerActivityMs < 4500;
     const gazeWeight = pointerFresh ? 1 : Math.max(0, 1 - (nowMs - this.lastPointerActivityMs - 4500) / 1800);
-    const ambientGlanceY = Math.sin(t * 0.55) * 0.06 + Math.sin(t * 1.35) * 0.025;
+    const ambientGlanceY = Math.sin(t * 0.55) * 0.065 + Math.sin(t * 1.35) * 0.025;
     const ambientGlanceX = Math.cos(t * 0.42) * 0.025;
+    const targetGazeY = (this.pointerNorm.x * 0.26 * gazeWeight + ambientGlanceY * (1 - gazeWeight * 0.65)) * pose.gazeScale;
+    const targetGazeX = (this.pointerNorm.y * 0.14 * gazeWeight + ambientGlanceX * (1 - gazeWeight * 0.65)) * pose.gazeScale;
+    const gazeLerp = 1 - Math.exp(-10 * dtSec);
+    this.smoothedGazeX += (targetGazeX - this.smoothedGazeX) * gazeLerp;
+    this.smoothedGazeY += (targetGazeY - this.smoothedGazeY) * gazeLerp;
 
-    if (this.avatar.head) {
-      const base = this.avatar.baseHeadRot;
-      const baseX = base?.x ?? 0;
-      const baseY = base?.y ?? 0;
-      const baseZ = base?.z ?? 0;
-      const lookY = this.pointerNorm.x * 0.26 * gazeWeight + ambientGlanceY * (1 - gazeWeight * 0.65);
-      const lookX = this.pointerNorm.y * 0.14 * gazeWeight + ambientGlanceX * (1 - gazeWeight * 0.65);
-      const speakNod = this.emotion === "speaking" ? Math.sin(t * 6.5) * (0.03 + this.smoothedLip * 0.08) : 0;
-      const tiltZ = this.emotion === "thinking" || this.emotion === "confused" ? 0.14
-        : this.emotion === "listening" ? -0.09
-          : Math.cos(t * 0.9) * 0.03;
-      const nodX = this.emotion === "listening" ? -0.075
-        : this.emotion === "sleep" ? 0.24
-          : speakNod;
-      const headLerp = Math.min(1, dtSec * 10);
-      this.avatar.head.rotation.y += (baseY + lookY - this.avatar.head.rotation.y) * headLerp;
-      this.avatar.head.rotation.x += (baseX + lookX + nodX - this.avatar.head.rotation.x) * headLerp;
-      this.avatar.head.rotation.z += (baseZ + tiltZ - this.avatar.head.rotation.z) * headLerp;
+    if (!hasActiveClip) {
+      // Full layered procedural body & limb poses
+      applyProceduralBone(this.avatar.spine, pose.spine, poseAlpha);
+      applyProceduralBone(this.avatar.leftArm, pose.leftArm, poseAlpha);
+      applyProceduralBone(this.avatar.rightArm, pose.rightArm, poseAlpha);
+      applyProceduralBone(this.avatar.leftForearm, pose.leftForearm, poseAlpha);
+      applyProceduralBone(this.avatar.rightForearm, pose.rightForearm, poseAlpha);
+      applyProceduralBone(this.avatar.leftLeg, pose.leftLeg, poseAlpha);
+      applyProceduralBone(this.avatar.rightLeg, pose.rightLeg, poseAlpha);
+
+      if (this.avatar.head) {
+        applyProceduralBone(
+          this.avatar.head,
+          {
+            x: pose.head.x + this.smoothedGazeX,
+            y: pose.head.y + this.smoothedGazeY,
+            z: pose.head.z,
+          },
+          poseAlpha,
+        );
+      }
+    } else if (this.avatar.head) {
+      // Additive live gaze + speech nod layered cleanly on top of AnimationClip head pose
+      const speakNod = this.emotion === "speaking" ? Math.sin(t * 6.4) * (0.025 + this.smoothedLip * 0.08) : 0;
+      _tmpEuler.set(this.smoothedGazeX + speakNod, this.smoothedGazeY, 0, "XYZ");
+      _tmpGazeQuat.setFromEuler(_tmpEuler);
+      this.avatar.head.node.quaternion.premultiply(_tmpGazeQuat);
     }
 
-    // Procedural natural eye blink for VRM / glTF models with blink morphs
+    // Procedural natural eye blink + sleep eye closure (morphs + stylized EyeL/EyeR scale fallback)
     if (nowMs >= this.nextBlinkMs && this.emotion !== "sleep") {
       this.blinkPhase = 1;
       this.nextBlinkMs = nowMs + 2800 + Math.random() * 3400;
     }
-    const blinkValue = this.emotion === "sleep" ? 0.92 : this.blinkPhase > 0 ? Math.sin(this.blinkPhase * Math.PI) : 0;
+    const blinkValue = this.blinkPhase > 0 ? Math.sin(this.blinkPhase * Math.PI) : 0;
     if (this.blinkPhase > 0) this.blinkPhase = Math.max(0, this.blinkPhase - dtSec * 6.5);
+    const targetEyeClose = Math.max(pose.eyeClose, blinkValue);
+    this.smoothedEyeClose += (targetEyeClose - this.smoothedEyeClose) * Math.min(1, dtSec * 18);
 
     // Real-time audio RMS mouth lip-sync (both mesh scale & VRM/glTF morph targets)
     const mouthOpen = this.emotion === "speaking" ? Math.min(1, this.smoothedLip * 4.2 + 0.12) : 0;
@@ -635,6 +817,8 @@ export class CompanionAvatarEngine {
       const sz = bs?.z ?? 1;
       this.avatar.mouth.scale.set(sx, sy * (1 + mouthOpen * 2.2), sz);
     }
+
+    let droveBlinkMorph = false;
     for (const { mesh, dict } of this.avatar.morphMeshes) {
       const infl = mesh.morphTargetInfluences;
       if (!infl) continue;
@@ -642,22 +826,27 @@ export class CompanionAvatarEngine {
         if (k && dict[k] !== undefined) infl[dict[k]!] = mouthOpen;
       }
       for (const bk of ["blink", "Fcl_EYE_Close", "eyeBlinkLeft", "eyeBlinkRight"]) {
-        if (dict[bk] !== undefined) infl[dict[bk]!] = blinkValue;
+        if (dict[bk] !== undefined) {
+          infl[dict[bk]!] = this.smoothedEyeClose;
+          droveBlinkMorph = true;
+        }
       }
-      const emoKey = this.avatar.manifest?.morphs?.[this.emotion] ?? this.emotion;
+      const emoKey = resolveMorphKey(this.avatar.manifest, this.emotion);
       for (const [name, idx] of Object.entries(dict)) {
         if (name.toLowerCase() === emoKey.toLowerCase()) infl[idx] = 0.85;
       }
     }
 
-    if (this.avatar.leftArm && this.avatar.rightArm) {
-      const wave = this.emotion === "working" ? Math.sin(t * 8.5) * 0.18
-        : this.emotion === "happy" || this.emotion === "wake" ? Math.sin(t * 6.2) * 0.28
-          : this.emotion === "speaking" ? Math.sin(t * 4.5) * (0.05 + this.smoothedLip * 0.16)
-            : this.emotion === "confused" ? Math.sin(t * 3.2) * 0.12
-              : Math.sin(t * 1.7) * 0.024;
-      this.avatar.leftArm.rotation.z = this.avatar.baseArmLZ + wave;
-      this.avatar.rightArm.rotation.z = this.avatar.baseArmRZ - wave;
+    if (!droveBlinkMorph) {
+      const eyeScaleY = Math.max(0.08, 1 - this.smoothedEyeClose * 0.92);
+      if (this.avatar.leftEye && this.avatar.baseLeftEyeScale) {
+        const s = this.avatar.baseLeftEyeScale;
+        this.avatar.leftEye.scale.set(s.x, s.y * eyeScaleY, s.z);
+      }
+      if (this.avatar.rightEye && this.avatar.baseRightEyeScale) {
+        const s = this.avatar.baseRightEyeScale;
+        this.avatar.rightEye.scale.set(s.x, s.y * eyeScaleY, s.z);
+      }
     }
 
     // Accent emissive glow tracks emotion state & voice energy

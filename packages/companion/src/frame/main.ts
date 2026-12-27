@@ -517,6 +517,7 @@ async function bootstrap(): Promise<void> {
         if (!moved && Math.hypot(e.screenX - downX, e.screenY - downY) >= 5) {
           moved = true;
           canvas.classList.add("dragging");
+          emotions.setDragging(true);
         }
         if (moved && (dx !== 0 || dy !== 0)) {
           moveOverlayBy(dx, dy);
@@ -558,6 +559,7 @@ async function bootstrap(): Promise<void> {
       pointerDown = false;
       canvas.classList.remove("dragging");
       if (moved) {
+        emotions.setDragging(false);
         engine.triggerImpulse("land");
         moved = false;
         return;

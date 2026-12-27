@@ -5,9 +5,18 @@ import { resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { createRuntime } from "../dist/runtime.js";
-import { normalizeAvatarManifest, normalizeCompanionConfig, normalizeWorkspaceAvatarPath } from "../src/contract/types.ts";
+import {
+  COMPANION_EMOTIONS,
+  emotionFallbackKey,
+  isWorkingEmotion,
+  normalizeAvatarManifest,
+  normalizeCompanionConfig,
+  normalizeWorkspaceAvatarPath,
+} from "../src/contract/types.ts";
+import { resolveAvatarBones } from "../src/frame/bone-resolver.ts";
 import { PcmRingBuffer, StreamingClauseSplitter } from "../src/frame/clause-splitter.ts";
-import { EmotionDirector } from "../src/frame/emotion-director.ts";
+import { classifyWorkEmotion, EmotionDirector } from "../src/frame/emotion-director.ts";
+import { evaluateProceduralPose } from "../src/frame/pose-library.ts";
 import { describeVoiceReadiness, formatAvatarLabel } from "../src/frame/ui-helpers.ts";
 import { classifyVoiceErrorCaption } from "../src/frame/voice-controller.ts";
 
@@ -79,11 +88,34 @@ test("avatar manifest and workspace path validators reject path traversal and no
     name: "Sample Mascot",
     modelFile: "model.glb",
     scale: 1.2,
-    bones: { head: "Head", mouth: "Mouth", accentLight: "LampBulb" },
-    accentColors: { happy: "#34d399" },
+    bones: {
+      spine: "spine",
+      head: "Head",
+      mouth: "Mouth",
+      leftEye: "EyeL",
+      rightEye: "EyeR",
+      leftArm: "left.arm",
+      rightArm: "right.arm",
+      leftForearm: "left.arm.hinge",
+      rightForearm: "right.arm.hinge",
+      leftLeg: "left.leg",
+      rightLeg: "right.leg",
+      accentLight: "LampBulb",
+    },
+    accentColors: { happy: "#34d399", working_typing: "#f59e0b" },
+    clips: { working_typing: "TypeLoop", dragged: "AirDangle" },
   });
   assert.equal(manifest.format, "glb");
-  assert.equal(manifest.bones?.head, "Head");
+  assert.equal(manifest.bones?.spine, "spine");
+  assert.equal(manifest.bones?.leftForearm, "left.arm.hinge");
+  assert.equal(manifest.bones?.rightLeg, "right.leg");
+  assert.equal(manifest.clips?.working_typing, "TypeLoop");
+  assert.equal(emotionFallbackKey("working_typing"), "working");
+  assert.equal(emotionFallbackKey("working_crafting"), "working");
+  assert.equal(emotionFallbackKey("working_reading"), "working");
+  assert.equal(emotionFallbackKey("dragged"), "wake");
+  assert.equal(isWorkingEmotion("working_typing"), true);
+  assert.equal(isWorkingEmotion("idle"), false);
   assert.throws(() => normalizeAvatarManifest({ schema: "pi-avatar/v1", modelFile: "../bad.glb" }));
 
   const cfg = normalizeCompanionConfig({ activeAvatar: "avatars/hero.vrm", voiceTrack: "realtime", shortcut: "Alt+Space", overlaySize: "mini" });
@@ -147,9 +179,26 @@ test("EmotionDirector maps session activity & power state to adaptive 0/15/30/60
   assert.equal(dir.snapshot().targetFps, 60);
 
   dir.onSessionActivity({ seq: 2, ts: Date.now(), sessionId: "s1", type: "tool_start", toolName: "sheets_patch" });
-  assert.equal(dir.snapshot().emotion, "working");
+  assert.equal(dir.snapshot().emotion, "working_typing");
   assert.equal(dir.snapshot().actionable, false);
   assert.match(dir.snapshot().caption, /sheets_patch/);
+
+  dir.onSessionActivity({ seq: 21, ts: Date.now(), sessionId: "s1", type: "tool_start", toolName: "scene3d_patch" });
+  assert.equal(dir.snapshot().emotion, "working_crafting");
+
+  dir.onSessionActivity({ seq: 22, ts: Date.now(), sessionId: "s1", type: "tool_start", toolName: "grep_search" });
+  assert.equal(dir.snapshot().emotion, "working_reading");
+
+  // Dragging overlays airborne state & restores previous work emotion on release
+  dir.setDragging(true);
+  assert.equal(dir.snapshot().emotion, "dragged");
+  assert.equal(dir.snapshot().targetFps, 60);
+  dir.setDragging(false);
+  assert.equal(dir.snapshot().emotion, "working_reading");
+
+  // Completing any fine-grained working_* state transitions to celebratory happy
+  dir.onSessionActivity({ seq: 23, ts: Date.now(), sessionId: "s1", type: "idle" });
+  assert.equal(dir.snapshot().emotion, "happy");
 
   dir.onSessionActivity({ seq: 3, ts: Date.now(), sessionId: "s1", type: "interaction_pending" });
   assert.equal(dir.snapshot().emotion, "confused");
@@ -243,6 +292,148 @@ test("ui helpers produce concise user-friendly avatar labels and plain-language 
   const pkg = JSON.parse(await readFile(resolve(pkgRoot, "package.json"), "utf8"));
   assert.equal(pkg.piWebapp.contribution.entry.hidden, true);
   assert.ok(pkg.piWebapp.capabilities.includes("ui.overlay"));
+});
+
+test("classifyWorkEmotion routes generic tool categories cleanly and falls back to working", () => {
+  assert.equal(classifyWorkEmotion("bash"), "working_typing");
+  assert.equal(classifyWorkEmotion("edit_file"), "working_typing");
+  assert.equal(classifyWorkEmotion("writeDoc"), "working_typing");
+  assert.equal(classifyWorkEmotion("sheets_patch"), "working_typing");
+  assert.equal(classifyWorkEmotion("scene3d_patch"), "working_crafting");
+  assert.equal(classifyWorkEmotion("excalidraw_draw"), "working_crafting");
+  assert.equal(classifyWorkEmotion("canvas_create"), "working_crafting");
+  assert.equal(classifyWorkEmotion("pencil_edit"), "working_crafting");
+  assert.equal(classifyWorkEmotion("video_render"), "working_crafting");
+  assert.equal(classifyWorkEmotion("read_file"), "working_reading");
+  assert.equal(classifyWorkEmotion("doc_read"), "working_reading");
+  assert.equal(classifyWorkEmotion("git_status"), "working_reading");
+  assert.equal(classifyWorkEmotion("grep"), "working_reading");
+  assert.equal(classifyWorkEmotion("web_fetch"), "working_reading");
+  assert.equal(classifyWorkEmotion("list_dir"), "working_reading");
+  assert.equal(classifyWorkEmotion("custom_unknown_tool"), "working");
+  assert.equal(classifyWorkEmotion(undefined), "working");
+});
+
+test("resolveAvatarBones matches dotted stylized rigs, Mixamo, VRM, and Rigify without confusing arm and forearm", () => {
+  const dottedRig = {
+    name: "Root",
+    children: [
+      {
+        name: "pelvis",
+        children: [
+          {
+            name: "spine",
+            children: [
+              { name: "Head", children: [{ name: "EyeL" }, { name: "EyeR" }, { name: "Mouth" }, { name: "LampBulb" }] },
+              { name: "left.arm", children: [{ name: "left.arm.hinge", children: [{ name: "left.arm.end" }] }] },
+              { name: "right.arm", children: [{ name: "right.arm.hinge", children: [{ name: "right.arm.end" }] }] },
+            ],
+          },
+          { name: "left.leg", children: [{ name: "left.leg.hinge" }] },
+          { name: "right.leg", children: [{ name: "right.leg.hinge" }] },
+        ],
+      },
+    ],
+  };
+  const dotted = resolveAvatarBones(dottedRig);
+  assert.equal(dotted.spine?.name, "spine");
+  assert.equal(dotted.head?.name, "Head");
+  assert.equal(dotted.leftArm?.name, "left.arm");
+  assert.equal(dotted.rightArm?.name, "right.arm");
+  assert.equal(dotted.leftForearm?.name, "left.arm.hinge");
+  assert.equal(dotted.rightForearm?.name, "right.arm.hinge");
+  assert.equal(dotted.leftLeg?.name, "left.leg");
+  assert.equal(dotted.rightLeg?.name, "right.leg");
+  assert.equal(dotted.leftEye?.name, "EyeL");
+  assert.equal(dotted.rightEye?.name, "EyeR");
+
+  const vrmRig = {
+    name: "VrmRoot",
+    children: [
+      { name: "J_Bip_C_Spine" },
+      { name: "J_Bip_C_Head" },
+      { name: "J_Bip_L_UpperArm" },
+      { name: "J_Bip_R_UpperArm" },
+      { name: "J_Bip_L_LowerArm" },
+      { name: "J_Bip_R_LowerArm" },
+      { name: "J_Bip_L_UpperLeg" },
+      { name: "J_Bip_R_UpperLeg" },
+    ],
+  };
+  const vrm = resolveAvatarBones(vrmRig);
+  assert.equal(vrm.spine?.name, "J_Bip_C_Spine");
+  assert.equal(vrm.leftArm?.name, "J_Bip_L_UpperArm");
+  assert.equal(vrm.leftForearm?.name, "J_Bip_L_LowerArm");
+  assert.equal(vrm.rightLeg?.name, "J_Bip_R_UpperLeg");
+
+  const mixamoRig = {
+    name: "MixamoRoot",
+    children: [
+      { name: "mixamorig:Spine1" },
+      { name: "mixamorig:Head" },
+      { name: "mixamorig:LeftArm" },
+      { name: "mixamorig:RightArm" },
+      { name: "mixamorig:LeftForeArm" },
+      { name: "mixamorig:RightForeArm" },
+      { name: "mixamorig:LeftUpLeg" },
+      { name: "mixamorig:RightUpLeg" },
+    ],
+  };
+  const mixamo = resolveAvatarBones(mixamoRig);
+  assert.equal(mixamo.spine?.name, "mixamorig:Spine1");
+  assert.equal(mixamo.leftArm?.name, "mixamorig:LeftArm");
+  assert.equal(mixamo.rightForearm?.name, "mixamorig:RightForeArm");
+  assert.equal(mixamo.leftLeg?.name, "mixamorig:LeftUpLeg");
+
+  const rigifyRig = {
+    name: "RigifyRoot",
+    children: [
+      { name: "spine.001" },
+      { name: "head" },
+      { name: "upper_arm.L" },
+      { name: "upper_arm.R" },
+      { name: "forearm.L" },
+      { name: "forearm.R" },
+      { name: "thigh.L" },
+      { name: "thigh.R" },
+    ],
+  };
+  const rigify = resolveAvatarBones(rigifyRig);
+  assert.equal(rigify.spine?.name, "spine.001");
+  assert.equal(rigify.leftArm?.name, "upper_arm.L");
+  assert.equal(rigify.rightForearm?.name, "forearm.R");
+  assert.equal(rigify.leftLeg?.name, "thigh.L");
+});
+
+test("evaluateProceduralPose produces distinct silhouettes across emotions and reactive audio/drag dynamics", () => {
+  for (const emotion of COMPANION_EMOTIONS) {
+    const pose = evaluateProceduralPose({ emotion, t: 1.2, stateElapsed: 0.6, lipRms: 0.35, dragTilt: 0.12 });
+    assert.ok(Number.isFinite(pose.spine.x) && Number.isFinite(pose.leftArm.x) && Number.isFinite(pose.blendSpeed));
+  }
+
+  const idle = evaluateProceduralPose({ emotion: "idle", t: 1.0, stateElapsed: 1.0, lipRms: 0, dragTilt: 0 });
+  const listening = evaluateProceduralPose({ emotion: "listening", t: 1.0, stateElapsed: 0.1, lipRms: 0, dragTilt: 0 });
+  const thinking = evaluateProceduralPose({ emotion: "thinking", t: 1.0, stateElapsed: 1.0, lipRms: 0, dragTilt: 0 });
+  const typing = evaluateProceduralPose({ emotion: "working_typing", t: 1.0, stateElapsed: 1.0, lipRms: 0, dragTilt: 0 });
+  const crafting = evaluateProceduralPose({ emotion: "working_crafting", t: 1.0, stateElapsed: 1.0, lipRms: 0, dragTilt: 0 });
+  const reading = evaluateProceduralPose({ emotion: "working_reading", t: 1.0, stateElapsed: 1.0, lipRms: 0, dragTilt: 0 });
+  const speakingQuiet = evaluateProceduralPose({ emotion: "speaking", t: 1.0, stateElapsed: 1.0, lipRms: 0.02, dragTilt: 0 });
+  const speakingLoud = evaluateProceduralPose({ emotion: "speaking", t: 1.0, stateElapsed: 1.0, lipRms: 0.45, dragTilt: 0 });
+  const confused = evaluateProceduralPose({ emotion: "confused", t: 1.0, stateElapsed: 1.0, lipRms: 0, dragTilt: 0 });
+  const happy = evaluateProceduralPose({ emotion: "happy", t: 1.0, stateElapsed: 1.0, lipRms: 0, dragTilt: 0 });
+  const dragged = evaluateProceduralPose({ emotion: "dragged", t: 1.0, stateElapsed: 0.5, lipRms: 0, dragTilt: 0.18 });
+  const sleep = evaluateProceduralPose({ emotion: "sleep", t: 1.0, stateElapsed: 2.0, lipRms: 0, dragTilt: 0 });
+
+  assert.ok(listening.blendSpeed > idle.blendSpeed, "listening snaps faster for barge-in");
+  assert.ok(thinking.rightArm.x < -0.7 && thinking.rightForearm.x < -0.7, "thinking raises right hand toward chin");
+  assert.ok(typing.spine.x > 0.1 && typing.leftArm.x < -0.5 && typing.rightArm.x < -0.5, "typing leans forward with raised arms");
+  assert.ok(Math.abs(crafting.leftArm.z - typing.leftArm.z) > 0.2, "crafting silhouette differs clearly from typing");
+  assert.ok(reading.head.x > 0.18, "reading pitches head down to scan");
+  assert.ok(speakingLoud.leftArm.z > speakingQuiet.leftArm.z, "speaking gesture opens wider with higher voice RMS");
+  assert.ok(confused.spine.x < -0.05 && confused.leftArm.z > 0.4 && confused.rightArm.z < -0.4, "confused leans back and shrugs");
+  assert.ok(happy.leftArm.z > 1.0 && happy.rightArm.z < -1.0, "happy raises arms high in celebration");
+  assert.ok(dragged.leftArm.z > 0.6 && Math.abs(dragged.leftLeg.x - dragged.rightLeg.x) > 0.1, "dragged spreads arms and dangles legs");
+  assert.ok(sleep.head.x > 0.25 && sleep.eyeClose > 0.85, "sleep droops head and closes eyes");
 });
 
 test("dist/resources.json matches every controlled asset byte size and SHA-256 with zero inline script", async () => {

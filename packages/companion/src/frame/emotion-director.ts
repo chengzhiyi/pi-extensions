@@ -1,5 +1,26 @@
 import type { HostedSessionActivityEvent } from "@chengzhiyi/pi-web-protocol";
-import type { CompanionEmotion } from "../contract/types.ts";
+import { isWorkingEmotion, type CompanionEmotion } from "../contract/types.ts";
+
+const CRAFTING_TOOL_PATTERN = /(?:^|[_\-.\s/])(?:scene3d|3d|canvas|excalidraw|whiteboard|pencil|draw|design|video|render|image|svg|chart|diagram|slide|slides|mesh|blender|model3d|storyboard)(?:$|[_\-.\s/0-9])/i;
+const WRITE_VERB_PATTERN = /(?:^|[_\-.\s/])(?:bash|shell|exec|terminal|cmd|run|edit|write|patch|replace|create|insert|delete|remove|update|commit|build|lint|format|refactor|test|npm|pnpm|script)(?:$|[_\-.\s/0-9])/i;
+const READING_TOOL_PATTERN = /(?:^|[_\-.\s/])(?:read|grep|search|find|fetch|web|list|ls|glob|inspect|view|query|status|diff|log|cat|browse|lookup|discover|outline|get)(?:$|[_\-.\s/0-9])/i;
+const TYPING_NOUN_PATTERN = /(?:^|[_\-.\s/])(?:doc|docs|sheet|sheets|code|git|file|files)(?:$|[_\-.\s/0-9])/i;
+
+/**
+ * Classifies a generic host tool name into a fine-grained companion work posture
+ * without hardcoding character logic or host-specific tool enums.
+ */
+export function classifyWorkEmotion(toolName?: string): "working" | "working_typing" | "working_crafting" | "working_reading" {
+  const raw = typeof toolName === "string" ? toolName.trim() : "";
+  if (!raw) return "working";
+  // Split camelCase so e.g. `readFile` / `writeDoc` / `scene3dPatch` match cleanly
+  const normalized = raw.replace(/([a-z0-9])([A-Z])/g, "$1_$2");
+  if (CRAFTING_TOOL_PATTERN.test(normalized)) return "working_crafting";
+  const hasWriteVerb = WRITE_VERB_PATTERN.test(normalized);
+  if (READING_TOOL_PATTERN.test(normalized) && !hasWriteVerb) return "working_reading";
+  if (hasWriteVerb || TYPING_NOUN_PATTERN.test(normalized)) return "working_typing";
+  return "working";
+}
 
 export interface EmotionSnapshot {
   emotion: CompanionEmotion;
@@ -24,6 +45,7 @@ export class EmotionDirector {
   private speaking = false;
   private listening = false;
   private hovered = false;
+  private dragging = false;
   private onBattery = false;
   private sleeping = false;
   private updatedAt = Date.now();
@@ -37,7 +59,11 @@ export class EmotionDirector {
   }
 
   snapshot(): EmotionSnapshot {
-    const emotion = this.sleeping ? "sleep" : this.emotion;
+    const emotion: CompanionEmotion = this.sleeping
+      ? "sleep"
+      : this.dragging
+        ? "dragged"
+        : this.emotion;
     return {
       emotion,
       caption: this.caption,
@@ -49,8 +75,13 @@ export class EmotionDirector {
 
   private computeTargetFps(): 0 | 15 | 30 | 60 {
     if (this.sleeping) return 0;
-    const active = this.speaking || this.listening || this.hovered
-      || this.emotion === "wake" || this.emotion === "thinking" || this.emotion === "working" || this.emotion === "happy" || this.emotion === "confused";
+    const active = this.dragging || this.speaking || this.listening || this.hovered
+      || this.emotion === "wake"
+      || this.emotion === "thinking"
+      || isWorkingEmotion(this.emotion)
+      || this.emotion === "happy"
+      || this.emotion === "confused"
+      || this.emotion === "dragged";
     if (!active) return 15;
     return this.onBattery ? 30 : 60;
   }
@@ -120,6 +151,12 @@ export class EmotionDirector {
     this.emit();
   }
 
+  setDragging(dragging: boolean): void {
+    if (this.dragging === dragging) return;
+    this.dragging = dragging;
+    this.emit();
+  }
+
   setVoiceState(state: "idle" | "wake" | "listening" | "speaking" | "error", caption?: string): void {
     this.listening = state === "listening" || state === "wake";
     this.speaking = state === "speaking";
@@ -152,7 +189,7 @@ export class EmotionDirector {
         this.scheduleCaptionClear(0);
         break;
       case "tool_start":
-        this.emotion = "working";
+        this.emotion = classifyWorkEmotion(event.toolName);
         this.caption = event.toolName ? `正在调用 ${event.toolName}…` : "正在处理中…";
         this.scheduleCaptionClear(TRANSIENT_CAPTION_TTL_MS);
         break;
@@ -180,7 +217,7 @@ export class EmotionDirector {
         break;
       case "idle":
         if (!this.speaking && !this.listening) {
-          this.emotion = this.emotion === "working" || this.emotion === "thinking" ? "happy" : "idle";
+          this.emotion = isWorkingEmotion(this.emotion) || this.emotion === "thinking" ? "happy" : "idle";
           this.scheduleRelaxToIdle();
         }
         break;
