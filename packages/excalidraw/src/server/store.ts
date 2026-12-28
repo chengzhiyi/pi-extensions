@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
-import { DiagramError, emptyScene, identifier, label, record, validateDrawing, validateGraph, validatePatch, validateScene, type DiagramDraft, type DiagramScene, type DiagramSummary, type SceneElement } from "../contract/diagrams.ts";
+import { DiagramError, emptyScene, identifier, label, MAX_HISTORY, record, validateDrawing, validateGraph, validatePatch, validateScene, type DiagramDraft, type DiagramHistoryEntry, type DiagramScene, type DiagramSummary, type SceneElement } from "../contract/diagrams.ts";
 import type { DiagramFiles } from "./files.ts";
 import { diagramReference } from "../contract/reference.ts";
 
+const MAX_HISTORY_BYTES = 2 * 1024 * 1024;
 const VOLATILE_ELEMENT_KEYS = new Set(["index", "version", "versionNonce", "updated", "seed"]);
 const NULLABLE_DEFAULT_KEYS = new Set(["frameId", "containerId", "startBinding", "endBinding", "lastCommittedPoint", "link", "roundness"]);
 
@@ -72,8 +73,9 @@ export class DiagramStore {
     if (action === "create") {
       const graph = validateGraph(input.graph), title = label(input.title);
       const draft = this.add(cwd, sessionId, title);
-      draft.candidate = { id: randomUUID(), baseRevision: draft.revision, graph };
-      return { id: draft.id, title, revision: draft.revision, status: "pending_canvas_acceptance", message: "结构已建立，图稿将在对话中自动呈现并可直接编辑，无需用户接受首次创建。尚未保存文件或生成 PNG。" };
+      const candidateId = randomUUID();
+      draft.candidate = { id: candidateId, baseRevision: draft.revision, graph };
+      return { id: draft.id, title, revision: draft.revision, candidateId, status: "pending_canvas_acceptance", message: "结构已建立，图稿将在对话中自动呈现并可直接编辑，无需用户接受首次创建。尚未保存文件或生成 PNG。" };
     }
     if (action === "view") {
       const elements = validateDrawing(input.elements);
@@ -81,11 +83,11 @@ export class DiagramStore {
       const draft = input.id === undefined ? this.add(cwd, sessionId, title) : this.draft(cwd, sessionId, input.id);
       if (input.id !== undefined) {
         this.expected(draft, input.baseRevision);
-        if (draft.candidate) throw new DiagramError("请先在对话中处理已有修改", 409);
-        // Full scene replacement is an explicit candidate, never a silent overwrite of hand edits.
+        if (draft.candidate) throw new DiagramError("请先等待或处理上一条待应用修改", 409);
       }
-      draft.candidate = { id: randomUUID(), baseRevision: draft.revision, elements };
-      return { id: draft.id, title: draft.title, revision: draft.revision, status: input.id === undefined ? "pending_canvas" : "pending_review", message: input.id === undefined ? "图稿将在对话中自动呈现并可直接编辑，无需用户接受首次创建。尚未写入工作区或导出图片。" : "修改已在对话中预览，保留原图，等待用户确认。" };
+      const candidateId = randomUUID();
+      draft.candidate = { id: candidateId, baseRevision: draft.revision, elements };
+      return { id: draft.id, title: draft.title, revision: draft.revision, candidateId, status: input.id === undefined ? "pending_canvas" : "applied_on_canvas", message: input.id === undefined ? "图稿将在对话中自动呈现并可直接编辑，无需用户接受首次创建。尚未写入工作区或导出图片。" : "修改将自动应用到画布，用户可随时撤回。若期间有手动编辑则自动保留原图并提示冲突。尚未写入工作区或导出图片。" };
     }
     const draft = this.draft(cwd, sessionId, input.id ?? (action === "read" ? this.focused.get(this.scopeKey(cwd, sessionId)) : undefined));
     if (action === "read") {
@@ -97,10 +99,11 @@ export class DiagramStore {
     }
     if (action !== "patch") throw new DiagramError("未知绘图工具");
     this.expected(draft, input.baseRevision);
-    if (draft.candidate) throw new DiagramError("请先在对话中应用已有修改或保留原图", 409);
+    if (draft.candidate) throw new DiagramError("请先等待或处理上一条待应用修改", 409);
     const patch = validatePatch(input.patch, draft.scene);
-    draft.candidate = { id: randomUUID(), baseRevision: draft.revision, patch };
-    return { id: draft.id, title: draft.title, revision: draft.revision, status: "pending_canvas_acceptance", message: "修改已在对话工具结果中预览，原图未被替换；请用户在对话中应用修改或保留原图。右侧仍可手动编辑原图。" };
+    const candidateId = randomUUID();
+    draft.candidate = { id: candidateId, baseRevision: draft.revision, patch };
+    return { id: draft.id, title: draft.title, revision: draft.revision, candidateId, status: "applied_on_canvas", message: "修改将自动应用到画布，用户可随时撤回。若期间有手动编辑则自动保留原图并提示冲突。" };
   }
   private async reconcileDisk(draft: DiagramDraft, guard: () => void): Promise<string | null> {
     if (!draft.path || this.saving.has(draft.id) || draft.candidate) return null;
@@ -166,10 +169,15 @@ export class DiagramStore {
     this.expected(draft, input.revision);
     if (action === "sync") {
       const nextScene = validateScene(input.scene);
-      const keepClean = draft.path !== null && draft.revision === draft.savedRevision && !hasSceneContentChanged(draft.scene, nextScene);
+      const contentChanged = hasSceneContentChanged(draft.scene, nextScene);
+      const keepClean = draft.path !== null && draft.revision === draft.savedRevision && !contentChanged;
       draft.scene = nextScene;
       draft.revision++;
       if (keepClean) draft.savedRevision = draft.revision;
+      if (!contentChanged && draft.history?.length) {
+        const last = draft.history[draft.history.length - 1]!;
+        if (last.afterRevision === draft.revision - 1) last.afterRevision = draft.revision;
+      }
       return structuredClone(draft);
     }
     if (action === "reloadDisk") {
@@ -180,6 +188,7 @@ export class DiagramStore {
       draft.diskHash = loaded.hash;
       draft.revision++;
       draft.savedRevision = draft.revision;
+      delete draft.history;
       return structuredClone(draft);
     }
     if (action === "initialize" || action === "accept" || action === "reject") {
@@ -188,9 +197,30 @@ export class DiagramStore {
       if (action === "initialize" && (draft.revision !== 0 || draft.scene.elements.length || candidate.patch)) throw new DiagramError("只能自动呈现尚未编辑的新图稿", 409);
       if (action === "accept" || action === "initialize") {
         if (candidate.baseRevision !== draft.revision) throw new DiagramError("候选基于旧图稿，不能覆盖最新手改；请拒绝后重新生成", 409);
-        draft.scene = validateScene(input.scene); draft.revision++;
+        const nextScene = validateScene(input.scene);
+        if (action === "accept" && (draft.revision > 0 || draft.scene.elements.length > 0 || !!candidate.patch)) {
+          const history: DiagramHistoryEntry[] = draft.history ? [...draft.history] : [];
+          history.push({ id: candidate.id, candidateId: candidate.id, beforeRevision: draft.revision, afterRevision: draft.revision + 1, scene: structuredClone(draft.scene) });
+          while (history.length > MAX_HISTORY || (history.length > 1 && new TextEncoder().encode(JSON.stringify(history)).length > MAX_HISTORY_BYTES)) history.shift();
+          draft.history = history;
+        }
+        draft.scene = nextScene; draft.revision++;
       }
       draft.candidate = null; return structuredClone(draft);
+    }
+    if (action === "undo") {
+      if (draft.candidate) throw new DiagramError("请先处理待确认的修改候选", 409);
+      if (!draft.history?.length) throw new DiagramError("没有可撤回的 AI 修改", 400, "no_history");
+      const idx = input.candidateId === undefined ? draft.history.length - 1 : draft.history.findIndex(entry => entry.candidateId === identifier(input.candidateId));
+      if (idx === -1) throw new DiagramError("该 AI 修改已撤回或超出可撤回历史", 409, "history_not_found");
+      const entry = draft.history[idx]!;
+      draft.scene = structuredClone(entry.scene);
+      draft.revision++;
+      if (draft.path !== null && draft.savedRevision === entry.beforeRevision) draft.savedRevision = draft.revision;
+      const remaining = draft.history.slice(0, idx);
+      if (remaining.length > 0) draft.history = remaining;
+      else delete draft.history;
+      return structuredClone(draft);
     }
     if (action === "save") {
       if (draft.candidate) throw new DiagramError("请先接受或拒绝修改候选");

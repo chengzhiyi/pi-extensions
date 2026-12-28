@@ -802,7 +802,7 @@ export interface Scene3DCandidate {
 }
 
 export interface Scene3DExportRecord {
-  kind: 'png' | 'mp4' | 'webm' | 'glb';
+  kind: 'png' | 'mp4' | 'webm' | 'glb' | 'blend';
   path: string;
   width?: number;
   height?: number;

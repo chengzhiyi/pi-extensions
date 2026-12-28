@@ -623,3 +623,185 @@ test("CompanionVoiceController resumes session handle on proactive goAway and re
     globalThis.WebSocket = origWs;
   }
 });
+
+test("CompanionVoiceController configures contextWindowCompression, gates silent PCM with audioStreamEnd, and preserves pre-roll", async () => {
+  const sent = [];
+  const origWs = globalThis.WebSocket;
+  class GatedWebSocket {
+    static OPEN = 1;
+    readyState = 1;
+    onopen = null;
+    onmessage = null;
+    onerror = null;
+    onclose = null;
+    constructor() { queueMicrotask(() => this.onopen?.()); }
+    send(data) {
+      const msg = JSON.parse(data);
+      sent.push(msg);
+      if (msg.setup) queueMicrotask(() => this.onmessage?.({ data: JSON.stringify({ setupComplete: {} }) }));
+    }
+    close() { this.readyState = 3; }
+  }
+  globalThis.WebSocket = GatedWebSocket;
+
+  try {
+    const emotions = new EmotionDirector();
+    const host = {
+      async invokeAction(action) {
+        if (action === "voice_capabilities") {
+          return { recommendedTrack: "realtime", providers: [{ provider: "google-vertex", authState: "ready", realtime: true, tts: false, stt: true }] };
+        }
+        if (action === "voice_mint_realtime") {
+          return {
+            provider: "google-vertex",
+            transport: "websocket",
+            url: "ws://127.0.0.1:4567/api/hosted-voice/realtime",
+            token: "rt_gated",
+            authQueryParam: "ticket",
+            model: "publishers/google/models/gemini-live-2.5-flash-native-audio",
+            expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          };
+        }
+        throw new Error(`Unexpected action ${action}`);
+      },
+      async sendMessage() {},
+    };
+    const voice = new CompanionVoiceController(
+      host,
+      emotions,
+      normalizeCompanionConfig({ voiceTrack: "auto" }),
+      () => {},
+      () => {},
+    );
+    voice.ensureAudioGraph = async () => {};
+    await voice.startCall();
+
+    const setup = sent.find((m) => m.setup)?.setup;
+    assert.equal(setup?.contextWindowCompression?.triggerTokens, 12000, "must enable sliding-window context compression");
+    assert.equal(setup?.contextWindowCompression?.slidingWindow?.targetTokens, 6000);
+    assert.equal(setup?.realtimeInputConfig?.automaticActivityDetection?.startOfSpeechSensitivity, "START_SENSITIVITY_LOW");
+
+    // 1. Extended silence right after connecting must transmit ZERO PCM frames
+    const silent = new Int16Array(320);
+    for (let i = 0; i < 60; i++) voice.onCaptureFrame(silent, 0.001);
+    assert.equal(sent.filter((m) => m.realtimeInput?.audio).length, 0, "idle silence must not burn outbound audio tokens");
+
+    // 2. First speech frame flushes buffered pre-roll + speech in one chunk (preserving initial syllables)
+    const speech = new Int16Array(320).fill(900);
+    voice.onCaptureFrame(speech, 0.03);
+    const audioMsgsAfterWake = sent.filter((m) => m.realtimeInput?.audio?.data);
+    assert.equal(audioMsgsAfterWake.length, 1);
+    const firstChunkBytes = Buffer.from(audioMsgsAfterWake[0].realtimeInput.audio.data, "base64").byteLength;
+    assert.ok(firstChunkBytes > speech.byteLength, "wake chunk should include pre-roll frames ahead of speech onset");
+
+    // 3. Trailing silence streams for 2s hang window (100 frames), then closes with audioStreamEnd and stops sending
+    for (let i = 0; i < 120; i++) voice.onCaptureFrame(silent, 0.001);
+    const streamEndMsgs = sent.filter((m) => m.realtimeInput?.audioStreamEnd === true);
+    assert.equal(streamEndMsgs.length, 1, "must emit audioStreamEnd once trailing silence exceeds hang window");
+    const audioCountAfterGate = sent.filter((m) => m.realtimeInput?.audio).length;
+    assert.equal(audioCountAfterGate, 101, "1 wake chunk + 100 trailing hang frames, then 0 silent frames");
+
+    // Further silence continues sending 0 frames and no duplicate audioStreamEnd
+    for (let i = 0; i < 50; i++) voice.onCaptureFrame(silent, 0.001);
+    assert.equal(sent.filter((m) => m.realtimeInput?.audio).length, audioCountAfterGate);
+    assert.equal(sent.filter((m) => m.realtimeInput?.audioStreamEnd === true).length, 1);
+
+    // 4. Muting while actively streaming immediately flushes with audioStreamEnd
+    voice.onCaptureFrame(speech, 0.03);
+    voice.setMuted(true);
+    assert.equal(sent.filter((m) => m.realtimeInput?.audioStreamEnd === true).length, 2, "muting mid-stream must emit audioStreamEnd");
+
+    voice.stopCall();
+    emotions.dispose();
+  } finally {
+    globalThis.WebSocket = origWs;
+  }
+});
+
+test("CompanionVoiceController auto-hangs up idle realtime call after timeout unless agent dispatch is active", async () => {
+  let wsClosed = false;
+  let wsInstance = null;
+  const origWs = globalThis.WebSocket;
+  class IdleWebSocket {
+    static OPEN = 1;
+    readyState = 1;
+    onopen = null;
+    onmessage = null;
+    onerror = null;
+    onclose = null;
+    constructor() {
+      wsInstance = this;
+      queueMicrotask(() => this.onopen?.());
+    }
+    send(data) {
+      const msg = JSON.parse(data);
+      if (msg.setup) queueMicrotask(() => this.onmessage?.({ data: JSON.stringify({ setupComplete: {} }) }));
+    }
+    close() {
+      wsClosed = true;
+      this.readyState = 3;
+    }
+  }
+  globalThis.WebSocket = IdleWebSocket;
+
+  try {
+    const emotions = new EmotionDirector();
+    let lastTelemetry = null;
+    const host = {
+      async invokeAction(action) {
+        if (action === "voice_capabilities") {
+          return { recommendedTrack: "realtime", providers: [{ provider: "google", authState: "ready", realtime: true, tts: false, stt: true }] };
+        }
+        if (action === "voice_mint_realtime") {
+          return {
+            provider: "google",
+            transport: "websocket",
+            url: "ws://127.0.0.1:4567/api/hosted-voice/realtime",
+            token: "rt_idle",
+            authQueryParam: "ticket",
+            model: "models/gemini-3.1-flash-live-preview",
+            expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          };
+        }
+        throw new Error(`Unexpected action ${action}`);
+      },
+      async sendMessage() {},
+    };
+    const voice = new CompanionVoiceController(
+      host,
+      emotions,
+      normalizeCompanionConfig({ voiceTrack: "auto" }),
+      () => {},
+      (t) => { lastTelemetry = t; },
+    );
+    voice.ensureAudioGraph = async () => {};
+    voice.realtimeIdleTimeoutMs = 50;
+
+    await voice.startCall();
+    assert.equal(voice.isActive, true);
+
+    // While a background agent task is dispatched, idle timer must NOT hang up early
+    await wsInstance.onmessage({
+      data: JSON.stringify({
+        toolCall: { functionCalls: [{ id: "fc-idle-1", name: "dispatch_to_agent", args: { instruction: "长任务", mode: "task" } }] },
+      }),
+    });
+    await new Promise((r) => setTimeout(r, 70));
+    assert.equal(voice.isActive, true, "must not auto-hangup while background dispatch is in flight");
+    assert.equal(wsClosed, false);
+
+    // Once background task finishes and user stays silent past timeout, call auto-hangs up cleanly
+    voice.onSessionActivity({ seq: 1, ts: Date.now(), sessionId: "s1", type: "assistant_delta", textPreview: "任务完成了" });
+    voice.onSessionActivity({ seq: 2, ts: Date.now(), sessionId: "s1", type: "idle" });
+    await new Promise((r) => setTimeout(r, 80));
+
+    assert.equal(voice.isActive, false, "idle realtime call must auto-hangup after timeout");
+    assert.equal(wsClosed, true);
+    assert.equal(lastTelemetry?.activeTrack, "idle");
+    assert.match(emotions.snapshot().caption, /长时间未说话.*自动挂断/);
+
+    emotions.dispose();
+  } finally {
+    globalThis.WebSocket = origWs;
+  }
+});

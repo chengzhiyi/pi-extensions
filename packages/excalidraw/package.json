@@ -4,6 +4,14 @@
   "description": "Self-contained hosted v2 Excalidraw plugin for pi-webapp",
   "type": "module",
   "license": "MIT",
+  "keywords": [
+    "pi-webapp-plugin",
+    "pi-webapp",
+    "excalidraw",
+    "diagram",
+    "whiteboard",
+    "design"
+  ],
   "main": "./dist/runtime.js",
   "files": [
     "dist",

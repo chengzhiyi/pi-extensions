@@ -118,6 +118,11 @@ const BARGE_IN_FRAMES = 4; // 80ms strong user speech triggers <10ms local barge
 const UI_SPEECH_CAPTION_RMS = 0.018;
 const UI_SPEECH_CAPTION_FRAMES = 3; // 60ms sustained voice prevents keyboard/fan clicks from flickering "听你说…"
 const REALTIME_THINKING_HINT_FRAMES = 32; // ~640ms quiet after user speech shows "思考中…" hint
+const REALTIME_CONTEXT_TRIGGER_TOKENS = 12_000; // cap Live context window so long calls never snowball O(N^2) input tokens
+const REALTIME_CONTEXT_TARGET_TOKENS = 6_000;
+const REALTIME_SILENCE_GATE_FRAMES = 100; // 2.0s trailing silence (safely past 650ms server VAD) before pausing audio with audioStreamEnd
+const REALTIME_PREROLL_FRAMES = 12; // 240ms local pre-roll preserved when waking from gated silence
+const DEFAULT_REALTIME_IDLE_TIMEOUT_MS = 180_000; // 3 min idle auto-hangup prevents forgotten Live sessions from billing
 const QUICK_DISPATCH_SUFFIX = "（语音速答：请用最少工具调用直接给出核心结论和关键数字，回复简洁）";
 
 /**
@@ -151,9 +156,15 @@ export class CompanionVoiceController {
   private reconnectAttempts = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private thinkingTimer: ReturnType<typeof setTimeout> | null = null;
+  private idleTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastRealtimeActivityMs = 0;
+  private realtimeStreamingAudio = false;
+  private realtimeSilentFrames = 0;
+  private realtimePreRollFrames: Int16Array[] = [];
   private sessionResumptionHandle: string | null = null;
   reconnectBaseDelayMs = 400;
   realtimeResponseTimeoutMs = 5500;
+  realtimeIdleTimeoutMs = DEFAULT_REALTIME_IDLE_TIMEOUT_MS;
   private speaking = false;
   private muted = false;
   private vadSpeechFrames = 0;
@@ -228,12 +239,17 @@ export class CompanionVoiceController {
     this.vadSilenceFrames = 0;
     this.bargeInFrames = 0;
     if (muted) {
+      this.sendRealtimeAudioStreamEnd();
+      this.realtimePreRollFrames = [];
       this.onMicRms?.(0);
       if (this.active && !this.speaking) {
         this.emotions.setVoiceState("idle", "已静音");
       }
-    } else if (this.active && !this.speaking) {
-      this.emotions.setVoiceState("listening", "听你说…");
+    } else if (this.active) {
+      if (this.realtimeWs) this.touchRealtimeActivity(this.callSeq);
+      if (!this.speaking) {
+        this.emotions.setVoiceState("listening", "听你说…");
+      }
     }
   }
 
@@ -252,6 +268,9 @@ export class CompanionVoiceController {
     this.bargeInFrames = 0;
     this.realtimeInputText = "";
     this.realtimeOutputText = "";
+    this.realtimeStreamingAudio = false;
+    this.realtimeSilentFrames = 0;
+    this.realtimePreRollFrames = [];
     this.vad.reset();
   }
 
@@ -348,6 +367,80 @@ export class CompanionVoiceController {
     }
   }
 
+  private clearIdleTimer(): void {
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
+  }
+
+  private touchRealtimeActivity(seq: number): void {
+    this.lastRealtimeActivityMs = Date.now();
+    this.armRealtimeIdleTimer(seq);
+  }
+
+  private armRealtimeIdleTimer(seq: number): void {
+    this.clearIdleTimer();
+    if (this.realtimeIdleTimeoutMs <= 0 || !this.active || this.callSeq !== seq || !this.realtimeWs) {
+      return;
+    }
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null;
+      if (!this.active || this.callSeq !== seq || !this.realtimeWs) return;
+      if (this.speaking || this.pendingAgentDispatches > 0) {
+        this.armRealtimeIdleTimer(seq);
+        return;
+      }
+      this.stopCall("长时间未说话，已自动挂断");
+    }, this.realtimeIdleTimeoutMs);
+    (this.idleTimer as { unref?: () => void }).unref?.();
+  }
+
+  private sendRealtimeAudioStreamEnd(): void {
+    if (!this.realtimeStreamingAudio) return;
+    this.realtimeStreamingAudio = false;
+    this.realtimeSilentFrames = 0;
+    if (this.realtimeWs && this.realtimeWs.readyState === WebSocket.OPEN) {
+      try {
+        this.realtimeWs.send(JSON.stringify({ realtimeInput: { audioStreamEnd: true } }));
+      } catch { /* ignore if WS closed concurrently */ }
+    }
+  }
+
+  private sendRealtimeAudioFrames(frames: readonly Int16Array[]): boolean {
+    if (!this.realtimeWs || this.realtimeWs.readyState !== WebSocket.OPEN) return false;
+    let bytes: Uint8Array;
+    if (frames.length === 1) {
+      const f = frames[0]!;
+      bytes = new Uint8Array(f.buffer, f.byteOffset, f.byteLength);
+    } else {
+      let totalSamples = 0;
+      for (const f of frames) totalSamples += f.length;
+      const merged = new Int16Array(totalSamples);
+      let offset = 0;
+      for (const f of frames) {
+        merged.set(f, offset);
+        offset += f.length;
+      }
+      bytes = new Uint8Array(merged.buffer, merged.byteOffset, merged.byteLength);
+    }
+    try {
+      this.realtimeWs.send(JSON.stringify({
+        realtimeInput: { audio: { mimeType: "audio/pcm;rate=16000", data: bytesToBase64(bytes) } },
+      }));
+      return true;
+    } catch {
+      const broken = this.realtimeWs;
+      this.realtimeWs = null;
+      this.realtimeStreamingAudio = false;
+      this.realtimeSilentFrames = 0;
+      this.realtimePreRollFrames = [];
+      try { broken.close(); } catch {}
+      this.scheduleRealtimeReconnect(this.callSeq, "send error");
+      return false;
+    }
+  }
+
   private armRealtimeResponseWatchdog(seq: number): void {
     this.clearThinkingTimer();
     if (this.realtimeResponseTimeoutMs <= 0) return;
@@ -426,11 +519,22 @@ export class CompanionVoiceController {
 
   private scheduleRealtimeReconnect(seq: number, reason: string): void {
     if (!this.active || this.callSeq !== seq) return;
+    if (
+      this.realtimeIdleTimeoutMs > 0
+      && this.lastRealtimeActivityMs > 0
+      && Date.now() - this.lastRealtimeActivityMs >= this.realtimeIdleTimeoutMs
+      && !this.speaking
+      && this.pendingAgentDispatches === 0
+    ) {
+      this.stopCall("长时间未说话，已自动挂断");
+      return;
+    }
     if (this.reconnectAttempts >= 3) {
       this.fallbackToStreamingAfterClose(reason);
       return;
     }
     this.clearReconnectTimer();
+    this.clearIdleTimer();
     this.reconnectAttempts++;
     this.reconnecting = true;
     this.resetTurnState();
@@ -445,6 +549,7 @@ export class CompanionVoiceController {
           this.reconnecting = false;
           this.reconnectAttempts = 0;
           this.resetTurnState();
+          this.touchRealtimeActivity(seq);
           this.emitTelemetry({ activeTrack: "realtime", lastError: null });
           this.emotions.setVoiceState(this.muted ? "idle" : "listening", this.muted ? "已静音" : "已重新接通，请说…");
           return;
@@ -504,6 +609,7 @@ export class CompanionVoiceController {
       if (result.connected) {
         this.resetTurnState();
         this.connecting = false;
+        this.touchRealtimeActivity(seq);
         this.emitTelemetry({ activeTrack: "realtime", lastError: null });
         this.emotions.setVoiceState(this.muted ? "idle" : "listening", this.muted ? "已静音" : "已接通，请说…");
         return;
@@ -528,14 +634,17 @@ export class CompanionVoiceController {
     );
   }
 
-  stopCall(): void {
+  stopCall(caption = ""): void {
     this.callSeq++;
     this.clearReconnectTimer();
     this.clearThinkingTimer();
+    this.clearIdleTimer();
+    this.sendRealtimeAudioStreamEnd();
     this.active = false;
     this.connecting = false;
     this.reconnecting = false;
     this.reconnectAttempts = 0;
+    this.lastRealtimeActivityMs = 0;
     this.sessionResumptionHandle = null;
     this.streamingTurnActive = false;
     this.pendingAgentDispatches = 0;
@@ -557,7 +666,7 @@ export class CompanionVoiceController {
     this.captureSink = null;
     this.onMicRms?.(0);
     this.emitTelemetry({ activeTrack: "idle" });
-    this.emotions.setVoiceState("idle", "");
+    this.emotions.setVoiceState("idle", caption);
   }
 
   private async connectGoogleRealtime(ticket: HostedVoiceRealtimeResult, seq: number): Promise<void> {
@@ -582,13 +691,19 @@ export class CompanionVoiceController {
               thinkingConfig: { thinkingBudget: 0 },
               speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: this.voiceHint?.voice || this.config.preferredVoice || "Puck" } } },
             },
+            contextWindowCompression: {
+              triggerTokens: REALTIME_CONTEXT_TRIGGER_TOKENS,
+              slidingWindow: {
+                targetTokens: REALTIME_CONTEXT_TARGET_TOKENS,
+              },
+            },
             sessionResumption: this.sessionResumptionHandle ? { handle: this.sessionResumptionHandle } : {},
             inputAudioTranscription: {},
             outputAudioTranscription: {},
             realtimeInputConfig: {
               automaticActivityDetection: {
                 disabled: false,
-                startOfSpeechSensitivity: "START_SENSITIVITY_HIGH",
+                startOfSpeechSensitivity: "START_SENSITIVITY_LOW",
                 endOfSpeechSensitivity: "END_SENSITIVITY_LOW",
                 prefixPaddingMs: 120,
                 silenceDurationMs: 650,
@@ -658,6 +773,7 @@ export class CompanionVoiceController {
         }
         if (msg.toolCall?.functionCalls?.length) {
           this.clearThinkingTimer();
+          this.touchRealtimeActivity(seq);
           for (const fc of msg.toolCall.functionCalls) {
             if (fc.name === "dispatch_to_agent" && fc.args?.instruction) {
               this.pendingAgentDispatches++;
@@ -679,6 +795,7 @@ export class CompanionVoiceController {
         }
         if (msg.serverContent?.inputTranscription?.text) {
           this.clearThinkingTimer();
+          this.touchRealtimeActivity(seq);
           if (this.realtimeOutputText) this.realtimeOutputText = "";
           this.realtimeInputText += msg.serverContent.inputTranscription.text;
           const heard = this.realtimeInputText.trim();
@@ -688,6 +805,7 @@ export class CompanionVoiceController {
         }
         if (msg.serverContent?.outputTranscription?.text) {
           this.clearThinkingTimer();
+          this.touchRealtimeActivity(seq);
           this.realtimeInputText = "";
           this.realtimeOutputText += msg.serverContent.outputTranscription.text;
           const spoken = this.realtimeOutputText.trim();
@@ -699,6 +817,7 @@ export class CompanionVoiceController {
         for (const p of parts) {
           if (p.inlineData?.data) {
             this.clearThinkingTimer();
+            this.touchRealtimeActivity(seq);
             if (!this.speaking && this.lastUserSpeechEndMs) {
               this.emitTelemetry({ lastTtfaMs: Math.round(performance.now() - this.lastUserSpeechEndMs) });
               this.lastUserSpeechEndMs = 0;
@@ -745,20 +864,36 @@ export class CompanionVoiceController {
     this.onMicRms?.(rms);
     const { isSpeech } = this.vad.evaluate(rms, this.vadSpeechFrames > 0);
 
-    // Track A: continuously stream 20ms PCM directly over realtime WebSocket so server-side
-    // semantic VAD handles natural breath pauses and native interruption without client cutoffs.
+    // Track A: silence-gated continuous PCM streaming with local pre-roll + official audioStreamEnd.
+    // Streams smoothly across speech & natural pauses so server-side semantic VAD handles turn-taking
+    // and barge-in, while pausing outbound PCM during extended silence so idle calls burn zero tokens.
     if (this.realtimeWs && this.realtimeWs.readyState === WebSocket.OPEN) {
-      const bytes = new Uint8Array(pcm16.buffer, pcm16.byteOffset, pcm16.byteLength);
-      try {
-        this.realtimeWs.send(JSON.stringify({
-          realtimeInput: { audio: { mimeType: "audio/pcm;rate=16000", data: bytesToBase64(bytes) } },
-        }));
-      } catch {
-        const broken = this.realtimeWs;
-        this.realtimeWs = null;
-        try { broken.close(); } catch {}
-        this.scheduleRealtimeReconnect(this.callSeq, "send error");
-        return;
+      if (isSpeech) {
+        this.touchRealtimeActivity(this.callSeq);
+        this.realtimeSilentFrames = 0;
+        if (!this.realtimeStreamingAudio) {
+          const burst = this.realtimePreRollFrames.length
+            ? [...this.realtimePreRollFrames, pcm16]
+            : [pcm16];
+          this.realtimePreRollFrames = [];
+          this.realtimeStreamingAudio = true;
+          if (!this.sendRealtimeAudioFrames(burst)) return;
+        } else if (!this.sendRealtimeAudioFrames([pcm16])) {
+          return;
+        }
+      } else if (this.realtimeStreamingAudio) {
+        this.realtimeSilentFrames++;
+        if (this.realtimeSilentFrames <= REALTIME_SILENCE_GATE_FRAMES) {
+          if (!this.sendRealtimeAudioFrames([pcm16])) return;
+        } else {
+          this.sendRealtimeAudioStreamEnd();
+          this.realtimePreRollFrames = [pcm16];
+        }
+      } else {
+        this.realtimePreRollFrames.push(pcm16);
+        if (this.realtimePreRollFrames.length > REALTIME_PREROLL_FRAMES) {
+          this.realtimePreRollFrames.shift();
+        }
       }
 
       if (this.speaking) {
@@ -910,6 +1045,7 @@ export class CompanionVoiceController {
                 text: `[后台任务已完成，请用1~2句自然中文口语直接告诉用户结果]：${summary}`,
               },
             }));
+            this.touchRealtimeActivity(this.callSeq);
           } catch { /* ignore if WS closed concurrently */ }
         }
       }

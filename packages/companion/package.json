@@ -4,6 +4,14 @@
   "description": "Character-agnostic, local-first 3D voice companion hosted v2 plugin for pi-webapp supporting .vrm / .glb avatar packs, emotion state sync, and low-latency voice calls",
   "type": "module",
   "license": "MIT",
+  "keywords": [
+    "pi-webapp-plugin",
+    "pi-webapp",
+    "3d",
+    "companion",
+    "voice",
+    "media3d"
+  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/chengzhiyi/pi-extensions.git",

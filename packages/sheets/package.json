@@ -4,6 +4,14 @@
   "description": "Self-contained hosted v2 spreadsheet plugin for pi-webapp, built on Univer Sheets",
   "type": "module",
   "license": "MIT",
+  "keywords": [
+    "pi-webapp-plugin",
+    "pi-webapp",
+    "sheets",
+    "spreadsheet",
+    "xlsx",
+    "csv"
+  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/chengzhiyi/pi-extensions.git",

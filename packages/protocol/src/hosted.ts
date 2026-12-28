@@ -1,6 +1,10 @@
 /** Hosted v2 plugins run outside the host's JS realm. Only data crosses this API. */
 export const HOSTED_API_VERSION = 2 as const;
 export const HOSTED_RUNTIME_PROTOCOL = 1 as const;
+/** Standard npm keyword used for decentralized plugin discovery (paralleling Pi's `pi-package`). */
+export const HOSTED_DISCOVERY_KEYWORD = "pi-webapp-plugin" as const;
+/** Official npm package scope verified automatically during discovery. */
+export const HOSTED_OFFICIAL_SCOPE = "@chengzhiyi/" as const;
 export type HostedJson = null | boolean | number | string | HostedJson[] | { [key: string]: HostedJson };
 export interface HostedResource { path: string; sha256: string; bytes: number; mime: string }
 export interface HostedResourceManifest { version: 1; files: HostedResource[] }

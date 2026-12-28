@@ -64,6 +64,15 @@ export interface RenderSequenceRequest {
   waitMs?: number;
 }
 
+export interface ExportBlendRequest {
+  scene: Scene3DDocument;
+  time: number;
+  outputPath: string;
+  packResources?: boolean;
+  workspacePath?: string | null;
+  waitMs?: number;
+}
+
 export type OfflineJobState = 'queued' | 'running' | 'done' | 'failed' | 'cancelled' | 'timed_out';
 
 export interface OfflineRenderJobView {
@@ -87,6 +96,7 @@ export interface RenderBackend {
   renderFrame(req: RenderFrameRequest): Promise<Scene3DLookRenderedFrame[]>;
   startFrameJob?(req: RenderFrameRequest): Promise<OfflineRenderJobView>;
   startSequenceJob?(req: RenderSequenceRequest): Promise<OfflineRenderJobView>;
+  startExportBlendJob?(req: ExportBlendRequest): Promise<OfflineRenderJobView>;
   getJobStatus?(jobId: string, waitMs?: number): Promise<OfflineRenderJobView>;
   cancelJob?(jobId: string): Promise<OfflineRenderJobView>;
 }
@@ -460,6 +470,25 @@ export class BlenderHostedBackend implements RenderBackend {
         ...(sceneBaseDir && sceneBaseDir !== '.' ? { sceneBaseDir } : {}),
       },
       waitMs: req.waitMs ?? 0,
+    })) as HostJobViewResponse;
+    return this.mapJobView(view);
+  }
+
+  async startExportBlendJob(req: ExportBlendRequest): Promise<OfflineRenderJobView> {
+    const time = Number.isFinite(req.time) ? Math.max(0, req.time) : 0;
+    const payloadPath = await this.writeJobPayload(req.scene, [time], req.workspacePath ?? null);
+    const sceneBaseDir = req.workspacePath ? dirnamePosix(req.workspacePath) : undefined;
+    const view = (await this.deps.broker.call('jobs.start', {
+      command: 'export_blend',
+      folder: '.',
+      args: {
+        scene: payloadPath,
+        output: req.outputPath,
+        time,
+        packResources: req.packResources !== false,
+        ...(sceneBaseDir && sceneBaseDir !== '.' ? { sceneBaseDir } : {}),
+      },
+      waitMs: req.waitMs ?? 15_000,
     })) as HostJobViewResponse;
     return this.mapJobView(view);
   }
