@@ -18,6 +18,7 @@ import base64
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -47,7 +48,7 @@ def parse_cli_args() -> argparse.Namespace:
         argv = []
 
     p = argparse.ArgumentParser(description="pi-3d headless Blender bridge")
-    p.add_argument("--mode", choices=["frame", "sequence"], required=True)
+    p.add_argument("--mode", choices=["frame", "sequence", "export_blend"], required=True)
     p.add_argument("--scene", required=True)
     p.add_argument("--output", default="")
     p.add_argument("--output-dir", default="")
@@ -65,6 +66,8 @@ def parse_cli_args() -> argparse.Namespace:
     p.add_argument("--resume", default="0")
     p.add_argument("--transparent", default="0")
     p.add_argument("--safe-zone", default="0")
+    p.add_argument("--pack-resources", default="1")
+    p.add_argument("--cleanup-scene", default="0")
     p.add_argument("--scene-base-dir", default="")
     return p.parse_args(argv)
 
@@ -231,9 +234,19 @@ def build_pbr_material(
 
     if unlit:
         em = nt.nodes.new("ShaderNodeEmission")
+        em.name = "Pi3DUnlitEmission"
         em.location = (180, 0)
         em.inputs["Color"].default_value = color_rgba
         em.inputs["Strength"].default_value = 1.0
+        transp = nt.nodes.new("ShaderNodeBsdfTransparent")
+        transp.location = (180, -160)
+        mix = nt.nodes.new("ShaderNodeMixShader")
+        mix.name = "Pi3DOpacityMix"
+        mix.location = (360, 0)
+        mix.inputs["Fac"].default_value = opacity
+        nt.links.new(transp.outputs["BSDF"], mix.inputs[1])
+        nt.links.new(em.outputs["Emission"], mix.inputs[2])
+        nt.links.new(mix.outputs["Shader"], out_node.inputs["Surface"])
         src = image_src or spec.get("map")
         if src:
             img = load_image_from_ref(src, workspace_root, scene_base_dir, temp_dir, non_color=False)
@@ -243,18 +256,12 @@ def build_pbr_material(
                 tex.image = img
                 nt.links.new(tex.outputs["Color"], em.inputs["Color"])
                 if opacity < 0.999 or img.depth == 32:
-                    transp = nt.nodes.new("ShaderNodeBsdfTransparent")
-                    mix = nt.nodes.new("ShaderNodeMixShader")
                     math_mul = nt.nodes.new("ShaderNodeMath")
+                    math_mul.name = "Pi3DOpacityMul"
                     math_mul.operation = 'MULTIPLY'
                     math_mul.inputs[1].default_value = opacity
                     nt.links.new(tex.outputs["Alpha"], math_mul.inputs[0])
                     nt.links.new(math_mul.outputs["Value"], mix.inputs["Fac"])
-                    nt.links.new(transp.outputs["BSDF"], mix.inputs[1])
-                    nt.links.new(em.outputs["Emission"], mix.inputs[2])
-                    nt.links.new(mix.outputs["Shader"], out_node.inputs["Surface"])
-                    return mat
-        nt.links.new(em.outputs["Emission"], out_node.inputs["Surface"])
         return mat
 
     bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
@@ -945,6 +952,10 @@ def configure_render_engine(args: argparse.Namespace, scene_doc: dict) -> None:
         log_progress(f"engine={chosen_eevee} samples={samples}")
 
 
+def strip_blender_dup_suffix(name: str) -> str:
+    return re.sub(r"\.\d{3}$", "", name)
+
+
 def build_scene_objects(
     scene_doc: dict,
     workspace_root: Path,
@@ -954,6 +965,8 @@ def build_scene_objects(
     obj_map: dict[str, bpy.types.Object] = {}
     glb_children_map: dict[str, list[bpy.types.Object]] = {}
     glb_subnode_rest: dict[str, tuple[Vector, Euler, Vector]] = {}
+    glb_actions_map: dict[str, list[bpy.types.Action]] = {}
+    glb_action_targets: dict[str, dict[str, list[tuple[bpy.types.Object, object | None]]]] = {}
 
     # Pass 1: create all objects
     for spec in scene_doc.get("objects") or []:
@@ -976,10 +989,26 @@ def build_scene_objects(
             asset_ref = geom.get("assetPath")
             glb_path = resolve_jailed_path(workspace_root, asset_ref, scene_base_dir) if asset_ref else None
             if glb_path is not None:
-                before = set(bpy.data.objects)
+                before_objs = set(bpy.data.objects)
+                before_actions = set(bpy.data.actions)
                 bpy.ops.import_scene.gltf(filepath=str(glb_path))
-                imported = [o for o in bpy.data.objects if o not in before]
+                imported = [o for o in bpy.data.objects if o not in before_objs]
+                imported_actions = [a for a in bpy.data.actions if a not in before_actions]
                 glb_children_map[oid] = imported
+                glb_actions_map[oid] = imported_actions
+                targets_by_action: dict[str, list[tuple[bpy.types.Object, object | None]]] = {}
+                for imp in imported:
+                    ad = imp.animation_data
+                    if ad is not None:
+                        if ad.action is not None:
+                            slot = getattr(ad, "action_slot", None)
+                            targets_by_action.setdefault(ad.action.name, []).append((imp, slot))
+                        for track in list(ad.nla_tracks):
+                            for strip in list(track.strips):
+                                if strip.action is not None:
+                                    slot = getattr(strip, "action_slot", None)
+                                    targets_by_action.setdefault(strip.action.name, []).append((imp, slot))
+                glb_action_targets[oid] = targets_by_action
                 for imp in imported:
                     if imp.parent is None:
                         imp.parent = anchor
@@ -995,7 +1024,7 @@ def build_scene_objects(
                             attach_procedural_fuzz(imp, mat_spec["fuzz"], base_m)
                         if any(k in mat_spec for k in ("subsurface", "sheen", "sheenColor", "sheenRoughness")):
                             for slot in imp.material_slots:
-                                if slot.material and slot.material.use_nodes:
+                                if slot.material and slot.material.node_tree:
                                     bsdf = next((n for n in slot.material.node_tree.nodes if n.type == 'BSDF_PRINCIPLED'), None)
                                     if bsdf is not None:
                                         if "subsurface" in mat_spec:
@@ -1049,7 +1078,168 @@ def build_scene_objects(
         bobj.hide_render = not visible
         bobj.hide_viewport = not visible
 
-    return obj_map, glb_children_map, glb_subnode_rest
+    return obj_map, glb_children_map, glb_subnode_rest, glb_actions_map, glb_action_targets
+
+
+def apply_material_opacity(mat: bpy.types.Material | None, opacity: float) -> None:
+    if mat is None or not getattr(mat, "node_tree", None):
+        return
+    alpha = clamp(opacity, 0.0, 1.0)
+    nt = mat.node_tree
+    mul_node = nt.nodes.get("Pi3DOpacityMul")
+    if mul_node is not None and len(mul_node.inputs) > 1:
+        mul_node.inputs[1].default_value = alpha
+        return
+    mix_node = nt.nodes.get("Pi3DOpacityMix")
+    if mix_node is not None:
+        mix_node.inputs["Fac"].default_value = alpha
+        return
+    for node in nt.nodes:
+        if node.type == 'BSDF_PRINCIPLED':
+            set_bsdf_input(node, ["Alpha"], alpha)
+
+
+def apply_object_opacity(bobj: bpy.types.Object, opacity: float, glb_children: list[bpy.types.Object] | None = None) -> None:
+    alpha = clamp(opacity, 0.0, 1.0)
+    if bobj.type == 'MESH' and bobj.data and getattr(bobj.data, "materials", None):
+        for mat in bobj.data.materials:
+            apply_material_opacity(mat, alpha)
+    if glb_children:
+        for child in glb_children:
+            if child.type == 'MESH' and child.data and getattr(child.data, "materials", None):
+                for mat in child.data.materials:
+                    apply_material_opacity(mat, alpha)
+
+
+def resolve_glb_action(actions: list[bpy.types.Action], clip_name: str) -> bpy.types.Action | None:
+    if not actions:
+        return None
+    if clip_name == "*":
+        return actions[0]
+    for action in actions:
+        if action.name == clip_name:
+            return action
+    for action in actions:
+        if strip_blender_dup_suffix(action.name) == clip_name:
+            return action
+    return None
+
+
+def configure_glb_nla_clips(
+    glb_clips: list[dict],
+    fps: float,
+    glb_children_map: dict[str, list[bpy.types.Object]],
+    glb_actions_map: dict[str, list[bpy.types.Action]],
+    glb_action_targets: dict[str, dict[str, list[tuple[bpy.types.Object, object | None]]]],
+) -> None:
+    if not glb_clips:
+        return
+
+    # Group clips by GLB object ID so multiple GLBs evaluate at independent times without clobbering each other
+    clips_by_oid: dict[str, list[dict]] = {}
+    for entry in glb_clips:
+        oid = str(entry.get("objectId") or "")
+        if oid:
+            clips_by_oid.setdefault(oid, []).append(entry)
+
+    scene = bpy.context.scene
+    safe_fps = max(1.0, float(fps))
+    scene.render.fps = max(1, int(round(safe_fps)))
+
+    for oid, entries in clips_by_oid.items():
+        children = glb_children_map.get(oid) or []
+        own_actions = glb_actions_map.get(oid) or []
+        targets_map = glb_action_targets.get(oid) or {}
+        if not children or not own_actions:
+            continue
+
+        # Clear existing active action and NLA tracks on this GLB's objects before pushing deterministic frame strips
+        for imp in children:
+            if imp.animation_data is not None:
+                imp.animation_data.action = None
+                imp.animation_data.use_nla = True
+                for track in list(imp.animation_data.nla_tracks):
+                    imp.animation_data.nla_tracks.remove(track)
+
+        for idx, entry in enumerate(entries):
+            clip_name = str(entry.get("clip") or "*")
+            clip_time = float(entry.get("clipTime", 0.0))
+            weight = clamp(entry.get("weight", 1.0), 0.0, 1.0)
+            loop = entry.get("loop", True) is not False
+            if weight <= 1e-4:
+                continue
+
+            action = resolve_glb_action(own_actions, clip_name)
+            if action is None:
+                continue
+
+            a_start, a_end = action.frame_range
+            a_span = max(0.0, float(a_end) - float(a_start))
+            raw_offset = max(0.0, clip_time) * safe_fps
+            if loop and a_span > 1e-6:
+                eval_frame = float(a_start) + (raw_offset % a_span)
+            elif a_span > 1e-6:
+                eval_frame = clamp(float(a_start) + raw_offset, float(a_start), float(a_end))
+            else:
+                eval_frame = float(a_start)
+
+            # Prefer the exact object(s) & action_slot(s) wired by the glTF importer for this action
+            recorded_targets = targets_map.get(action.name)
+            if recorded_targets:
+                target_pairs = recorded_targets
+            else:
+                target_pairs = [(imp, None) for imp in children if imp.type in ('ARMATURE', 'MESH', 'EMPTY')]
+
+            seen_objs = set()
+            for imp, recorded_slot in target_pairs:
+                if imp in seen_objs:
+                    continue
+                seen_objs.add(imp)
+                if imp.animation_data is None:
+                    imp.animation_data_create()
+                ad = imp.animation_data
+                ad.use_nla = True
+                track = ad.nla_tracks.new()
+                track.name = f"Pi3DClip_{idx}_{clip_name}"
+                try:
+                    strip = track.strips.new(name=f"Strip_{idx}", start=1, action=action)
+                except Exception:
+                    continue
+                if hasattr(strip, "action_slot"):
+                    chosen_slot = recorded_slot
+                    if chosen_slot is None:
+                        suitable = list(getattr(strip, "action_suitable_slots", []) or [])
+                        if suitable:
+                            chosen_slot = suitable[0]
+                        else:
+                            slots = list(getattr(action, "slots", []) or [])
+                            if slots:
+                                chosen_slot = slots[0]
+                    if chosen_slot is not None:
+                        try:
+                            strip.action_slot = chosen_slot
+                        except Exception:
+                            pass
+                strip.use_animated_time = False
+                strip.action_frame_start = eval_frame
+                strip.action_frame_end = eval_frame + 1.0
+                strip.frame_start = 1.0
+                strip.frame_end = 2.0
+                strip.extrapolation = 'HOLD'
+                strip.blend_type = 'REPLACE'
+                if weight >= 0.999:
+                    strip.use_animated_influence = False
+                    strip.influence = 1.0
+                else:
+                    strip.use_animated_influence = True
+                    strip.influence = weight
+                    try:
+                        strip.keyframe_insert(data_path="influence", frame=1)
+                    except Exception:
+                        pass
+
+    # Single unified frame evaluation across all GLBs
+    scene.frame_set(1)
 
 
 def apply_evaluated_frame(
@@ -1059,12 +1249,14 @@ def apply_evaluated_frame(
     obj_map: dict[str, bpy.types.Object],
     glb_children_map: dict[str, list[bpy.types.Object]],
     glb_subnode_rest: dict[str, tuple[Vector, Euler, Vector]],
+    glb_actions_map: dict[str, list[bpy.types.Action]],
+    glb_action_targets: dict[str, dict[str, list[tuple[bpy.types.Object, object | None]]]],
     light_map: dict[str, tuple[bpy.types.Object, str, float]],
 ) -> None:
     frame = eval_entry.get("frame") or {}
     fps = float((scene_doc.get("timeline") or {}).get("fps") or 24.0)
 
-    # 1. Object transforms & visibility
+    # 1. Object transforms, visibility, and dynamic opacity
     vis_overrides = frame.get("visibilityOverrides") or {}
     for oid, tf in (frame.get("objects") or {}).items():
         bobj = obj_map.get(oid)
@@ -1075,27 +1267,21 @@ def apply_evaluated_frame(
             tf.get("rotation") or [0.0, 0.0, 0.0],
             tf.get("scale") or [1.0, 1.0, 1.0],
         )
+        if "opacity" in tf and tf["opacity"] is not None:
+            apply_object_opacity(bobj, float(tf["opacity"]), glb_children_map.get(oid))
         if oid in vis_overrides:
             vis = bool(vis_overrides[oid])
             bobj.hide_render = not vis
             bobj.hide_viewport = not vis
 
-    # 2. GLB embedded animation clips
-    for clip_entry in eval_entry.get("glbClips") or []:
-        oid = clip_entry.get("objectId")
-        clip_name = clip_entry.get("clip")
-        clip_time = float(clip_entry.get("clipTime", 0.0))
-        action = bpy.data.actions.get(clip_name)
-        if action is None and clip_name == "*" and len(bpy.data.actions) > 0:
-            action = bpy.data.actions[0]
-        if action is not None:
-            for imp in glb_children_map.get(oid, []):
-                if imp.animation_data is None:
-                    imp.animation_data_create()
-                imp.animation_data.action = action
-            scene = bpy.context.scene
-            scene.render.fps = max(1, int(round(fps)))
-            scene.frame_set(int(round(clip_time * fps)))
+    # 2. GLB embedded animation clips (isolated per-GLB via NLA strips so multi-GLB times/weights never collide)
+    configure_glb_nla_clips(
+        eval_entry.get("glbClips") or [],
+        fps,
+        glb_children_map,
+        glb_actions_map,
+        glb_action_targets,
+    )
 
     # 3. GLB sub-node transform offsets
     for key, tf in (frame.get("subNodes") or {}).items():
@@ -1204,15 +1390,54 @@ def main() -> int:
         setup_world(scene_doc, workspace_root, scene_base_dir, transparent=(args.transparent == "1"))
         light_map = setup_lights(scene_doc)
         cam_obj = setup_camera(scene_doc)
-        obj_map, glb_children_map, glb_subnode_rest = build_scene_objects(
+        obj_map, glb_children_map, glb_subnode_rest, glb_actions_map, glb_action_targets = build_scene_objects(
             scene_doc, workspace_root, scene_base_dir, temp_dir
         )
+
+        if args.mode == "export_blend":
+            out_path = resolve_jailed_output(workspace_root, args.output)
+            if out_path.suffix.lower() != ".blend":
+                raise ValueError(f"export_blend requires a .blend output path: {args.output}")
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            entry = evaluated_frames[0] if evaluated_frames else fallback_evaluated_entry(scene_doc, args.time)
+            apply_evaluated_frame(
+                entry,
+                scene_doc,
+                cam_obj,
+                obj_map,
+                glb_children_map,
+                glb_subnode_rest,
+                glb_actions_map,
+                glb_action_targets,
+                light_map,
+            )
+            log_progress("export_blend packing (50%)")
+            if args.pack_resources != "0":
+                try:
+                    bpy.ops.file.pack_all()
+                except Exception:
+                    pass
+            bpy.ops.wm.save_as_mainfile(filepath=str(out_path))
+            rel_out = out_path.relative_to(workspace_root).as_posix()
+            log_progress("export_blend saved (100%)")
+            print(f"PI3D_OUTPUT_FILE {rel_out}", flush=True)
+            return 0
 
         if args.mode == "frame":
             out_path = resolve_jailed_output(workspace_root, args.output)
             out_path.parent.mkdir(parents=True, exist_ok=True)
             entry = evaluated_frames[0] if evaluated_frames else fallback_evaluated_entry(scene_doc, args.time)
-            apply_evaluated_frame(entry, scene_doc, cam_obj, obj_map, glb_children_map, glb_subnode_rest, light_map)
+            apply_evaluated_frame(
+                entry,
+                scene_doc,
+                cam_obj,
+                obj_map,
+                glb_children_map,
+                glb_subnode_rest,
+                glb_actions_map,
+                glb_action_targets,
+                light_map,
+            )
             bpy.context.scene.render.filepath = str(out_path)
             log_progress("frame 1/1 (10%)")
             bpy.ops.render.render(write_still=True)
@@ -1246,7 +1471,17 @@ def main() -> int:
                 pct = int(round(((idx + 1) / total) * 100))
                 log_progress(f"frame {idx + 1}/{total} ({pct}%) [resumed]")
                 continue
-            apply_evaluated_frame(entry, scene_doc, cam_obj, obj_map, glb_children_map, glb_subnode_rest, light_map)
+            apply_evaluated_frame(
+                entry,
+                scene_doc,
+                cam_obj,
+                obj_map,
+                glb_children_map,
+                glb_subnode_rest,
+                glb_actions_map,
+                glb_action_targets,
+                light_map,
+            )
             bpy.context.scene.render.filepath = str(frame_file)
             bpy.ops.render.render(write_still=True)
             rendered_paths.append(frame_file)
@@ -1299,6 +1534,16 @@ def main() -> int:
         return 0
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
+        if (
+            args.cleanup_scene == "1"
+            and scene_path.name.startswith("_pi3d_render_job_")
+            and scene_path.suffix == ".json"
+        ):
+            try:
+                scene_path.relative_to(workspace_root)
+                scene_path.unlink(missing_ok=True)
+            except Exception:
+                pass
 
 
 if __name__ == "__main__":

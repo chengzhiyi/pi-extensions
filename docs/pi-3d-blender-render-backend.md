@@ -3,7 +3,7 @@ id: pi-3d-blender-render-backend
 title: "@chengzhiyi/pi-3d Pluggable RenderBackend & Optional Local Blender Bridge"
 layer: architecture
 triggers: [pi-3d, blender, cycles, eevee, render-backend, blender-bridge, metal, oidn, subsurface, fuzz, scene3d_render]
-updated: "2026-12-26"
+updated: "2026-12-28"
 status: active
 ---
 
@@ -33,7 +33,9 @@ status: active
 Let $B = R_x(+90^\circ)$ map Three.js vectors $(x, y, z)_T \mapsto (x, -z, y)_B$ with $\det(B) = +1$ (right-handed, preserves face winding):
 - **Object & hierarchy transforms**: Every primitive mesh created in `blender-bridge.py` transforms its vertices by $B$, and Blender's native glTF importer already outputs vertices in $B$-space. Applying $M_B = B \cdot M_T \cdot B^{-1}$ to every node's `matrix_basis` ensures parent-child hierarchies compose identically: $(B M_{\text{parent}} B^{-1})(B M_{\text{child}} B^{-1}) = B (M_{\text{parent}} M_{\text{child}}) B^{-1}$.
 - **Camera orientation & vertical FOV**: Because Blender's camera natively looks down local `-Z` with local `+Y` up (identical to Three.js `PerspectiveCamera`), its world matrix is $M_{\text{cam}, B} = B \cdot M_{\text{cam}, T}$ (no right-side $B^{-1}$). Setting `cam.data.sensor_fit = 'VERTICAL'` and `cam.data.angle = radians(fov)` matches Three.js's vertical FOV across all aspect ratios (`16:9`, `9:16`, `3:4`).
-- **Deterministic timeline pre-evaluation**: `buildBlenderRenderPayload` evaluates every target timestamp in Node using `evaluateSceneAt` + `evaluateClipTracksAt` + `evaluateGlbClipTime` and passes the exact `evaluatedFrames` snapshot inside the job JSON payload. All easings, cubic Beziers, Catmull-Rom camera splines, IK/LookAt/spring constraints, acting cues, GLB clip timings, sub-node offsets, and morph weights therefore match Three.js frame-for-frame.
+- **Deterministic timeline pre-evaluation**: `buildBlenderRenderPayload` evaluates every target timestamp in Node using `evaluateSceneAt` + `evaluateClipTracksAt` + `evaluateGlbClipTime` and passes the exact `evaluatedFrames` snapshot inside the job JSON payload. All easings, cubic Beziers, Catmull-Rom camera splines, IK/LookAt/spring constraints, acting cues, dynamic `opacity` keyframes, per-GLB isolated NLA clip timings & blend weights (avoiding cross-GLB `frame_set` or action-name collisions), sub-node offsets, and morph weights therefore match Three.js frame-for-frame.
+- **One-way `.blend` project export (`export_blend`)**: Creators can export the complete aligned scene (optionally packing external textures/HDRIs via `packResources: true`) to a workspace `.blend` file via the Inspector / Export menu or `scene3d_render({ mode: "export_blend" })` for advanced Blender GUI finishing without maintaining bidirectional `.blend` sync.
+- **Zero workspace pollution (ephemeral cleanup)**: Ephemeral `_pi3d_render_job_*.json` payloads and `_pi3d_look_*.png` preview renders are automatically unlinked inside the workspace root by the host `HostedJobRunner` `cleanup` lifecycle once outputs are read (or on failure/cancellation).
 
 ---
 

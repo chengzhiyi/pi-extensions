@@ -358,3 +358,158 @@ test('available Blender backend dispatches frame, sequence, job_status, and canc
   const eeveeBackend = new BlenderHostedBackend('eevee', { broker: mock.broker as never, io: createWorkspaceIO(mock.broker as never) });
   assert.equal((await eeveeBackend.detect()).available, true);
 });
+
+test('export_blend dispatches host export_blend command via scene3d_render tool and render_export_blend action and records .blend export', async () => {
+  const startedArgs: Array<Record<string, unknown>> = [];
+  const mock = createMockBroker({
+    toolchainStatus: {
+      toolchain: 'blender',
+      state: 'ready',
+      missing: [],
+      version: '5.3.1',
+      error: null,
+    },
+    onJobStart(input) {
+      startedArgs.push(input);
+      const command = String(input.command);
+      const args = (input.args ?? {}) as Record<string, unknown>;
+      return {
+        jobId: `job-${startedArgs.length}`,
+        command,
+        state: 'done',
+        exitCode: 0,
+        progress: 'blend exported (100%)',
+        elapsedMs: 650,
+        output: `PI3D_OUTPUT_FILE ${String(args.output)}`,
+        files: [String(args.output)],
+      };
+    },
+  });
+
+  const runtime = createRuntime(
+    {
+      pluginId: '@chengzhiyi/pi-3d',
+      version: '0.1.16',
+      generation: 1,
+      broker: mock.broker as never,
+    },
+    { renderBridge: null },
+  );
+
+  const scope = { sessionId: 's1', workspaceId: 'w1', cwd: '/tmp/ws' };
+  const created = (await runtime.invoke({
+    requestId: 'b1',
+    generation: 1,
+    scope,
+    kind: 'tool',
+    action: 'create',
+    input: { title: 'Blend Handoff Studio' },
+  })) as { details: { sceneId: string } };
+
+  // 1. Agent tool mode: 'export_blend'
+  const toolRes = (await runtime.invoke({
+    requestId: 'b2',
+    generation: 1,
+    scope,
+    kind: 'tool',
+    action: 'render_offline',
+    input: {
+      mode: 'export_blend',
+      time: 1.25,
+      packResources: true,
+      outputPath: 'scenes/handoff.blend',
+    },
+  })) as { details: { command: string; state: string; files: string[] } };
+  assert.equal(toolRes.details.command, 'export_blend');
+  assert.equal(toolRes.details.state, 'done');
+  assert.deepEqual(toolRes.details.files, ['scenes/handoff.blend']);
+
+  // 2. UI action: 'render_export_blend' with default .blend path & packResources=false
+  const actionRes = (await runtime.invoke({
+    requestId: 'b3',
+    generation: 1,
+    scope,
+    kind: 'action',
+    action: 'render_export_blend',
+    input: {
+      sceneId: created.details.sceneId,
+      time: 0.5,
+      packResources: false,
+    },
+  })) as {
+    job: { command: string; state: string; files?: string[] };
+    record: { exports: Array<{ kind: string; path: string }> };
+  };
+  assert.equal(actionRes.job.command, 'export_blend');
+  assert.equal(actionRes.job.state, 'done');
+  assert.ok(actionRes.job.files?.[0]?.endsWith('.blend'));
+  assert.ok(
+    actionRes.record.exports.some((e) => e.kind === 'blend' && e.path === 'scenes/handoff.blend'),
+    'exported .blend should be recorded in scene exports',
+  );
+  assert.equal(startedArgs.length, 2);
+  assert.equal((startedArgs[0]?.args as Record<string, unknown>).packResources, true);
+  assert.equal((startedArgs[1]?.args as Record<string, unknown>).packResources, false);
+});
+
+test('buildBlenderRenderPayload captures dynamic per-frame opacity and multi-GLB independent clip states', () => {
+  const doc = normalizeScene({
+    title: 'Multi-GLB + Opacity Parity',
+    objects: [
+      {
+        id: 'fade_box',
+        type: 'box',
+        position: [0, 0.5, 0],
+        rotation: [0, 0, 0],
+        scale: [1, 1, 1],
+        material: { color: '#ff8844', opacity: 1 },
+      },
+      {
+        id: 'hero_a',
+        type: 'glb',
+        position: [-1, 0, 0],
+        rotation: [0, 0, 0],
+        scale: [1, 1, 1],
+        geometry: { assetPath: 'scenes/a.glb' },
+        glbMeta: { animations: [{ name: 'Idle', duration: 2 }], subNodes: [] },
+        glbAnimation: { clip: 'Idle', speed: 1, startOffset: 0, loop: true, enabled: true },
+      },
+      {
+        id: 'hero_b',
+        type: 'glb',
+        position: [1, 0, 0],
+        rotation: [0, 0, 0],
+        scale: [1, 1, 1],
+        geometry: { assetPath: 'scenes/b.glb' },
+        glbMeta: { animations: [{ name: 'Idle', duration: 2 }], subNodes: [] },
+        glbAnimation: { clip: 'Idle', speed: 1, startOffset: 1.0, loop: true, enabled: true },
+      },
+    ],
+    timeline: {
+      duration: 2,
+      fps: 24,
+      loop: false,
+      tracks: [
+        {
+          id: 'fade',
+          targetId: 'fade_box',
+          property: 'opacity',
+          easing: 'linear',
+          keyframes: [
+            { time: 0, value: 1 },
+            { time: 2, value: 0.2 },
+          ],
+        },
+      ],
+      ambientMotions: [],
+    },
+  });
+
+  const payload = buildBlenderRenderPayload(doc, [0, 1], 'scenes/multi.pi3d');
+  assert.equal(payload.evaluatedFrames[0]?.frame.objects.fade_box?.opacity, 1);
+  assert.ok(Math.abs((payload.evaluatedFrames[1]?.frame.objects.fade_box?.opacity ?? 0) - 0.6) < 1e-6);
+  const frame1Clips = payload.evaluatedFrames[1]?.glbClips ?? [];
+  assert.equal(frame1Clips.length, 2);
+  assert.equal(frame1Clips.find((c) => c.objectId === 'hero_a')?.clipTime, 1);
+  assert.equal(frame1Clips.find((c) => c.objectId === 'hero_b')?.clipTime, 0);
+});

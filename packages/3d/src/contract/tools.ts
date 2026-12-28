@@ -345,8 +345,8 @@ export function scene3dTools(): HostedToolDescriptor[] {
         properties: {
           mode: {
             type: 'string',
-            enum: ['status', 'frame', 'sequence', 'job_status', 'cancel'],
-            description: '`status` probes backends; `frame` renders a single PNG; `sequence` renders PNG frames (+ optional MP4 for pi-video); `job_status` polls a running job; `cancel` stops a running job.',
+            enum: ['status', 'frame', 'sequence', 'export_blend', 'job_status', 'cancel'],
+            description: '`status` probes backends; `frame` renders a single PNG; `sequence` renders PNG frames (+ optional MP4 for pi-video); `export_blend` exports an editable `.blend` project for Blender GUI handoff; `job_status` polls a running job; `cancel` stops a running job.',
           },
           backend: {
             type: 'string',
@@ -369,7 +369,8 @@ export function scene3dTools(): HostedToolDescriptor[] {
             enum: ['auto', 'metal', 'cuda', 'optix', 'hip', 'cpu'],
             description: 'Preferred Cycles compute device (default `auto`).',
           },
-          outputPath: { type: 'string', description: 'Workspace-relative PNG output path for `frame` mode (e.g. `scenes/shot01.png`).' },
+          outputPath: { type: 'string', description: 'Workspace-relative PNG output path for `frame` mode (e.g. `scenes/shot01.png`) or `.blend` output path for `export_blend` mode (e.g. `scenes/shot01.blend`).' },
+          packResources: { type: 'boolean', description: 'For `export_blend` mode, pack linked textures/HDRI into the `.blend` file (default `true`).' },
           outputDir: { type: 'string', description: 'Workspace-relative frame directory for `sequence` mode (e.g. `scenes/renders/shot01`).' },
           mp4Output: { type: 'string', description: 'Optional workspace-relative `.mp4` path for `sequence` mode (muxed via ffmpeg when available).' },
           resume: { type: 'boolean', description: 'Skip already-rendered non-empty PNG frames in `outputDir` (default `false`).' },
