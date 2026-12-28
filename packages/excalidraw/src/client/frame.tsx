@@ -1,5 +1,5 @@
 import { createRoot } from "react-dom/client";
-import { parseHostedFileContentId, type HostedViewMount, type HostedViewContribution } from "@chengzhiyi/pi-web-protocol";
+import { installHostedFrameErrorReporting, parseHostedFileContentId, type HostedViewMount, type HostedViewContribution } from "@chengzhiyi/pi-web-protocol";
 import { DiagramEditor, DiagramFileEditor, DiagramWorkspace, clearDownloads } from "./DiagramPanel.tsx";
 import { setGenericDownload } from "./download.ts";
 import { DiagramToolView } from "./DiagramPreview.tsx";
@@ -14,6 +14,7 @@ let mount: HostedViewMount | null = null;
 let tool: Partial<ToolViewProps> = {};
 let frozen = false, disposed = false, composing = false;
 let resizeObserver: ResizeObserver | undefined;
+let stopErrorReporting: (() => void) | undefined;
 let resizeFrame = 0, lastHeight = -1;
 const pointers = new Set<number>();
 const contribution: HostedViewContribution = {
@@ -91,6 +92,8 @@ function handshake(event: MessageEvent) {
   if (event.source !== parent || event.origin !== expected.get("parentOrigin") || !d || d.type !== "pi:hosted:connect" || d.protocol !== 1 || d.pluginId !== expected.get("pluginId") || String(d.generation) !== expected.get("generation") || d.mountId !== expected.get("mountId") || event.ports.length !== 1) return;
   window.removeEventListener("message", handshake);
   connect(event.ports[0], handle);
+  stopErrorReporting?.();
+  stopErrorReporting = installHostedFrameErrorReporting((report) => hostCall("reportError", report));
 }
 const compositionStart = () => {composing = true;};
 const compositionEnd = () => {composing = false;};
@@ -109,7 +112,7 @@ const timer = setInterval(() => {
   if (text !== prior) { prior = text; void hostCall("changed", status).catch(() => {}); }
 }, 150);
 function cleanup(closePort = true) {
-  disposed = true; clearInterval(timer); resizeObserver?.disconnect(); cancelAnimationFrame(resizeFrame); root.unmount(); disposeModels(); clearDownloads();
+  disposed = true; clearInterval(timer); resizeObserver?.disconnect(); cancelAnimationFrame(resizeFrame); stopErrorReporting?.(); stopErrorReporting = undefined; root.unmount(); disposeModels(); clearDownloads();
   window.removeEventListener("message", handshake);
   window.removeEventListener("pagehide", pageHide);
   window.removeEventListener("compositionstart", compositionStart); window.removeEventListener("compositionend", compositionEnd);

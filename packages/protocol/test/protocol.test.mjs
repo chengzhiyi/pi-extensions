@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { ACTION_REQUEST, defineWebPlugin, invokeWebAction, isPiWebManifest, registerWebActions } from "../dist/index.js";
+import { ACTION_REQUEST, defineWebPlugin, installHostedFrameErrorReporting, invokeWebAction, isHostedFrameErrorReport, isPiWebManifest, registerWebActions, serializeHostedFrameError } from "../dist/index.js";
 
 function bus() {
   const listeners = new Map();
@@ -737,4 +737,61 @@ test("voice broker, session activity, and overlay capability validators enforce 
   assert.equal(isHostedVoiceTranscribeInput({ audioBase64: "UklGRg==", mimeType: "audio/wav", provider: "groq" }), true);
   assert.equal(isHostedVoiceTranscribeInput({ audioBase64: "UklGRg==", mimeType: "text/plain" }), false);
   assert.equal(isHostedVoiceTranscribeInput({ audioBase64: "", mimeType: "audio/wav" }), false);
+});
+
+test("HostedFrameErrorReport validator, serializer, and frame listener deduplicate and rate-limit errors", () => {
+  assert.equal(isHostedFrameErrorReport({ message: "Boom", name: "TypeError", stage: "hosted_frame_error", level: "error" }), true);
+  assert.equal(isHostedFrameErrorReport({ message: "" }), false);
+  assert.equal(isHostedFrameErrorReport({ message: "ok", level: "fatal" }), false);
+
+  const err = Object.assign(new TypeError("Cannot read properties of undefined"), { code: "E_RENDER" });
+  const serialized = serializeHostedFrameError(err, "hosted_frame_error");
+  assert.ok(serialized);
+  assert.equal(serialized.name, "TypeError");
+  assert.equal(serialized.code, "E_RENDER");
+  assert.equal(serialized.stage, "hosted_frame_error");
+  assert.equal(serializeHostedFrameError(new Error("ResizeObserver loop completed with undelivered notifications.")), null);
+
+  const handlers = new Map();
+  const target = {
+    addEventListener(type, fn) {
+      handlers.set(type, fn);
+    },
+    removeEventListener(type, fn) {
+      if (handlers.get(type) === fn) handlers.delete(type);
+    },
+  };
+  let now = 1_000;
+  const sent = [];
+  const dispose = installHostedFrameErrorReporting((report) => sent.push(report), {
+    target,
+    now: () => now,
+    maxPerWindow: 2,
+    windowMs: 60_000,
+  });
+
+  // Duplicate error in same window is suppressed
+  handlers.get("error")({ error: new Error("Shader compile failed"), message: "Shader compile failed" });
+  handlers.get("error")({ error: new Error("Shader compile failed"), message: "Shader compile failed" });
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].stage, "hosted_frame_error");
+
+  // Unhandled rejection is captured
+  handlers.get("unhandledrejection")({ reason: new RangeError("Buffer overflow") });
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].stage, "hosted_frame_rejection");
+
+  // Third distinct error in same window hits maxPerWindow=2
+  handlers.get("error")({ target: { tagName: "SCRIPT" } });
+  assert.equal(sent.length, 2);
+
+  // Next window resets budget and captures resource load error
+  now += 61_000;
+  handlers.get("error")({ target: { tagName: "SCRIPT" } });
+  assert.equal(sent.length, 3);
+  assert.equal(sent[2].stage, "hosted_frame_resource");
+  assert.equal(sent[2].code, "resource_load_failed");
+
+  dispose();
+  assert.equal(handlers.size, 0);
 });

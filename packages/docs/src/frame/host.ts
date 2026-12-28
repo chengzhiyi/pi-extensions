@@ -1,11 +1,12 @@
 /**
  * Hosted v2 iframe handshake, MessagePort RPC, chunked uploads, and lifecycle hooks for @chengzhiyi/pi-docs.
  */
-import type {
-  HostedFrameHandshake,
-  HostedSafeAreaInsets,
-  HostedViewContribution,
-  HostedViewMount,
+import {
+  installHostedFrameErrorReporting,
+  type HostedFrameHandshake,
+  type HostedSafeAreaInsets,
+  type HostedViewContribution,
+  type HostedViewMount,
 } from '@chengzhiyi/pi-web-protocol';
 
 export type SafeAreaInsets = HostedSafeAreaInsets;
@@ -367,6 +368,7 @@ export function connectHost(): void {
     };
     port.start();
     hostState.connected = true;
+    installHostedFrameErrorReporting((report) => hostCall('reportError', report));
     emitHostChange();
   };
 

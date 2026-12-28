@@ -3,13 +3,14 @@
 // lifecycle hooks in `lifecycle`; status reports are serialized so the host's freeze barrier never
 // sees a stale busy/dirty report arrive after this frame acknowledged the freeze.
 import { reactive } from 'vue';
+import { installHostedFrameErrorReporting } from '@chengzhiyi/pi-web-protocol';
 
 const expected = new URL(location.href).searchParams;
 export const hosted = !!expected.get('parentOrigin');
 export const host = reactive({ connected: false, mount: null, dirty: false, busy: false, frozen: false });
 /** Set by the editor: flush() syncs edits; freeze()/restore() stop and resume its own I/O; dispose() tears down. */
 export const lifecycle = {};
-let port = null, seq = 0;
+let port = null, seq = 0, stopErrorReporting = null;
 // MessagePort uses structured clone, which rejects Vue reactive proxies: send plain JSON data only.
 const plain = (v) => v === undefined ? undefined : JSON.parse(JSON.stringify(v));
 const pending = new Map();
@@ -70,6 +71,8 @@ export function connectHost() {
     };
     port.start();
     host.connected = true;
+    stopErrorReporting?.();
+    stopErrorReporting = installHostedFrameErrorReporting((report) => hostCall('reportError', report));
   });
 }
 const contribution = {
@@ -110,7 +113,7 @@ async function handle(method, input) {
       host.frozen = false; await lifecycle.restore?.();
       return { undoClearedOnReopen: true };
     case 'dispose':
-      await flush(); disposed = true; await lifecycle.dispose?.();
+      await flush(); disposed = true; stopErrorReporting?.(); stopErrorReporting = null; await lifecycle.dispose?.();
       setTimeout(() => port?.close(), 0); return null;
     default: throw new Error('Unknown frame method');
   }
