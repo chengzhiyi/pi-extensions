@@ -1,6 +1,6 @@
 {
   "name": "@chengzhiyi/pi-plan-mode",
-  "version": "0.1.11",
+  "version": "0.1.12",
   "description": "Read-only Plan Mode extension for Pi and pi-webapp with interactive clarification, plan approvals, and document previews",
   "type": "module",
   "license": "MIT",
@@ -72,7 +72,7 @@
     "micromark-util-types": "^2.0.2"
   },
   "piRelease": {
-    "source": "64dca62796c69ebd817d25cc6da8ae6d70d68b89",
-    "fingerprint": "118b822c8fe88f3918b53d30c2e0f3da616d54dd8adcd9fa124bc6b2609beedd"
+    "fingerprint": "d4c6a52588adf3e6cc58d3b98bdc8b6571db7e4bb688b5476a2e4a5a9d43b0f8",
+    "source": "13feea3ee1118ed4696fee44e96643234134e411"
   }
 }

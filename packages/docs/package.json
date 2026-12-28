@@ -1,6 +1,6 @@
 {
   "name": "@chengzhiyi/pi-docs",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Self-contained hosted v2 collaborative Markdown document workbench for pi-webapp, built on BlockNote with distraction-free editing, auto-save, live π orb context, and reviewable AI red/green suggestions",
   "type": "module",
   "license": "MIT",
@@ -183,7 +183,7 @@
     "vite": "8.3.6"
   },
   "piRelease": {
-    "source": "64dca62796c69ebd817d25cc6da8ae6d70d68b89",
-    "fingerprint": "6c701006b0e36e7283d84debdb297ea837f915a0f44f72f7e6258b24f6d76c44"
+    "fingerprint": "4428c8cfcef032db104a19007eede8c1df0bf9ad903d53d30b5a857512c3aa45",
+    "source": "13feea3ee1118ed4696fee44e96643234134e411"
   }
 }

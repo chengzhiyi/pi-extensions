@@ -1,6 +1,6 @@
 {
   "name": "@chengzhiyi/pi-web-protocol",
-  "version": "0.3.8",
+  "version": "0.3.9",
   "description": "Versioned Hosted v2 and Web v1 plugin protocol shared by pi-webapp and standalone plugins",
   "type": "module",
   "license": "MIT",
@@ -50,7 +50,7 @@
     "typescript": "7.0.2"
   },
   "piRelease": {
-    "source": "64dca62796c69ebd817d25cc6da8ae6d70d68b89",
-    "fingerprint": "585fd023a464ae14b8d71bfbf0361b03ba7d1e74ef101eb620451ac18c924002"
+    "fingerprint": "31c01dbad4ad901b2acd303fddc33ba57db122841336a0cd18257fc6744bc8e1",
+    "source": "13feea3ee1118ed4696fee44e96643234134e411"
   }
 }
