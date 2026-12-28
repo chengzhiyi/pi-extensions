@@ -1,7 +1,7 @@
 /**
  * Hosted v2 iframe handshake, MessagePort RPC, chunked uploads, and lifecycle hooks.
  */
-import type { HostedFrameHandshake, HostedViewContribution, HostedViewMount } from '@chengzhiyi/pi-web-protocol';
+import { installHostedFrameErrorReporting, type HostedFrameHandshake, type HostedViewContribution, type HostedViewMount } from '@chengzhiyi/pi-web-protocol';
 
 export interface HostState {
   connected: boolean;
@@ -289,6 +289,7 @@ export function connectHost(): void {
     };
     port.start();
     hostState.connected = true;
+    installHostedFrameErrorReporting((report) => hostCall('reportError', report));
     emitHostChange();
   };
 

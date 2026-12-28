@@ -282,11 +282,25 @@ export interface HostedViewMount {
   /** Optional data-only host UI services. Frames must retain their legacy UI when absent. */
   hostUi?: { toolCard?: true; autoResize?: true; notifications?: true; downloadFile?: true };
 }
+/** Structured runtime error forwarded from a sandboxed plugin iframe to host telemetry. */
+export interface HostedFrameErrorReport {
+  name?: string;
+  message: string;
+  stack?: string;
+  stage?: string;
+  code?: string;
+  level?: "error" | "warning";
+}
+export interface HostedErrorEventTarget {
+  addEventListener(type: string, listener: (event: unknown) => void, options?: boolean | { capture?: boolean }): void;
+  removeEventListener(type: string, listener: (event: unknown) => void, options?: boolean | { capture?: boolean }): void;
+}
 /** UI messages use the same mount/generation-bound private MessagePort as actions. */
 export type HostedUiRequest =
   | { method: "toolPresentation"; input: { title: string } }
   | { method: "resize"; input: { height: number } }
   | { method: "notify"; input: { message: string; level: "info" | "error" } }
+  | { method: "reportError"; input: HostedFrameErrorReport }
   | { method: "downloadFile"; input: { blob: Blob; name: string } }
   | { method: "toggleComposer" }
   | { method: "pointerActivity"; input?: { kind: "down" | "drag" | "up" } }
@@ -486,6 +500,133 @@ export function isHostedToolResult(value: unknown): value is HostedToolResult {
   const v = value as Partial<HostedToolResult> | null;
   return !!v && typeof v === "object" && v.$hosted === "tool-result" && Array.isArray(v.content)
     && v.content.every(c => !!c && (c.type === "text" && typeof c.text === "string" || c.type === "image" && typeof c.data === "string" && ["image/png", "image/jpeg", "image/webp"].includes(c.mimeType)));
+}
+
+const RESIZE_OBSERVER_NOISE_RE = /^ResizeObserver loop (?:limit exceeded|completed with undelivered notifications)/i;
+
+export function isHostedFrameErrorReport(value: unknown): value is HostedFrameErrorReport {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const v = value as Record<string, unknown>;
+  if (typeof v.message !== "string" || !v.message.trim() || v.message.length > 1024) return false;
+  if (v.name !== undefined && (typeof v.name !== "string" || v.name.length > 120)) return false;
+  if (v.stack !== undefined && (typeof v.stack !== "string" || v.stack.length > 8000)) return false;
+  if (v.stage !== undefined && (typeof v.stage !== "string" || v.stage.length > 80)) return false;
+  if (v.code !== undefined && (typeof v.code !== "string" || v.code.length > 80)) return false;
+  if (v.level !== undefined && v.level !== "error" && v.level !== "warning") return false;
+  return true;
+}
+
+export function serializeHostedFrameError(cause: unknown, stage = "hosted_frame"): HostedFrameErrorReport | null {
+  const err = cause instanceof Error ? cause : null;
+  const record = !err && cause && typeof cause === "object" ? (cause as Record<string, unknown>) : null;
+  const rawName = err?.name ?? (typeof record?.name === "string" ? record.name : "Error");
+  const rawMessage = err?.message
+    ?? (typeof record?.message === "string" ? record.message : typeof cause === "string" ? cause : "Non-Error exception");
+  const message = String(rawMessage || rawName || "Error").trim().slice(0, 400);
+  if (!message || RESIZE_OBSERVER_NOISE_RE.test(message)) return null;
+  const name = String(rawName || "Error").trim().slice(0, 100) || "Error";
+  const stack = typeof err?.stack === "string"
+    ? err.stack.slice(0, 4000)
+    : typeof record?.stack === "string"
+      ? record.stack.slice(0, 4000)
+      : undefined;
+  const rawCode = (err as { code?: unknown } | null)?.code ?? record?.code;
+  const code = typeof rawCode === "string" && /^[\w.-]{1,64}$/.test(rawCode) ? rawCode : undefined;
+  const cleanStage = String(stage || "hosted_frame").trim().slice(0, 80) || "hosted_frame";
+  return {
+    name,
+    message,
+    ...(stack ? { stack } : {}),
+    stage: cleanStage,
+    ...(code ? { code } : {}),
+    level: "error",
+  };
+}
+
+/**
+ * Capture unhandled JS errors, resource load failures, and promise rejections inside a
+ * sandboxed hosted plugin iframe and forward bounded, deduplicated reports over MessagePort.
+ */
+export function installHostedFrameErrorReporting(
+  send: (report: HostedFrameErrorReport) => unknown,
+  options?: { target?: HostedErrorEventTarget; now?: () => number; maxPerWindow?: number; windowMs?: number },
+): () => void {
+  const target = options?.target ?? (typeof globalThis !== "undefined" && "addEventListener" in globalThis
+    ? (globalThis as unknown as HostedErrorEventTarget)
+    : null);
+  if (!target) return () => {};
+  const now = options?.now ?? (() => Date.now());
+  const windowMs = Math.max(1000, options?.windowMs ?? 60_000);
+  const maxPerWindow = Math.max(1, options?.maxPerWindow ?? 10);
+  let windowStart = -1;
+  let sentCount = 0;
+  const recentKeys = new Map<string, number>();
+
+  const emit = (report: HostedFrameErrorReport | null) => {
+    if (!report) return;
+    const t = now();
+    if (windowStart < 0 || t - windowStart >= windowMs) {
+      windowStart = t;
+      sentCount = 0;
+      recentKeys.clear();
+    }
+    if (sentCount >= maxPerWindow) return;
+    const key = `${report.stage ?? ""}|${report.name ?? ""}|${report.message.slice(0, 120)}`;
+    const prev = recentKeys.get(key);
+    if (prev !== undefined && t - prev < windowMs) return;
+    recentKeys.set(key, t);
+    sentCount += 1;
+    try {
+      const result = send(report);
+      if (result && typeof (result as Promise<unknown>).catch === "function") {
+        void (result as Promise<unknown>).catch(() => {});
+      }
+    } catch {
+      /* Telemetry forwarding must never throw back into the plugin frame. */
+    }
+  };
+
+  const onError = (event: unknown) => {
+    if (!event || typeof event !== "object") return;
+    const e = event as { error?: unknown; message?: unknown; filename?: unknown; lineno?: unknown; colno?: unknown; target?: unknown };
+    if (e.error !== undefined || typeof e.message === "string") {
+      const cause = e.error instanceof Error
+        ? e.error
+        : Object.assign(new Error(typeof e.message === "string" && e.message.trim() ? e.message : "Script error"), {
+            stack: typeof e.filename === "string" && e.filename
+              ? `Error: ${typeof e.message === "string" ? e.message : "Script error"}\n    at ${e.filename}:${Number(e.lineno || 0)}:${Number(e.colno || 0)}`
+              : undefined,
+          });
+      emit(serializeHostedFrameError(cause, "hosted_frame_error"));
+      return;
+    }
+    const tag = typeof (e.target as { tagName?: unknown } | undefined)?.tagName === "string"
+      ? String((e.target as { tagName: string }).tagName).toUpperCase()
+      : "";
+    if (tag === "SCRIPT" || tag === "LINK") {
+      emit({
+        name: "ResourceLoadError",
+        message: `Hosted plugin ${tag.toLowerCase()} resource failed to load`,
+        stage: "hosted_frame_resource",
+        code: "resource_load_failed",
+        level: "error",
+      });
+    }
+  };
+
+  const onRejection = (event: unknown) => {
+    const reason = event && typeof event === "object" && "reason" in event
+      ? (event as { reason?: unknown }).reason
+      : undefined;
+    emit(serializeHostedFrameError(reason, "hosted_frame_rejection"));
+  };
+
+  target.addEventListener("error", onError, true);
+  target.addEventListener("unhandledrejection", onRejection);
+  return () => {
+    target.removeEventListener("error", onError, true);
+    target.removeEventListener("unhandledrejection", onRejection);
+  };
 }
 
 export * from "./production-links.js";

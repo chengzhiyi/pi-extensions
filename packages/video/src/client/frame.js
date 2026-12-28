@@ -12,8 +12,35 @@ const state = {
 };
 let jobsTimer = null;
 let peersTimer = null;
+const reportedFrameErrors = new Map();
+function forwardFrameError(cause, stage) {
+  if (!port) return;
+  const err = cause instanceof Error ? cause : null;
+  const message = String(err?.message ?? (typeof cause === 'string' ? cause : 'Non-Error exception')).trim().slice(0, 400);
+  if (!message || /^ResizeObserver loop /i.test(message)) return;
+  const name = String(err?.name ?? 'Error').trim().slice(0, 100) || 'Error';
+  const now = Date.now();
+  const key = `${stage}|${name}|${message.slice(0, 120)}`;
+  const prev = reportedFrameErrors.get(key);
+  if (prev !== undefined && now - prev < 60_000) return;
+  if (reportedFrameErrors.size > 32) reportedFrameErrors.clear();
+  reportedFrameErrors.set(key, now);
+  void hostCall('reportError', {
+    name,
+    message,
+    ...(typeof err?.stack === 'string' ? { stack: err.stack.slice(0, 4000) } : {}),
+    stage,
+    level: 'error',
+  }).catch(() => {});
+}
 globalThis.__video = { errors: [], violations: [], studioLoaded: false, phase: () => state.phase };
-addEventListener('error', (e) => globalThis.__video.errors.push(String(e.message)));
+addEventListener('error', (e) => {
+  globalThis.__video.errors.push(String(e.message));
+  forwardFrameError(e.error ?? new Error(String(e.message || 'Script error')), 'hosted_frame_error');
+});
+addEventListener('unhandledrejection', (e) => {
+  forwardFrameError(e.reason, 'hosted_frame_rejection');
+});
 addEventListener('securitypolicyviolation', (e) => {
   globalThis.__video.violations.push({ directive: e.effectiveDirective, blocked: e.blockedURI });
   // Studio moved to another port after this document was served (its kept port was taken). A reload would lose the
