@@ -187,6 +187,12 @@
           "createDirectory": "scenes"
         },
         {
+          "extension": ".blend",
+          "binary": true,
+          "maxBytes": 67108864,
+          "createDirectory": "scenes"
+        },
+        {
           "extension": ".json",
           "binary": false,
           "maxBytes": 4194304,
@@ -200,6 +206,7 @@
         "mp4",
         "webm",
         "glb",
+        "blend",
         "pi3d",
         "json"
       ]

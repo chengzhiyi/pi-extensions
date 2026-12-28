@@ -163,6 +163,7 @@ const COPY = {
     blenderDevice: '计算设备',
     offlineRenderFrame: '离线渲染单帧 PNG',
     offlineRenderSeq: '离线渲染序列 / MP4',
+    offlineExportBlend: '导出 .blend 工程',
     offlineCancel: '取消离线渲染',
     offlineRunning: '正在离线渲染',
     offlineDone: '离线渲染已完成：',
@@ -380,6 +381,7 @@ const COPY = {
     blenderDevice: 'Device',
     offlineRenderFrame: 'Offline Render PNG',
     offlineRenderSeq: 'Offline Render Sequence / MP4',
+    offlineExportBlend: 'Export .blend Project',
     offlineCancel: 'Cancel Render',
     offlineRunning: 'Offline rendering',
     offlineDone: 'Offline render completed: ',
@@ -2079,6 +2081,44 @@ export function App() {
     }
   };
 
+  const handleOfflineExportBlend = async () => {
+    const cur = recordRef.current;
+    if (!cur || !isHosted) return;
+    setOpenMenu(null);
+    const activeBackend: RenderBackendId =
+      cur.scene.render?.backend && cur.scene.render.backend !== 'three-webgl2'
+        ? cur.scene.render.backend
+        : 'blender-cycles';
+    try {
+      const res = await invokeAction<{
+        job: {
+          jobId: string;
+          backend: RenderBackendId;
+          state: 'queued' | 'running' | 'done' | 'failed' | 'cancelled' | 'timed_out';
+          progress: string | null;
+          elapsedMs: number;
+          files?: string[];
+        };
+        record?: Scene3DRecord;
+      }>('render_export_blend', {
+        sceneId: cur.sceneId,
+        backend: activeBackend,
+        time: currentTime,
+        packResources: true,
+      });
+      setOfflineJob(res.job);
+      if (res.record) {
+        setRecord(res.record);
+        recordRef.current = res.record;
+      }
+      if (res.job.state === 'done') {
+        showToast(`${t.offlineDone}${res.job.files?.join(', ') || 'OK'}`);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    }
+  };
+
   const handleCancelOfflineJob = async () => {
     if (!offlineJob || !isHosted) return;
     try {
@@ -3236,6 +3276,15 @@ export function App() {
                         >
                           <Icon name="film" />
                           <span>{t.offlineRenderSeq} (Blender)</span>
+                        </button>
+                        <button
+                          className="pi3d-btn pi3d-btn-subtle"
+                          onClick={() => void handleOfflineExportBlend()}
+                          disabled={offlineJob?.state === 'running' || offlineJob?.state === 'queued'}
+                          data-action="offline-export-blend"
+                        >
+                          <Icon name="cube" />
+                          <span>{t.offlineExportBlend}</span>
                         </button>
                       </div>
                     </>
@@ -4830,7 +4879,7 @@ export function App() {
                               />
                             </label>
                             <div className="pi3d-preset-chips">
-                              {(['auto', 'metal', 'cuda', 'hip', 'cpu'] as BlenderDevicePreference[]).map((dev) => (
+                              {(['auto', 'metal', 'cuda', 'optix', 'hip', 'cpu'] as BlenderDevicePreference[]).map((dev) => (
                                 <button
                                   key={dev}
                                   className={`pi3d-chip ${(scene.render?.device ?? 'auto') === dev ? 'active' : ''}`}
@@ -4860,6 +4909,13 @@ export function App() {
                                   onClick={() => void handleOfflineRenderSequence()}
                                 >
                                   {t.offlineRenderSeq}
+                                </button>
+                                <button
+                                  className="pi3d-btn pi3d-btn-subtle"
+                                  disabled={offlineJob?.state === 'running' || offlineJob?.state === 'queued'}
+                                  onClick={() => void handleOfflineExportBlend()}
+                                >
+                                  {t.offlineExportBlend}
                                 </button>
                               </div>
                             )}

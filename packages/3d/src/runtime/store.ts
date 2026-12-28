@@ -205,7 +205,7 @@ export function normalizeCheckpoint(raw: unknown): StoreCheckpoint {
             (e): e is Scene3DExportRecord =>
               isRecord(e) &&
               typeof e.path === 'string' &&
-              ['png', 'mp4', 'webm', 'glb'].includes(String(e.kind)),
+              ['png', 'mp4', 'webm', 'glb', 'blend'].includes(String(e.kind)),
           )
         : [];
       const warnings = Array.isArray(item.warnings)
@@ -1006,6 +1006,33 @@ export class Scene3DStore {
       return this.formatOfflineJobToolResult(view);
     }
 
+    if (mode === 'export_blend') {
+      const exportBackend = backend.startExportBlendJob
+        ? backend
+        : this.backends.get('blender-cycles');
+      if (!exportBackend.startExportBlendJob) {
+        throw new Scene3DError('Blender backend is required for export_blend.', 400, 'unsupported_backend');
+      }
+      const time = typeof input.time === 'number' && Number.isFinite(input.time) ? Math.max(0, input.time) : 0;
+      const rawOut = typeof input.outputPath === 'string' && input.outputPath.trim()
+        ? input.outputPath.trim()
+        : defaultExportPath(resolved.scene.title, 'blend');
+      const outputPath = rawOut.toLowerCase().endsWith('.blend') ? rawOut : `${rawOut}.blend`;
+      const packResources = input.packResources !== false;
+      const view = await exportBackend.startExportBlendJob({
+        scene: resolved.scene,
+        time,
+        outputPath,
+        packResources,
+        workspacePath: resolved.workspacePath,
+        waitMs: typeof input.waitMs === 'number' && Number.isFinite(input.waitMs)
+          ? Math.max(0, Math.min(25_000, Math.round(input.waitMs)))
+          : 25_000,
+      });
+      this.recordOfflineExportIfDone(resolved.sceneId, view, width, height);
+      return this.formatOfflineJobToolResult(view);
+    }
+
     throw new Scene3DError(`不支持的 scene3d_render mode: ${mode}`, 400, 'invalid_input');
   }
 
@@ -1022,11 +1049,14 @@ export class Scene3DStore {
     if (!rec) return;
     const files = view.files ?? [];
     for (const filePath of files) {
-      const kind = filePath.toLowerCase().endsWith('.mp4')
+      const lower = filePath.toLowerCase();
+      const kind = lower.endsWith('.mp4')
         ? 'mp4'
-        : filePath.toLowerCase().endsWith('.png')
+        : lower.endsWith('.png')
           ? 'png'
-          : null;
+          : lower.endsWith('.blend')
+            ? 'blend'
+            : null;
       if (!kind) continue;
       if (rec.exports.some((e) => e.path === filePath)) continue;
       rec.exports = [
@@ -1461,6 +1491,36 @@ export class Scene3DStore {
           waitMs: 500,
         });
         this.recordOfflineExportIfDone(rec.sceneId, job, width, height, fps, endTime - startTime);
+        return { job, record: rec };
+      }
+
+      case 'render_export_blend': {
+        const rec = this.resolveRecord(input.sceneId);
+        const backendId = this.parseBackendId(input.backend) ?? this.pickOfflineBackend();
+        const candidate = this.backends.get(backendId);
+        const backend = candidate.startExportBlendJob ? candidate : this.backends.get('blender-cycles');
+        if (!backend.startExportBlendJob) {
+          throw new Scene3DError(`Backend "${backend.id}" does not support .blend export`, 400, 'unsupported_backend');
+        }
+        const status = await backend.detect();
+        if (!status.available) {
+          throw new Scene3DError(status.reason ?? `Backend ${backend.id} unavailable`, 412, 'backend_unavailable');
+        }
+        const time = typeof input.time === 'number' && Number.isFinite(input.time) ? Math.max(0, input.time) : 0;
+        const rawOut = typeof input.outputPath === 'string' && input.outputPath.trim()
+          ? input.outputPath.trim()
+          : defaultExportPath(rec.title, 'blend');
+        const outputPath = rawOut.toLowerCase().endsWith('.blend') ? rawOut : `${rawOut}.blend`;
+        const packResources = input.packResources !== false;
+        const job = await backend.startExportBlendJob({
+          scene: rec.scene,
+          time,
+          outputPath,
+          packResources,
+          workspacePath: rec.workspacePath,
+          waitMs: 15_000,
+        });
+        this.recordOfflineExportIfDone(rec.sceneId, job, 1920, 1080);
         return { job, record: rec };
       }
 

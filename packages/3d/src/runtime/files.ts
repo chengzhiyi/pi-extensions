@@ -33,6 +33,7 @@ const ALLOWED_BINARY_EXTS = new Set([
   '.wav',
   '.ogg',
   '.m4a',
+  '.blend',
 ]);
 const ALLOWED_ASSET_EXTS = ALLOWED_BINARY_EXTS;
 const MAX_BINARY_BYTES = 64 * 1024 * 1024;
@@ -52,6 +53,7 @@ function assetMimeFromPath(path: string): string {
   if (lower.endsWith('.wav')) return 'audio/wav';
   if (lower.endsWith('.ogg')) return 'audio/ogg';
   if (lower.endsWith('.m4a')) return 'audio/mp4';
+  if (lower.endsWith('.blend')) return 'application/x-blender';
   if (lower.endsWith('.json')) return 'application/json';
   return 'application/octet-stream';
 }
@@ -102,7 +104,7 @@ export function defaultScenePath(title: string): string {
   return `scenes/${slug || 'stage-3d'}.pi3d`;
 }
 
-export function defaultExportPath(title: string, ext: 'png' | 'mp4' | 'webm' | 'glb'): string {
+export function defaultExportPath(title: string, ext: 'png' | 'mp4' | 'webm' | 'glb' | 'blend'): string {
   const slug = title
     .toLowerCase()
     .replace(/[^a-z0-9_-]+/g, '-')
