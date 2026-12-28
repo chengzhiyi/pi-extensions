@@ -142,6 +142,34 @@ jobs:
           fi
         # GITHUB_TOKEN pushes do not trigger another workflow. Fingerprints
         # also exclude version and receipt metadata to avoid release loops.
+      - name: Back-sync confirmed release versions from main to alpha
+        if: always() && steps.release.outputs.published == 'true'
+        run: |
+          if ! git ls-remote --exit-code --heads origin alpha >/dev/null 2>&1; then
+            echo "No alpha branch on origin; skipping back-sync."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for attempt in 1 2 3; do
+            git fetch origin main alpha
+            git checkout --detach origin/alpha
+            if git merge-base --is-ancestor origin/main HEAD; then
+              echo "alpha already contains origin/main; no back-sync needed."
+              exit 0
+            fi
+            if ! git merge --no-edit -m "chore(release): back-sync published npm versions from main to alpha" origin/main; then
+              git merge --abort || true
+              echo "::warning::Could not auto back-sync main into alpha due to merge conflict; resolve via a sync PR to avoid version drift on the next alpha -> main release."
+              exit 0
+            fi
+            if git push origin HEAD:refs/heads/alpha; then
+              echo "Back-synced confirmed release versions from main into alpha."
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::warning::Failed to push main -> alpha back-sync after 3 attempts; release-train will retry."
       - name: Fail if any package publication failed
         if: always() && steps.release.outputs.has_failures == 'true'
         run: |
