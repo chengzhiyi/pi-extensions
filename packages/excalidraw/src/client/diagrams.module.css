@@ -45,11 +45,11 @@
 @media (prefers-reduced-motion: reduce) { .spinner { animation: fadeIn .2s ease .6s forwards; } }
 .previewPlaceholder { display: grid; place-items: center; min-height: 180px; padding: 20px; font-size: 12px; color: var(--diagram-muted); }
 .editButton { position: absolute; top: 12px; right: 12px; box-shadow: 0 1px 4px #0001; }
-.editButton, .review button, .dialog button, .recovery button, .error button { padding: 7px 11px; border: 1px solid var(--diagram-border); border-radius: 7px; color: var(--diagram-fg); background: var(--diagram-bg); cursor: pointer; font: inherit; font-size: 12px; }
-.editButton:focus-visible, .review button:focus-visible, .dialog button:focus-visible { outline: 2px solid #818cf8; outline-offset: 2px; }
+.editButton, .review button, .dialog button, .recovery button, .error button, .undoBar button { padding: 7px 11px; border: 1px solid var(--diagram-border); border-radius: 7px; color: var(--diagram-fg); background: var(--diagram-bg); cursor: pointer; font: inherit; font-size: 12px; }
+.editButton:focus-visible, .review button:focus-visible, .dialog button:focus-visible, .undoBar button:focus-visible { outline: 2px solid #818cf8; outline-offset: 2px; }
 .review { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--diagram-border); color: var(--diagram-muted); font-size: 12px; }
 .review > span { flex: 1; }
-.review button:disabled { opacity: .5; cursor: default; }
+.review button:disabled, .undoBar button:disabled { opacity: .5; cursor: default; }
 .modalBackdrop { position: absolute; inset: 0; z-index: 10; display: grid; place-items: center; padding: 18px; background: #0003; }
 .dialog { box-sizing: border-box; width: min(440px, 100%); padding: 22px; border-radius: 12px; color: var(--diagram-fg); background: var(--diagram-bg); box-shadow: 0 8px 40px #0002; font-size: 14px; }
 .dialog label { display: flex; flex-direction: column; gap: 8px; }
@@ -57,6 +57,9 @@
 .dialog > div { display: flex; gap: 10px; justify-content: flex-end; margin-top: 16px; }
 .dialog p, .inlineError { color: var(--dsw-alias-label-primary); font-size: 12px; padding: 8px; overflow-wrap: anywhere; }
 .error, .recovery { position: absolute; z-index: 5; bottom: 56px; left: 12px; right: 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px; border: 1px solid var(--diagram-border, #dce0e7); border-radius: 8px; background: var(--diagram-bg, var(--dsw-alias-bg-layer-1)); color: var(--diagram-fg, var(--dsw-alias-label-primary)); font-size: 12px; }
+.undoBar { position: absolute; z-index: 5; bottom: 16px; left: 50%; transform: translateX(-50%); width: fit-content; max-width: calc(100% - 24px); display: flex; align-items: center; gap: 8px; padding: 7px 10px 7px 12px; border: 1px solid var(--diagram-border, #dce0e7); border-radius: 999px; background: var(--diagram-bg, var(--dsw-alias-bg-layer-1)); color: var(--diagram-fg, var(--dsw-alias-label-primary)); box-shadow: 0 4px 16px #0002; font-size: 12px; white-space: nowrap; }
+.undoBar .dismissButton { border: 0; background: transparent; padding: 2px 6px; color: var(--diagram-muted); font-size: 15px; line-height: 1; }
+.undoBar .dismissButton:hover { color: var(--diagram-fg); }
 /* A tool error is part of the conversation flow, not an overlay at the page bottom. */
 .toolError { position: static; padding: 10px 12px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-layer-1); white-space: pre-wrap; }
 @media (max-width: 600px) {

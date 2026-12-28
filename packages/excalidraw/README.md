@@ -1,6 +1,6 @@
 # @chengzhiyi/pi-excalidraw
 
-Self-contained Hosted v2 Excalidraw diagramming plugin for [pi-webapp](https://github.com/chengzhiyi/pi-webapp). Runs 100% offline under strict CSP with zero host-private imports, zero runtime dependencies, CAS conflict review, `.excalidraw` workspace saving, and PNG/SVG export.
+Self-contained Hosted v2 Excalidraw diagramming plugin for [pi-webapp](https://github.com/chengzhiyi/pi-webapp). Runs 100% offline under strict CSP with zero host-private imports, zero runtime dependencies, direct auto-applied AI edits with server-backed undo & CAS conflict protection, `.excalidraw` workspace saving, and PNG/SVG export.
 
 See [FRONTEND.md](https://github.com/chengzhiyi/pi-extensions/blob/main/packages/excalidraw/FRONTEND.md) for host-owned cards, page-level parameters, lifecycle/compatibility, and iframe UI negotiation.
 

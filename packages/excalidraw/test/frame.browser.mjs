@@ -2,7 +2,17 @@ import assert from 'node:assert/strict';
 import {chromium} from '@playwright/test';
 import {readFile} from 'node:fs/promises';
 import {resolve,extname} from 'node:path';
-const browser=await chromium.launch({headless:true});
+async function launchBrowser() {
+  try {
+    return await chromium.launch({headless:true, ...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ? {executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH} : {})});
+  } catch (err) {
+    if (!process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH && /Executable doesn't exist/i.test(String(err))) {
+      return await chromium.launch({headless:true, channel:'chrome'});
+    }
+    throw err;
+  }
+}
+const browser=await launchBrowser();
 try {
  const page=await browser.newPage(); const unexpected=[], errors=[];
  page.on('pageerror',e=>errors.push(e.message));
@@ -38,8 +48,26 @@ try {
    channel.port1.onmessage=e=>{window.received.push(e.data); if(e.data.type==='request') {
      let value=null;
      if(e.data.method==='action') {
-       if(e.data.input.action==='sync') {window.draft.scene=e.data.input.input.scene; window.draft.revision++;}
-       if(['get','sync'].includes(e.data.input.action)) value=window.draft;
+       const {action,input}=e.data.input;
+       if(action==='sync') {
+         const contentChanged = JSON.stringify(window.draft.scene.elements.map(el=>el.id)) !== JSON.stringify(input.scene.elements.map(el=>el.id));
+         window.draft.scene=input.scene; window.draft.revision++;
+         if(!contentChanged && window.draft.history?.length && window.draft.history.at(-1).afterRevision===window.draft.revision-1) {
+           window.draft.history.at(-1).afterRevision=window.draft.revision;
+         }
+       }
+       if(action==='accept') {
+         window.draft.history=[...(window.draft.history??[]),{id:input.candidateId,candidateId:input.candidateId,beforeRevision:window.draft.revision,afterRevision:window.draft.revision+1,scene:structuredClone(window.draft.scene)}];
+         window.draft.scene=input.scene; window.draft.revision++; window.draft.candidate=null;
+       }
+       if(action==='undo') {
+         const idx=(window.draft.history??[]).findIndex(h=>h.candidateId===input.candidateId);
+         const entry=idx>=0?window.draft.history[idx]:window.draft.history?.at(-1);
+         window.draft.scene=structuredClone(entry.scene); window.draft.revision++;
+         const rest=(window.draft.history??[]).slice(0,idx>=0?idx:(window.draft.history?.length??1)-1);
+         if(rest.length) window.draft.history=rest; else delete window.draft.history;
+       }
+       if(['get','sync','accept','undo','reject','initialize'].includes(action)) value=structuredClone(window.draft);
      }
      channel.port1.postMessage({type:'response',id:e.data.id,ok:true,value});
    }};
@@ -66,6 +94,16 @@ try {
  assert.equal((await rpc('flush')).ok,true);
  assert.ok(await page.evaluate(()=>window.draft.scene.elements.some(e=>e.type==='rectangle')));
  assert.ok(await page.evaluate(()=>window.received.some(m=>m.type==='request'&&m.method==='action'&&m.input.action==='sync')));
+ // AI patch candidate must auto-apply onto the open canvas and expose a working Undo button.
+ await page.evaluate(()=>{
+   window.draft.candidate={id:'ai-cand-1',baseRevision:window.draft.revision,patch:{addNodes:[{id:'ai-node',label:'AI 新增节点'}]}};
+ });
+ await page.waitForFunction(()=>window.draft.candidate===null && window.draft.scene.elements.some(e=>e.id==='ai-node'),{timeout:10000});
+ const undoButton=frame.getByRole('button',{name:'撤回修改',exact:true});
+ await undoButton.waitFor({state:'visible',timeout:10000});
+ await undoButton.click();
+ await page.waitForFunction(()=>!window.draft.scene.elements.some(e=>e.id==='ai-node') && !window.draft.history,{timeout:10000});
+ await undoButton.waitFor({state:'hidden',timeout:10000});
  await frame.evaluate(()=>window.dispatchEvent(new CompositionEvent('compositionstart')));
  assert.equal((await rpc('flush')).ok,false);
  await frame.evaluate(()=>window.dispatchEvent(new CompositionEvent('compositionend')));

@@ -42,7 +42,7 @@ export function DiagramToolView(p: ToolViewProps) {
   try { const parsed: unknown = JSON.parse(p.result?.blocks.filter(b => b.kind === "text").map(b => b.text).join("") ?? "null"); if (record(parsed)) result = parsed; } catch { /* Non-JSON errors remain readable below. */ }
   let content: ReactNode;
   if (p.result?.isError) content = <article className={css.artifact}>{header()}<div id={bodyId} hidden={collapsed} className={css.toolError} role="alert">{output}</div></article>;
-  else if (session && result && typeof result.id === "string" && /^[\w-]{1,80}$/.test(result.id)) content = <DiagramPreview {...disclosure} sessionId={session.sessionId} id={result.id} title={typeof result.title === "string" ? result.title : "Excalidraw"} locale={p.locale} open={() => p.openPanel(`diagram:${result!.id}`)} />;
+  else if (session && result && typeof result.id === "string" && /^[\w-]{1,80}$/.test(result.id)) content = <DiagramPreview {...disclosure} sessionId={session.sessionId} id={result.id} title={typeof result.title === "string" ? result.title : "Excalidraw"} cardCandidateId={typeof result.candidateId === "string" ? result.candidateId : undefined} locale={p.locale} open={() => p.openPanel(`diagram:${result!.id}`)} />;
   else content = <StreamingDrawing {...disclosure} input={p.call.text} locale={p.locale} running={p.running} />;
   return <div data-host-tool-card={p.hostToolCard || undefined}>{content}<Modal open={details} onClose={closeDetails} title={t("绘图工具参数", "Drawing tool parameters")} closeLabel={t("关闭", "Close")} className={css.parametersDialog} contentClassName={css.parametersContent}>
     <div className={css.toolDetails}><h3>{t("输入参数", "Input")}</h3><pre tabIndex={0}>{p.call.text}</pre>{output !== undefined && <><h3>{t("工具结果", "Result")}</h3><pre tabIndex={0}>{output}</pre></>}</div>
@@ -85,12 +85,13 @@ function StreamingDrawing({ input, locale, running, header, collapsed, bodyId }:
 }
 
 /** Conversation preview and panel share one revisioned native scene. Only the panel mounts an editor. */
-export function DiagramPreview({ sessionId, id, title, locale, open, header, collapsed, bodyId }: Disclosure & { sessionId: string; id: string; title: string; locale: "zh" | "en"; open(): void }) {
+export function DiagramPreview({ sessionId, id, title, cardCandidateId, locale, open, header, collapsed, bodyId }: Disclosure & { sessionId: string; id: string; title: string; cardCandidateId?: string; locale: "zh" | "en"; open(): void }) {
   const theme = useDiagramTheme();
   const ref = useRef<HTMLElement>(null);
   const [visible, setVisible] = useState(false);
   const [image, setImage] = useThumbnailUrl();
   const [error, setError] = useState(""), [renderedKey, setRenderedKey] = useState("");
+  const [undone, setUndone] = useState(false);
   useEffect(() => {
     const observer = new IntersectionObserver(([entry]) => setVisible(!!entry?.isIntersecting), { rootMargin: "160px" });
     if (ref.current) observer.observe(ref.current);
@@ -106,7 +107,7 @@ export function DiagramPreview({ sessionId, id, title, locale, open, header, col
       await model.refresh(abort.signal);
       if (abort.signal.aborted || model.getSnapshot().unavailable) return;
       const canvas = await import("./Canvas.tsx");
-      if (!abort.signal.aborted) await model.initialize(canvas.materialize);
+      if (!abort.signal.aborted) await model.applyCandidate(canvas.materialize);
     };
     void refresh().catch(e => setError(String(e)));
     const timer = setInterval(() => { if (!document.hidden) void refresh().catch(e => setError(String(e))); }, 1200);
@@ -115,8 +116,12 @@ export function DiagramPreview({ sessionId, id, title, locale, open, header, col
   const candidateKey = JSON.stringify(state.draft?.candidate);
   const renderKey = `${state.draft?.revision ?? 0}:${state.draft?.candidate?.id ?? "current"}`;
   const candidate = state.draft?.candidate;
+  const candidateMatchesCard = !!candidate && (!cardCandidateId || candidate.id === cardCandidateId);
   const initial = !!candidate && state.draft?.revision === 0 && !state.draft.scene.elements.length && !candidate.patch;
   const stale = !!candidate && (candidate.baseRevision !== state.draft?.revision || state.unsynced);
+  const autoApplyFailed = !!candidate && state.autoApplyFailedId === candidate.id;
+  const historyEntry = !candidate && cardCandidateId ? state.draft?.history?.find(entry => entry.candidateId === cardCandidateId) ?? null : null;
+  const isLatestUndo = !!historyEntry && historyEntry.afterRevision === state.draft?.revision;
   useEffect(() => {
     if (!visible || !state.scene) return;
     let active = true;
@@ -140,6 +145,14 @@ export function DiagramPreview({ sessionId, id, title, locale, open, header, col
       await model.mutate("accept", { scene: canvas.materialize(current.scene!, current.draft.candidate) });
     } catch (e) { setError(String(e instanceof Error ? e.message : e)); }
   };
+  const undo = async () => {
+    if (!historyEntry) return;
+    try {
+      setError("");
+      await model.undo(historyEntry.candidateId);
+      setUndone(true);
+    } catch (e) { setError(String(e instanceof Error ? e.message : e)); }
+  };
   return <article ref={ref} className={css.artifact} aria-label={t(`手绘图：${title}`, `Diagram: ${title}`)}>
     {header(state.unavailable)}
     <div id={bodyId} hidden={collapsed}>
@@ -149,9 +162,13 @@ export function DiagramPreview({ sessionId, id, title, locale, open, header, col
         : <div className={css.previewPlaceholder} role="status" aria-busy={!(error || state.error)} aria-label={t("正在加载 Excalidraw", "Loading Excalidraw")}>{!(error || state.error) && <span className={css.spinner} />}</div>}
       {state.unavailable ? <button onClick={open}>{t("恢复选项", "Recovery options")}</button> : <button className={css.editButton} onClick={open} aria-label={t("编辑 Excalidraw", "Edit Excalidraw")}>{t("编辑 ↗", "Edit ↗")}</button>}
     </div>
-    {candidate && !initial && !state.unavailable && <div className={css.review} role="status"><span>{stale ? t("修改已过期，原图已保留", "Edits are stale; original preserved") : t("AI 修改预览", "AI edit preview")}</span>
+    {candidateMatchesCard && !initial && !state.unavailable && (stale || autoApplyFailed ? <div className={css.review} role="status"><span>{stale ? t("修改已过期，原图已保留", "Edits are stale; original preserved") : t("AI 修改预览", "AI edit preview")}</span>
       <button disabled={stale || state.busy} onClick={() => void accept()}>{t("应用修改", "Apply edits")}</button><button disabled={state.busy} onClick={() => void model.mutate("reject").catch(e => setError(String(e)))}>{t("保留原图", "Keep original")}</button>
+    </div> : <div className={css.review} role="status"><span>{t("正在应用到画布…", "Applying to canvas…")}</span></div>)}
+    {historyEntry && !state.unavailable && <div className={css.review} role="status"><span>{t("已应用到画布", "Applied to canvas")}</span>
+      <button disabled={state.busy} onClick={() => void undo()}>{isLatestUndo ? t("撤回修改", "Undo edits") : t("恢复到此修改前", "Restore before edit")}</button>
     </div>}
+    {!historyEntry && !candidateMatchesCard && undone && !state.unavailable && <div className={css.review} role="status"><span>{t("已撤回修改", "Edits undone")}</span></div>}
     {!state.unavailable && (error || state.error) && <p className={css.inlineError} role="alert">{error || state.error}</p>}
     </div>
   </article>;

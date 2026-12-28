@@ -1,4 +1,12 @@
-import { identifier, label, record, validateDrawing, validateGraph, validatePatch, validateScene, type DiagramDraft } from "../contract/diagrams.ts";
+import { identifier, label, MAX_HISTORY, record, validateDrawing, validateGraph, validatePatch, validateScene, type DiagramDraft, type DiagramHistoryEntry } from "../contract/diagrams.ts";
+function historyRecord(value: unknown, draftRevision: number): DiagramHistoryEntry {
+  if (!record(value)) throw new Error("Invalid checkpoint history");
+  const id = identifier(value.id), candidateId = identifier(value.candidateId);
+  if (!Number.isSafeInteger(value.beforeRevision) || (value.beforeRevision as number) < 0 ||
+    !Number.isSafeInteger(value.afterRevision) || (value.afterRevision as number) <= (value.beforeRevision as number) ||
+    (value.afterRevision as number) > draftRevision) throw new Error("Invalid checkpoint history revision");
+  return { id, candidateId, beforeRevision: value.beforeRevision as number, afterRevision: value.afterRevision as number, scene: validateScene(value.scene) };
+}
 function draftRecord(value: unknown): DiagramDraft {
   if (!record(value)) throw new Error("Invalid checkpoint");
   const id = identifier(value.id), title = label(value.title), scene = validateScene(value.scene);
@@ -17,6 +25,10 @@ function draftRecord(value: unknown): DiagramDraft {
       // already happened at creation; never try to apply it during recovery.
       ...(candidate.patch === undefined ? {} : { patch: candidate.baseRevision === draft.revision ? validatePatch(candidate.patch, scene) : record(candidate.patch) ? structuredClone(candidate.patch) : (() => { throw new Error("Invalid checkpoint patch"); })() }),
     };
+  }
+  if (value.history !== undefined) {
+    if (!Array.isArray(value.history) || value.history.length > MAX_HISTORY) throw new Error("Invalid checkpoint history");
+    if (value.history.length > 0) draft.history = value.history.map(entry => historyRecord(entry, draft.revision));
   }
   return draft;
 }
