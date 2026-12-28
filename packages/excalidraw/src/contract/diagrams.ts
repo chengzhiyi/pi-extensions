@@ -1,6 +1,7 @@
 /** Small, inert wire format shared by tools, persistence and the lazy canvas. */
 export const MAX_SCENE_BYTES = 4 * 1024 * 1024;
 export const MAX_ELEMENTS = 2000;
+export const MAX_HISTORY = 10;
 export const DIAGRAM_PLUGIN = "@pi-webapp/diagrams";
 export type NodeKind = "process" | "decision" | "terminal" | "text" | "group";
 export interface DiagramStyle { strokeColor?: string; backgroundColor?: string; strokeStyle?: "solid" | "dashed" | "dotted"; fontSize?: number }
@@ -12,7 +13,8 @@ export interface DiagramPatch { addNodes?: DiagramNode[]; addEdges?: DiagramEdge
 export interface SceneElement { id: string; type: string; x: number; y: number; width: number; height: number; isDeleted?: boolean; text?: string; containerId?: string | null; customData?: Record<string, unknown>; [key: string]: unknown }
 export interface DiagramScene { type: "excalidraw"; version: 2; source: string; elements: SceneElement[]; appState: { viewBackgroundColor: string; zoom?: { value: number }; scrollX?: number; scrollY?: number }; files: Record<string, never> }
 export interface Candidate { id: string; baseRevision: number; graph?: DiagramGraph; patch?: DiagramPatch; elements?: Record<string, unknown>[] }
-export interface DiagramDraft { id: string; title: string; revision: number; scene: DiagramScene; path: string | null; diskHash: string | null; savedRevision: number | null; candidate: Candidate | null; externalDiskHash?: string | null }
+export interface DiagramHistoryEntry { id: string; candidateId: string; beforeRevision: number; afterRevision: number; scene: DiagramScene }
+export interface DiagramDraft { id: string; title: string; revision: number; scene: DiagramScene; path: string | null; diskHash: string | null; savedRevision: number | null; candidate: Candidate | null; history?: DiagramHistoryEntry[]; externalDiskHash?: string | null }
 export type DiagramSummary = Pick<DiagramDraft, "id" | "title" | "revision" | "path" | "savedRevision"> & { pending: boolean };
 export class DiagramError extends Error { status: number; readonly reason?: string; constructor(message: string, status = 400, reason?: string) { super(message); this.name = "DiagramError"; this.status = status; this.reason = reason; } }
 export function record(value: unknown): value is Record<string, unknown> { return !!value && typeof value === "object" && !Array.isArray(value); }

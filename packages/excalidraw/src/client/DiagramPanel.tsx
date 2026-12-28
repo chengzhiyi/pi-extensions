@@ -96,7 +96,10 @@ function NativeDiagramEditor(p: WorkbenchPanelProps) {
   const state = useSyncExternalStore(model.subscribe, model.getSnapshot);
   const [canvas, setCanvas] = useState<CanvasModule | null>(null), [error, setError] = useState("");
   const [dialog, setDialog] = useState<"save" | null>(null), [path, setPath] = useState("");
+  const [dismissedUndoId, setDismissedUndoId] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const canvasRef = useRef<CanvasModule | null>(null);
+  canvasRef.current = canvas;
   const t = (zh: string, en: string) => p.locale === "zh" ? zh : en;
   const run = async (operation: () => Promise<unknown>) => { setError(""); try { await operation(); } catch (e) { setError(errorText(e)); } };
   useEffect(() => {
@@ -104,18 +107,23 @@ function NativeDiagramEditor(p: WorkbenchPanelProps) {
     let active = true;
     import("./Canvas.tsx").then(module => { if (active) setCanvas(module); }).catch(e => { if (active) setError(errorText(e)); });
     const abort = new AbortController();
-    const refresh = async () => { await model.refresh(abort.signal, { checkDisk: true }); };
+    const refresh = async () => {
+      await model.refresh(abort.signal, { checkDisk: true });
+      if (!abort.signal.aborted && canvasRef.current) {
+        await model.applyCandidate(canvasRef.current.materialize).catch(e => { if (active) setError(errorText(e)); });
+      }
+    };
     const onFocus = () => { if (document.visibilityState === "visible") void refresh(); };
     void refresh();
     void diagramAction(p.session.sessionId, "focus", { id: p.contentId }).catch(e => { if (active) setError(errorText(e)); });
-    const timer = setInterval(() => void refresh(), 1200);
+    const timer = setInterval(() => void refresh(), 600);
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onFocus);
     return () => { active = false; abort.abort(); clearInterval(timer); window.removeEventListener("focus", onFocus); document.removeEventListener("visibilitychange", onFocus); model.suspend(); };
   }, [model, p.visible, p.contentId, p.session.sessionId, attempt]);
   const candidateId = state.draft?.candidate?.id;
   useEffect(() => {
-    if (canvas && candidateId) void model.initialize(canvas.materialize).catch(e => setError(errorText(e)));
+    if (canvas && candidateId) void model.applyCandidate(canvas.materialize).catch(e => setError(errorText(e)));
   }, [canvas, candidateId, model]);
   useEffect(() => {
     const dirty = state.unsynced || (!!state.draft && state.draft.revision !== state.draft.savedRevision);
@@ -126,6 +134,9 @@ function NativeDiagramEditor(p: WorkbenchPanelProps) {
   const openDialog = (_mode: "save") => { setPath(state.draft?.path ?? `diagrams/${p.contentId}.excalidraw`); setDialog("save"); };
   const ready = p.visible && canvas && state.scene;
   const downloadSource = async () => { const scene = model.getSnapshot().scene; if (scene) await download(new Blob([JSON.stringify(scene)], { type: "application/json" }), `${state.draft?.title ?? "diagram"}.excalidraw`); };
+  const staleCandidate = !!state.draft?.candidate && state.draft.candidate.baseRevision !== state.draft.revision;
+  const latestHistory = state.draft?.history?.length ? state.draft.history[state.draft.history.length - 1]! : null;
+  const showUndoBar = !!latestHistory && latestHistory.afterRevision === state.draft?.revision && dismissedUndoId !== latestHistory.candidateId && !state.recovered && !state.diskChanged && !staleCandidate;
   return <section className={css.editor} aria-label={t("Excalidraw 编辑器", "Excalidraw editor")} onKeyDownCapture={event => {
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") { event.preventDefault(); event.stopPropagation(); openDialog("save"); }
   }}>
@@ -146,6 +157,14 @@ function NativeDiagramEditor(p: WorkbenchPanelProps) {
     {state.diskChanged && !state.recovered && <div className={css.recovery} role="status">{t("磁盘文件已被外部更新", "File changed on disk")}
       <button disabled={state.busy} onClick={() => void run(() => model.reloadFromDisk())}>{t("从磁盘重新加载", "Reload from disk")}</button>
       <button disabled={state.busy} onClick={() => model.dismissDiskChange()}>{t("保留当前草稿", "Keep current")}</button>
+    </div>}
+    {staleCandidate && !state.recovered && !state.diskChanged && <div className={css.recovery} role="status">{t("画布已有手动修改，AI 修改未覆盖原图", "Canvas has manual edits; AI edits did not overwrite")}
+      <button disabled={state.busy} onClick={() => void run(() => model.mutate("reject"))}>{t("保留原图", "Keep original")}</button>
+    </div>}
+    {showUndoBar && <div className={css.undoBar} role="status">
+      <span>{t("AI 已更新画布", "AI updated canvas")}</span>
+      <button disabled={state.busy} onClick={() => void run(() => model.undo(latestHistory.candidateId))}>{t("撤回修改", "Undo edits")}</button>
+      <button type="button" className={css.dismissButton} aria-label={t("关闭提示", "Dismiss")} onClick={() => setDismissedUndoId(latestHistory.candidateId)}>×</button>
     </div>}
     {ready && !dialog && (error || state.error) && <div className={css.error} role="alert">{error || state.error}<button onClick={() => void run(() => model.reload())}>{t("重新载入", "Reload")}</button><button onClick={() => void run(downloadSource)}>{t("下载草稿", "Download draft")}</button></div>}
   </section>;

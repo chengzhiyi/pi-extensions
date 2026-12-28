@@ -1,20 +1,22 @@
 import { validateScene, type DiagramDraft, type DiagramScene } from "../contract/diagrams.ts";
 import { HttpError } from "./api.ts";
 import { diagramAction } from "./api.ts";
+import { canvasBusy } from "./interaction.ts";
 const backupKey = (session: string, id: string) => `pi-diagram:${session}:${id}`;
-export interface DiagramState { draft: DiagramDraft | null; scene: DiagramScene | null; unsynced: boolean; busy: boolean; error: string; recovered: DiagramScene | null; unavailable: boolean; diskChanged: boolean }
+export interface DiagramState { draft: DiagramDraft | null; scene: DiagramScene | null; unsynced: boolean; busy: boolean; error: string; recovered: DiagramScene | null; unavailable: boolean; diskChanged: boolean; autoApplyFailedId: string | null }
 function unavailable(error: unknown) {
   return error instanceof HttpError && error.status === 404 && (error.reason === "diagram_unavailable" || (!error.reason && error.message === "图稿不属于当前会话或服务已重启，请重新打开已保存文件"));
 }
 /** Native scene is authoritative. Sync is serialized; old responses never replace newer hand edits. */
 export class DiagramModel {
-  private state: DiagramState = { draft: null, scene: null, unsynced: false, busy: false, error: "", recovered: null, unavailable: false, diskChanged: false };
+  private state: DiagramState = { draft: null, scene: null, unsynced: false, busy: false, error: "", recovered: null, unavailable: false, diskChanged: false, autoApplyFailedId: null };
   private listeners = new Set<() => void>();
   private timer?: ReturnType<typeof setTimeout>;
   private queue: Promise<unknown> = Promise.resolve();
   private version = 0;
   private fingerprint = "";
-  private initializing = false;
+  private applying = false;
+  private failedCandidateIds = new Set<string>();
   private dismissedDiskHash: string | null = null;
   readonly sessionId: string;
   readonly id: string;
@@ -111,29 +113,55 @@ export class DiagramModel {
   }
   flush() { clearTimeout(this.timer); return this.serial(async () => { try { await this.sync(); } catch (e) { this.failure(e); throw e; } }); }
   async initialize(materialize: (scene: DiagramScene, candidate: NonNullable<DiagramDraft["candidate"]>) => DiagramScene) {
-    const { draft, recovered, unsynced, busy } = this.state;
-    if (this.state.unavailable || this.initializing || !draft?.candidate || draft.revision !== 0 || draft.scene.elements.length || draft.candidate.patch || recovered || unsynced || busy) return;
-    this.initializing = true;
-    try { await this.mutate("initialize", { scene: materialize(draft.scene, draft.candidate) }); }
-    catch (error) {
-      // Another browser may have initialized the same new result. It is safe to read it only if
-      // this client still has no local geometry, recovery data or unsynchronized user edits.
-      if (error instanceof HttpError && error.status === 409 && !this.state.unsynced && !this.state.recovered && !this.state.scene?.elements.length) await this.reload();
-      else throw error;
-    }
-    finally { this.initializing = false; }
+    const { draft } = this.state;
+    if (!draft?.candidate || draft.revision !== 0 || draft.scene.elements.length || draft.candidate.patch) return;
+    return this.applyCandidate(materialize);
   }
-  async mutate(action: "save" | "accept" | "reject" | "initialize", extra: object = {}) {
+  async applyCandidate(materialize: (scene: DiagramScene, candidate: NonNullable<DiagramDraft["candidate"]>) => DiagramScene) {
+    const { draft, recovered, unsynced, busy } = this.state;
+    const candidate = draft?.candidate;
+    if (this.state.unavailable || this.applying || !draft || !candidate || recovered || unsynced || busy || canvasBusy()) return;
+    if (candidate.baseRevision !== draft.revision || this.failedCandidateIds.has(candidate.id)) return;
+    const initial = draft.revision === 0 && !draft.scene.elements.length && !candidate.patch;
+    this.applying = true;
+    try {
+      const scene = materialize(draft.scene, candidate);
+      await this.mutate(initial ? "initialize" : "accept", { scene });
+    } catch (error) {
+      // Another iframe may have applied the same candidate, or a concurrent hand edit may have
+      // advanced revision. Reload cleanly when this realm has no unsynced local work.
+      if (error instanceof HttpError && error.status === 409 && !this.state.unsynced && !this.state.recovered) {
+        await this.reload();
+      } else {
+        this.failedCandidateIds.add(candidate.id);
+        this.set({ autoApplyFailedId: candidate.id, error: error instanceof Error ? error.message : String(error) });
+        throw error;
+      }
+    } finally {
+      this.applying = false;
+    }
+  }
+  async undo(candidateId?: string) {
+    return this.mutate("undo", candidateId ? { candidateId } : {});
+  }
+  async mutate(action: "save" | "accept" | "reject" | "initialize" | "undo", extra: object = {}) {
     return this.serial(async () => {
       this.set({ busy: true, error: "" });
       try {
         await this.sync();
         const draft = this.state.draft!;
         const version = this.version;
-        const next = await diagramAction<DiagramDraft>(this.sessionId, action, { id: this.id, revision: draft.revision, candidateId: draft.candidate?.id, ...extra });
+        const payload = action === "undo"
+          ? { id: this.id, revision: draft.revision, ...extra }
+          : { id: this.id, revision: draft.revision, candidateId: draft.candidate?.id, ...extra };
+        const next = await diagramAction<DiagramDraft>(this.sessionId, action, payload);
         if (this.version === version) { this.fingerprint = JSON.stringify(next.scene); this.set({ scene: next.scene, unsynced: false }); }
-        this.set({ draft: next });
-        if ((action === "accept" || action === "initialize") && this.state.scene) this.backup(this.state.scene);
+        if (draft.candidate && !next.candidate) this.failedCandidateIds.delete(draft.candidate.id);
+        this.set({ draft: next, autoApplyFailedId: next.candidate ? this.state.autoApplyFailedId : null });
+        if ((action === "accept" || action === "initialize" || action === "undo") && this.state.scene) {
+          if (next.revision === next.savedRevision) localStorage.removeItem(backupKey(this.sessionId, this.id));
+          else this.backup(this.state.scene);
+        }
         if (action === "save" && !this.state.unsynced) localStorage.removeItem(backupKey(this.sessionId, this.id));
       } catch (error) { this.failure(error); throw error; }
       finally { this.set({ busy: false }); }

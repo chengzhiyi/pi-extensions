@@ -93,3 +93,26 @@ test('legacy migration preserves exact IDs, geometry, stale candidate, focus, sa
   assert.equal(f.calls.filter(c=>c.method.startsWith('workspace.')).length,0);
   assert.deepEqual(legacy,original); // no native file or legacy-source rewrite during import
 });
+
+test('runtime checkpoints undo history across restart and allows undo after reload', async () => {
+  const f = fixture();
+  const options = {pluginId:'excalidraw',version:'0.1.0',generation:7,broker:f.broker};
+  let runtime = await createRuntime(options);
+  const created: any = await runtime.invoke(invocation('view', {title:'历史', elements: JSON.stringify([{type:'rectangle',id:'a',x:10,y:10,width:100,height:60}])}, 'tool'));
+  const s1 = {...emptyScene(), elements:[{id:'a',type:'rectangle',x:10,y:10,width:100,height:60}]};
+  await runtime.invoke(invocation('initialize', {id:created.id, revision:0, candidateId:created.candidateId, scene:s1}));
+  const patched: any = await runtime.invoke(invocation('patch', {id:created.id, baseRevision:1, patch:{updateElements:[{id:'a', x:250}]}}, 'tool'));
+  assert.equal(patched.status, 'applied_on_canvas');
+  const s2 = {...emptyScene(), elements:[{id:'a',type:'rectangle',x:250,y:10,width:100,height:60}]};
+  await runtime.invoke(invocation('accept', {id:created.id, revision:1, candidateId:patched.candidateId, scene:s2}));
+
+  // Restart runtime: history must survive checkpoint reload
+  await runtime.dispose?.();
+  runtime = await createRuntime(options);
+  const loaded: any = await runtime.invoke(invocation('get', {id:created.id}));
+  assert.equal(loaded.history?.length, 1);
+  assert.equal(loaded.history[0].candidateId, patched.candidateId);
+  const undone: any = await runtime.invoke(invocation('undo', {id:created.id, revision:loaded.revision, candidateId:patched.candidateId}));
+  assert.equal(undone.scene.elements[0].x, 10);
+  assert.equal(undone.history, undefined);
+});

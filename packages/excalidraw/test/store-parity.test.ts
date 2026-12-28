@@ -133,4 +133,78 @@ test("viewport-only or restore-normalized sync keeps saved draft clean; get(chec
   assert.equal(reloaded.externalDiskHash ?? null, null);
 });
 
+test("AI edits report applied_on_canvas with candidateId, record undo history, preserve undo across viewport-only sync, and undo restores scene and clean saved state", async t => {
+  const cwd = await mkdtemp(join(tmpdir(), "pi-diagram-undo-")); t.after(() => rm(cwd, { recursive: true, force: true }));
+  const store = new DiagramStore(files), guard = () => {};
+  const created = store.tool(cwd, "u1", "create", { title: "Undo 流程", graph }) as { id: string; candidateId?: string };
+  assert.ok(created.candidateId);
+  let draft = await store.action(cwd, "u1", "get", { id: created.id }, guard) as DiagramDraft;
+  const v1 = scene();
+  draft = await store.action(cwd, "u1", "initialize", { id: draft.id, revision: 0, candidateId: draft.candidate!.id, scene: v1 }, guard) as DiagramDraft;
+  assert.equal(draft.revision, 1);
+  assert.equal(draft.history, undefined);
+
+  // Save at rev 1 so we can verify undoing back to rev 1 restores clean saved state
+  const path = "diagrams/undo-test.excalidraw";
+  draft = await store.action(cwd, "u1", "save", { id: draft.id, revision: 1, path }, guard) as DiagramDraft;
+  assert.equal(draft.savedRevision, 1);
+
+  // Patch existing diagram returns applied_on_canvas + candidateId
+  const patched = store.tool(cwd, "u1", "patch", { id: draft.id, baseRevision: 1, patch: { addNodes: [{ id: "step2", label: "下一步" }] } }) as { id: string; status: string; candidateId?: string };
+  assert.equal(patched.status, "applied_on_canvas");
+  assert.ok(patched.candidateId);
+
+  const v2 = { ...v1, elements: [...v1.elements, { id: "step2", type: "rectangle", x: 300, y: 30, width: 160, height: 80 }] };
+  draft = await store.action(cwd, "u1", "accept", { id: draft.id, revision: 1, candidateId: patched.candidateId, scene: v2 }, guard) as DiagramDraft;
+  assert.equal(draft.revision, 2);
+  assert.equal(draft.candidate, null);
+  assert.equal(draft.history?.length, 1);
+  assert.equal(draft.history![0]!.candidateId, patched.candidateId);
+  assert.equal(draft.history![0]!.beforeRevision, 1);
+  assert.equal(draft.history![0]!.afterRevision, 2);
+  assert.deepEqual(draft.history![0]!.scene, v1);
+
+  // Viewport-only sync (e.g. auto-refit scrollToContent) advances revision but keeps latest AI edit undoable as current
+  const v2Refit = { ...v2, appState: { ...v2.appState, zoom: { value: 0.8 }, scrollX: -50, scrollY: -20 } };
+  draft = await store.action(cwd, "u1", "sync", { id: draft.id, revision: 2, scene: v2Refit }, guard) as DiagramDraft;
+  assert.equal(draft.revision, 3);
+  assert.equal(draft.history![0]!.afterRevision, 3);
+
+  // Undo restores exact pre-edit scene, marks clean savedRevision again, and clears empty history
+  draft = await store.action(cwd, "u1", "undo", { id: draft.id, revision: 3, candidateId: patched.candidateId }, guard) as DiagramDraft;
+  assert.equal(draft.revision, 4);
+  assert.deepEqual(draft.scene, v1);
+  assert.equal(draft.savedRevision, 4);
+  assert.equal(draft.history, undefined);
+
+  // Undoing when history is empty fails cleanly
+  await assert.rejects(store.action(cwd, "u1", "undo", { id: draft.id, revision: 4 }, guard), /没有可撤回/);
+
+  // Full view replacement on existing draft also returns applied_on_canvas and records undo history
+  const viewEdit = store.tool(cwd, "u1", "view", { id: draft.id, baseRevision: 4, elements: JSON.stringify([{ type: "rectangle", id: "r1", x: 0, y: 0, width: 120, height: 60 }]) }) as { status: string; candidateId?: string };
+  assert.equal(viewEdit.status, "applied_on_canvas");
+  assert.ok(viewEdit.candidateId);
+  const v3 = { ...emptyScene(), elements: [{ id: "r1", type: "rectangle", x: 0, y: 0, width: 120, height: 60 }] };
+  draft = await store.action(cwd, "u1", "accept", { id: draft.id, revision: 4, candidateId: viewEdit.candidateId, scene: v3 }, guard) as DiagramDraft;
+  assert.equal(draft.history?.length, 1);
+
+  // Real manual edit after AI edit does NOT bump afterRevision
+  const v3Manual = { ...v3, elements: [{ ...v3.elements[0]!, x: 88 }] };
+  draft = await store.action(cwd, "u1", "sync", { id: draft.id, revision: 5, scene: v3Manual }, guard) as DiagramDraft;
+  assert.equal(draft.revision, 6);
+  assert.equal(draft.history![0]!.afterRevision, 5);
+
+  // Targeted undo still restores pre-AI scene (v1) cleanly
+  draft = await store.action(cwd, "u1", "undo", { id: draft.id, revision: 6, candidateId: viewEdit.candidateId }, guard) as DiagramDraft;
+  assert.deepEqual(draft.scene, v1);
+  assert.equal(draft.history, undefined);
+
+  // reloadDisk clears undo history
+  const p2 = store.tool(cwd, "u1", "patch", { id: draft.id, baseRevision: draft.revision, patch: { addNodes: [{ id: "step3", label: "三" }] } }) as { candidateId?: string };
+  draft = await store.action(cwd, "u1", "accept", { id: draft.id, revision: draft.revision, candidateId: p2.candidateId, scene: v2 }, guard) as DiagramDraft;
+  assert.equal(draft.history?.length, 1);
+  draft = await store.action(cwd, "u1", "reloadDisk", { id: draft.id, revision: draft.revision }, guard) as DiagramDraft;
+  assert.equal(draft.history, undefined);
+});
+
 
