@@ -1,11 +1,12 @@
 /**
  * Hosted v2 iframe handshake, MessagePort RPC, chunked uploads, and lifecycle hooks for `@chengzhiyi/pi-3d`.
  */
-import type {
-  HostedFrameHandshake,
-  HostedSafeAreaInsets,
-  HostedViewContribution,
-  HostedViewMount,
+import {
+  installHostedFrameErrorReporting,
+  type HostedFrameHandshake,
+  type HostedSafeAreaInsets,
+  type HostedViewContribution,
+  type HostedViewMount,
 } from '@chengzhiyi/pi-web-protocol';
 
 export type SafeAreaInsets = HostedSafeAreaInsets;
@@ -307,7 +308,11 @@ async function handleHostRequest(method: string, input: unknown): Promise<unknow
   }
 }
 
+let stopErrorReporting: (() => void) | null = null;
+
 function disconnect() {
+  stopErrorReporting?.();
+  stopErrorReporting = null;
   port?.close();
   port = null;
   for (const item of pending.values()) {
@@ -371,6 +376,8 @@ function onHandshake(event: MessageEvent) {
     }
   };
   nextPort.start();
+  stopErrorReporting?.();
+  stopErrorReporting = installHostedFrameErrorReporting((report) => hostCall('reportError', report));
 }
 
 if (isHosted) {

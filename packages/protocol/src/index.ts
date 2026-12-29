@@ -5,6 +5,8 @@ export * from "./hosted.js";
 export type {
   HostedFileHandler,
   HostedFileHandlerMode,
+  HostedFrameErrorReport,
+  HostedErrorEventTarget,
   HostedSafeAreaInsets,
   HostedPalette,
   HostedStateScope,

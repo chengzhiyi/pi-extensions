@@ -1,7 +1,8 @@
-import type {
-  HostedFrameHandshake,
-  HostedSessionActivityEvent,
-  HostedViewMount,
+import {
+  installHostedFrameErrorReporting,
+  type HostedFrameHandshake,
+  type HostedSessionActivityEvent,
+  type HostedViewMount,
 } from "@chengzhiyi/pi-web-protocol";
 
 export interface CompanionHostBridge {
@@ -35,6 +36,7 @@ const generation = Number(params.get("generation") ?? "0");
 
 let port: MessagePort | null = null;
 let seq = 0;
+let stopErrorReporting: (() => void) | null = null;
 const pending = new Map<string, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>();
 
 export const hostBridge: CompanionHostBridge = {
@@ -102,6 +104,8 @@ function respondPort(id: string, ok: boolean, value?: unknown, error?: string): 
 function attachPort(nextPort: MessagePort, initialMount?: HostedViewMount): void {
   port = nextPort;
   hostBridge.connected = true;
+  stopErrorReporting?.();
+  stopErrorReporting = installHostedFrameErrorReporting((report) => hostBridge.hostCall("reportError", report));
   port.onmessage = (ev: MessageEvent) => {
     const msg = ev.data as { type?: string; id?: string; method?: string; input?: unknown; ok?: boolean; value?: unknown; error?: { message?: string } };
     if (!msg || typeof msg !== "object") return;
@@ -153,6 +157,10 @@ function attachPort(nextPort: MessagePort, initialMount?: HostedViewMount): void
         return;
       }
       if (msg.method === "flush" || msg.method === "freeze" || msg.method === "resume" || msg.method === "dispose") {
+        if (msg.method === "dispose") {
+          stopErrorReporting?.();
+          stopErrorReporting = null;
+        }
         respondPort(msg.id, true, null);
         return;
       }
