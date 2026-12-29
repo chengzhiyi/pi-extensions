@@ -1,2 +1,646 @@
-html,body,#root{margin:0;width:100%;height:100%;font-family:system-ui,sans-serif}body{--text-primary:#222;--text-secondary:#666;--border-default:#ddd;--surface-primary:#fff;--surface-secondary:#f5f5f5;color:#222;background:#fff}body[data-ds-dark-theme]{color:#eee;background:#18181b;--text-primary:#eee;--text-secondary:#aaa;--border-default:#444;--surface-primary:#18181b;--surface-secondary:#27272a}body{--dsw-alias-bg-layer-1:var(--surface-primary);--dsw-alias-label-primary:var(--text-primary);--dsw-alias-label-secondary:var(--text-secondary);--dsw-alias-border-l2:var(--border-default);--dsw-alias-interactive-bg-hover:var(--surface-secondary)}button,input{font:inherit}button{cursor:pointer}
-body[data-mount-kind="tool"],body[data-mount-kind="tool"] #root{height:auto;min-height:0;display:flow-root}
+/* System-aligned design tokens and Excalidraw surface unification (light & dark).
+ * Mirrors pi-webapp's --dsw-* token system while remaining self-contained and strict-CSP safe. */
+:root {
+  --dsw-font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
+    'Hiragino Sans GB', 'Microsoft YaHei', 'Helvetica Neue', Helvetica, Arial, sans-serif;
+  --dsw-radius-xs: 4px;
+  --dsw-radius-sm: 8px;
+  --dsw-radius-md: 12px;
+  --dsw-radius-lg: 16px;
+  --dsw-radius-xl: 20px;
+  --dsw-radius-modal: 24px;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  font-family: var(--dsw-font-family);
+  -webkit-font-smoothing: antialiased;
+}
+
+body {
+  --dsw-alias-bg-base: rgb(255, 255, 255);
+  --dsw-alias-bg-layer-1: rgb(255, 255, 255);
+  --dsw-alias-bg-layer-2: rgb(255, 255, 255);
+  --dsw-alias-bg-layer-3: rgb(255, 255, 255);
+  --dsw-alias-bg-module-platform: rgb(245, 246, 247);
+  --dsw-alias-bg-mask-1: rgba(0, 0, 0, 0.24);
+  --dsw-mask-blur: blur(2px);
+  --dsw-alias-border-l1: rgba(0, 0, 0, 0.04);
+  --dsw-alias-border-l2: rgba(0, 0, 0, 0.1);
+  --dsw-alias-border-l3: rgba(0, 0, 0, 0.12);
+  --dsw-alias-border-l4: rgba(0, 0, 0, 0.16);
+  --dsw-alias-label-primary: rgb(15, 17, 21);
+  --dsw-alias-label-secondary: rgb(97, 102, 107);
+  --dsw-alias-label-tertiary: rgb(129, 133, 140);
+  --dsw-alias-label-caption: rgb(173, 178, 184);
+  --dsw-alias-label-primary-foreground: rgb(255, 255, 255);
+  --dsw-alias-brand-primary: rgb(15, 17, 21);
+  --dsw-alias-button-primary-fill: rgb(15, 17, 21);
+  --dsw-alias-button-primary-hover: rgb(67, 69, 74);
+  --dsw-alias-button-info-fill: rgb(65, 118, 230);
+  --dsw-alias-button-info-hover: rgb(53, 103, 212);
+  --dsw-alias-interactive-bg-hover: rgba(38, 49, 72, 0.06);
+  --dsw-alias-interactive-bg-active: rgba(38, 49, 72, 0.1);
+  --dsw-alias-interactive-bg-hover-danger: rgba(236, 19, 19, 0.06);
+  --dsw-alias-state-business-primary: rgb(65, 118, 230);
+  --dsw-alias-state-business-tertiary: rgb(228, 237, 253);
+  --dsw-alias-state-error-primary: rgb(236, 19, 19);
+  --dsw-alias-state-error-hover: rgb(214, 18, 18);
+  --dsw-alias-state-error-surface: rgb(254, 242, 242);
+  --dsw-specific-input-major: rgb(255, 255, 255);
+  --dsw-alias-tooltip-bg: rgb(44, 44, 46);
+  --dsw-elevation-panel:
+    0 0 0 0.5px rgba(0, 0, 0, 0.1),
+    0 3px 8px 0 rgba(0, 0, 0, 0.03),
+    0 0 16px 0 rgba(0, 0, 0, 0.02);
+  --dsw-elevation-prominent:
+    0 0 0 0.5px rgba(0, 0, 0, 0.16),
+    0 3px 8px 0 rgba(0, 0, 0, 0.04),
+    0 0 20px 0 rgba(0, 0, 0, 0.05);
+
+  /* Legacy aliases retained for internal utility selectors */
+  --text-primary: var(--dsw-alias-label-primary);
+  --text-secondary: var(--dsw-alias-label-secondary);
+  --border-default: var(--dsw-alias-border-l2);
+  --surface-primary: var(--dsw-alias-bg-layer-1);
+  --surface-secondary: var(--dsw-alias-bg-module-platform);
+
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-base);
+}
+
+body[data-ds-dark-theme] {
+  --dsw-alias-bg-base: rgb(21, 21, 23);
+  --dsw-alias-bg-layer-1: rgb(35, 35, 36);
+  --dsw-alias-bg-layer-2: rgb(44, 44, 46);
+  --dsw-alias-bg-layer-3: rgb(53, 54, 56);
+  --dsw-alias-bg-module-platform: rgb(53, 54, 56);
+  --dsw-alias-bg-mask-1: rgba(0, 0, 0, 0.5);
+  --dsw-alias-border-l1: rgba(255, 255, 255, 0.06);
+  --dsw-alias-border-l2: rgba(255, 255, 255, 0.12);
+  --dsw-alias-border-l3: rgba(255, 255, 255, 0.16);
+  --dsw-alias-border-l4: rgba(255, 255, 255, 0.2);
+  --dsw-alias-label-primary: rgb(249, 250, 251);
+  --dsw-alias-label-secondary: rgb(207, 211, 214);
+  --dsw-alias-label-tertiary: rgb(173, 178, 184);
+  --dsw-alias-label-caption: rgb(129, 133, 140);
+  --dsw-alias-label-primary-foreground: rgb(15, 17, 21);
+  --dsw-alias-brand-primary: rgb(249, 250, 251);
+  --dsw-alias-button-primary-fill: rgb(249, 250, 251);
+  --dsw-alias-button-primary-hover: rgb(225, 229, 238);
+  --dsw-alias-button-info-fill: rgb(103, 158, 254);
+  --dsw-alias-button-info-hover: rgb(86, 134, 254);
+  --dsw-alias-interactive-bg-hover: rgba(255, 255, 255, 0.08);
+  --dsw-alias-interactive-bg-active: rgba(255, 255, 255, 0.14);
+  --dsw-alias-interactive-bg-hover-danger: rgba(242, 90, 90, 0.15);
+  --dsw-alias-state-business-primary: rgb(103, 158, 254);
+  --dsw-alias-state-business-tertiary: rgb(52, 65, 91);
+  --dsw-alias-state-error-primary: rgb(242, 90, 90);
+  --dsw-alias-state-error-hover: rgb(229, 72, 72);
+  --dsw-alias-state-error-surface: rgb(87, 12, 12);
+  --dsw-specific-input-major: rgb(35, 35, 36);
+  --dsw-alias-tooltip-bg: rgb(67, 69, 74);
+  --dsw-elevation-panel:
+    0 0 0 0.5px rgba(255, 255, 255, 0.12),
+    0 3px 8px 0 rgba(0, 0, 0, 0.18),
+    0 0 16px 0 rgba(0, 0, 0, 0.14);
+  --dsw-elevation-prominent:
+    0 0 0 0.5px rgba(255, 255, 255, 0.16),
+    0 3px 8px 0 rgba(0, 0, 0, 0.24),
+    0 0 20px 0 rgba(0, 0, 0, 0.2);
+
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-base);
+}
+
+button,
+input {
+  font: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+body[data-mount-kind="tool"],
+body[data-mount-kind="tool"] #root {
+  height: auto;
+  min-height: 0;
+  display: flow-root;
+}
+
+/* ---------- Excalidraw Theme & Modal Unification ----------
+ * Applies to both the in-canvas root (.excalidraw) and body-portaled modals
+ * (.excalidraw.excalidraw-modal-container). */
+
+.excalidraw,
+.excalidraw.theme--dark {
+  --ui-font: var(--dsw-font-family);
+  --island-bg-color: var(--dsw-alias-bg-layer-2);
+  --popup-bg-color: var(--dsw-alias-bg-layer-3);
+  --popup-secondary-bg-color: var(--dsw-alias-bg-layer-3);
+  --popup-text-color: var(--dsw-alias-label-primary);
+  --popup-text-inverted-color: var(--dsw-alias-label-primary-foreground);
+  --shadow-island: var(--dsw-elevation-panel);
+  --modal-shadow: var(--dsw-elevation-prominent);
+  --default-border-color: var(--dsw-alias-border-l2);
+  --dialog-border-color: var(--dsw-alias-border-l2);
+  --color-surface-lowest: var(--dsw-alias-bg-base);
+  --color-surface-low: var(--dsw-alias-bg-module-platform);
+  --color-surface-mid: var(--dsw-alias-bg-module-platform);
+  --color-surface-high: var(--dsw-alias-interactive-bg-hover);
+  --color-on-surface: var(--dsw-alias-label-primary);
+  --text-primary-color: var(--dsw-alias-label-primary);
+  --icon-fill-color: var(--dsw-alias-label-primary);
+  --input-bg-color: var(--dsw-specific-input-major);
+  --input-border-color: var(--dsw-alias-border-l3);
+  --input-hover-bg-color: var(--dsw-alias-interactive-bg-hover);
+  --input-label-color: var(--dsw-alias-label-secondary);
+  --button-hover-bg: var(--dsw-alias-interactive-bg-hover);
+  --button-active-bg: var(--dsw-alias-interactive-bg-active);
+  --button-active-border: var(--dsw-alias-state-business-primary);
+  --focus-highlight-color: var(--dsw-alias-state-business-primary);
+  --link-color: var(--dsw-alias-state-business-primary);
+  --color-primary: var(--dsw-alias-state-business-primary);
+  --color-primary-hover: var(--dsw-alias-button-info-hover);
+  --color-primary-darker: var(--dsw-alias-button-info-hover);
+  --color-primary-darkest: var(--dsw-alias-state-business-primary);
+  --color-brand-hover: var(--dsw-alias-button-info-hover);
+  --color-brand-active: var(--dsw-alias-state-business-primary);
+  --color-surface-primary-container: var(--dsw-alias-state-business-tertiary);
+  --color-on-primary-container: var(--dsw-alias-state-business-primary);
+  --color-primary-light: var(--dsw-alias-state-business-tertiary);
+  --color-primary-light-darker: var(--dsw-alias-state-business-tertiary);
+  --color-slider-track: var(--dsw-alias-state-business-tertiary);
+  --color-slider-thumb: var(--dsw-alias-brand-primary);
+  --color-danger: var(--dsw-alias-state-error-primary);
+  --color-danger-dark: var(--dsw-alias-state-error-primary);
+  --color-danger-darker: var(--dsw-alias-state-error-hover);
+  --color-danger-darkest: var(--dsw-alias-state-error-hover);
+  --border-radius-md: var(--dsw-radius-sm);
+  --border-radius-lg: var(--dsw-radius-md);
+
+  /* Segmented controls (e.g. ImageExportModal scale 1x/2x/3x) match system tabs */
+  --RadioGroup-background: var(--dsw-alias-bg-module-platform);
+  --RadioGroup-border: var(--dsw-alias-border-l2);
+  --RadioGroup-choice-color-off: var(--dsw-alias-label-secondary);
+  --RadioGroup-choice-color-off-hover: var(--dsw-alias-label-primary);
+  --RadioGroup-choice-background-off: transparent;
+  --RadioGroup-choice-background-off-active: var(--dsw-alias-interactive-bg-hover);
+  --RadioGroup-choice-color-on: var(--dsw-alias-label-primary-foreground);
+  --RadioGroup-choice-background-on: var(--dsw-alias-button-primary-fill);
+  --RadioGroup-choice-background-on-hover: var(--dsw-alias-button-primary-hover);
+  --RadioGroup-choice-background-on-active: var(--dsw-alias-button-primary-hover);
+
+  /* Text fields */
+  --ExcTextField--color: var(--dsw-alias-label-primary);
+  --ExcTextField--label-color: var(--dsw-alias-label-primary);
+  --ExcTextField--background: var(--dsw-specific-input-major);
+  --ExcTextField--border: var(--dsw-alias-border-l3);
+  --ExcTextField--border-hover: var(--dsw-alias-border-l4);
+  --ExcTextField--border-active: var(--dsw-alias-state-business-primary);
+  --ExcTextField--placeholder: var(--dsw-alias-label-caption);
+}
+
+/* Modal backdrop + card shell matching pi-webapp Modal.module.css */
+.excalidraw .Modal {
+  padding: 24px;
+}
+
+.excalidraw .Modal__background {
+  background-color: var(--dsw-alias-bg-mask-1);
+  backdrop-filter: var(--dsw-mask-blur);
+  -webkit-backdrop-filter: var(--dsw-mask-blur);
+}
+
+.excalidraw .Modal__content {
+  border: 0;
+  border-radius: var(--dsw-radius-modal);
+  background: var(--dsw-alias-bg-layer-2);
+  box-shadow: var(--dsw-elevation-prominent);
+  color: var(--dsw-alias-label-primary);
+  font-family: var(--dsw-font-family);
+  opacity: 1;
+  transform: none;
+  animation: none;
+}
+
+.excalidraw .Dialog--fullscreen .Modal__content {
+  border-radius: 0;
+}
+
+.excalidraw .Modal .Island {
+  padding: 22px 24px 24px;
+  background: transparent;
+}
+
+.excalidraw .Dialog__title {
+  margin: 0 0 12px;
+  padding: 0 36px 0 0;
+  border-bottom: 0;
+  font-family: var(--dsw-font-family);
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+}
+
+.excalidraw .Dialog__close,
+.excalidraw .Modal__close {
+  top: 18px;
+  right: 16px;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: var(--dsw-radius-sm);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--dsw-alias-label-secondary);
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.excalidraw .Dialog__close:hover,
+.excalidraw .Modal__close:hover {
+  background-color: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.excalidraw .Dialog__close svg,
+.excalidraw .Modal__close svg {
+  width: 16px;
+  height: 16px;
+}
+
+.excalidraw .Dialog__content {
+  font-family: var(--dsw-font-family);
+  font-size: 14px;
+  line-height: 22px;
+  color: var(--dsw-alias-label-primary);
+}
+
+/* Confirm dialog (e.g. Clear canvas) + Action buttons matching pi-webapp Button.module.css */
+.excalidraw .confirm-dialog .Modal__content {
+  max-width: 380px;
+}
+
+.excalidraw .clear-canvas__content {
+  margin: 0;
+  font-size: 14px;
+  line-height: 22px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.excalidraw .confirm-dialog-buttons {
+  margin-top: 20px;
+  column-gap: 8px;
+  gap: 8px;
+}
+
+.excalidraw .Dialog__action-button {
+  box-sizing: border-box;
+  height: 36px;
+  padding: 0 16px;
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  border-radius: var(--dsw-radius-md);
+  background-color: transparent;
+  color: var(--dsw-alias-label-primary);
+  font-family: var(--dsw-font-family);
+  font-size: 14px;
+  line-height: 22px;
+  font-weight: 500;
+  letter-spacing: 0;
+  justify-content: center;
+}
+
+.excalidraw .Dialog__action-button:hover {
+  background-color: var(--dsw-alias-interactive-bg-hover);
+}
+
+.excalidraw .Dialog__action-button--primary {
+  border-color: transparent;
+  background-color: var(--dsw-alias-button-primary-fill);
+  color: var(--dsw-alias-label-primary-foreground);
+}
+
+.excalidraw .Dialog__action-button--primary:hover {
+  background-color: var(--dsw-alias-button-primary-hover);
+}
+
+.excalidraw.theme--dark .Dialog__action-button--primary {
+  color: var(--dsw-alias-label-primary-foreground);
+}
+
+.excalidraw .Dialog__action-button--danger,
+.excalidraw.theme--dark .Dialog__action-button--danger {
+  border-color: transparent;
+  background-color: var(--dsw-alias-state-error-primary);
+  color: #ffffff;
+}
+
+.excalidraw .Dialog__action-button--danger:hover,
+.excalidraw.theme--dark .Dialog__action-button--danger:hover {
+  background-color: var(--dsw-alias-state-error-hover);
+}
+
+/* Save to... (JSON ExportDialog): compact single-card layout, neutral system icon & primary CTA */
+.excalidraw .Modal__content:has(.ExportDialog--json) {
+  max-width: 400px;
+}
+
+.excalidraw .ExportDialog--json .ExportDialog-cards {
+  display: block;
+  row-gap: 0;
+}
+
+.excalidraw .ExportDialog--json .Card {
+  max-width: none;
+  width: 100%;
+  margin: 0;
+  align-items: flex-start;
+  text-align: left;
+}
+
+.excalidraw .ExportDialog--json .Card .Card-icon {
+  box-sizing: border-box;
+  width: 44px;
+  height: 44px;
+  padding: 11px;
+  margin-bottom: 12px;
+  border-radius: var(--dsw-radius-md);
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-module-platform);
+  color: var(--dsw-alias-label-primary);
+}
+
+.excalidraw .ExportDialog--json .Card .Card-icon svg {
+  width: 20px;
+  height: 20px;
+}
+
+.excalidraw .ExportDialog--json .Card h2 {
+  margin: 0 0 4px;
+  font-family: var(--dsw-font-family);
+  font-size: 14px;
+  line-height: 22px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+}
+
+.excalidraw .ExportDialog--json .Card .Card-details {
+  width: 100%;
+  min-height: 0;
+  padding: 0;
+  margin-bottom: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-secondary);
+  text-align: left;
+}
+
+.excalidraw .ExportDialog--json .ExportDialog-cards .ProjectName {
+  width: 100%;
+  margin: 16px 0 0;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.excalidraw .ExportDialog--json .ExportDialog-cards .ProjectName-label {
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+}
+
+.excalidraw .ExportDialog--json .ExportDialog-cards .ProjectName .TextInput {
+  width: 100%;
+  box-sizing: border-box;
+  height: 36px;
+  margin: 0;
+  padding: 0 12px;
+  text-align: left;
+}
+
+.excalidraw .ExportDialog--json .Card .Card-button.ToolIcon_type_button {
+  width: 100%;
+  height: 36px;
+  margin: 20px 0 0;
+  padding: 0 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--dsw-radius-md);
+  background-color: var(--dsw-alias-button-primary-fill);
+  color: var(--dsw-alias-label-primary-foreground);
+}
+
+.excalidraw .ExportDialog--json .Card .Card-button.ToolIcon_type_button:hover,
+.excalidraw .ExportDialog--json .Card .Card-button.ToolIcon_type_button:active {
+  background-color: var(--dsw-alias-button-primary-hover);
+}
+
+.excalidraw .ExportDialog--json .Card .Card-button.ToolIcon_type_button .ToolIcon__label {
+  margin: 0;
+  color: var(--dsw-alias-label-primary-foreground);
+  font-family: var(--dsw-font-family);
+  font-size: 14px;
+  line-height: 22px;
+  font-weight: 500;
+}
+
+/* Text inputs across Export / ImageExport / Dialogs */
+.excalidraw .TextInput {
+  box-sizing: border-box;
+  height: 36px;
+  padding: 0 12px;
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  border-radius: 10px;
+  background-color: var(--dsw-specific-input-major);
+  color: var(--dsw-alias-label-primary);
+  font-family: var(--dsw-font-family);
+  font-size: 14px;
+  line-height: 22px;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.excalidraw .TextInput:hover:not(:focus):not(:disabled) {
+  border-color: var(--dsw-alias-border-l4);
+  background-color: var(--dsw-specific-input-major);
+}
+
+.excalidraw .TextInput:focus {
+  outline: none;
+  border-color: var(--dsw-alias-state-business-primary);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--dsw-alias-state-business-primary) 18%, transparent);
+}
+
+/* Export Image modal (ImageExportModal) + Switch + FilledButton */
+.excalidraw .ImageExportModal h3 {
+  font-family: var(--dsw-font-family);
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+}
+
+.excalidraw .ImageExportModal__preview__canvas {
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: 14px;
+}
+
+.excalidraw .ImageExportModal__preview__filename {
+  width: 100%;
+}
+
+.excalidraw .ImageExportModal__preview__filename > input {
+  width: 100% !important;
+  margin-top: 12px;
+  text-align: left;
+}
+
+.excalidraw .ImageExportModal__settings__setting__label {
+  font-family: var(--dsw-font-family);
+  font-size: 14px;
+  line-height: 22px;
+  font-weight: 400;
+  color: var(--dsw-alias-label-primary);
+}
+
+.excalidraw .Switch {
+  border: 0;
+  background: var(--dsw-alias-border-l3);
+}
+
+.excalidraw .Switch:hover {
+  border: 0;
+  background: var(--dsw-alias-border-l4);
+}
+
+.excalidraw .Switch:before {
+  width: 14px;
+  height: 14px;
+  top: 3px;
+  left: 3px;
+  background: #ffffff;
+}
+
+.excalidraw .Switch.toggled {
+  border: 0;
+  background: var(--dsw-alias-brand-primary);
+}
+
+.excalidraw .Switch.toggled:hover {
+  border: 0;
+  background: var(--dsw-alias-button-primary-hover);
+}
+
+.excalidraw .Switch.toggled:before {
+  width: 14px;
+  height: 14px;
+  top: 3px;
+  left: 23px;
+  background: var(--dsw-alias-label-primary-foreground);
+}
+
+.excalidraw .ExcButton {
+  border-radius: var(--dsw-radius-md);
+  font-family: var(--dsw-font-family);
+  font-weight: 500;
+}
+
+.excalidraw .ExcButton--color-primary.ExcButton--variant-filled {
+  --text-color: var(--dsw-alias-label-primary-foreground);
+  --back-color: var(--dsw-alias-button-primary-fill);
+}
+
+.excalidraw .ExcButton--color-primary.ExcButton--variant-filled:hover,
+.excalidraw .ExcButton--color-primary.ExcButton--variant-filled:active {
+  --back-color: var(--dsw-alias-button-primary-hover);
+}
+
+.excalidraw .ExcButton--color-danger.ExcButton--variant-filled {
+  --text-color: #ffffff;
+  --back-color: var(--dsw-alias-state-error-primary);
+}
+
+.excalidraw .ExcButton--color-danger.ExcButton--variant-filled:hover,
+.excalidraw .ExcButton--color-danger.ExcButton--variant-filled:active {
+  --back-color: var(--dsw-alias-state-error-hover);
+}
+
+/* Help dialog & Command palette */
+.excalidraw .HelpDialog h3 {
+  margin: 18px 0 10px;
+  font-size: 14px;
+  line-height: 22px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+}
+
+.excalidraw .HelpDialog__btn {
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: 10px;
+  background-color: var(--dsw-alias-bg-module-platform);
+  color: var(--dsw-alias-label-primary);
+  font-weight: 500;
+  letter-spacing: 0;
+}
+
+.excalidraw .HelpDialog__btn:hover {
+  background-color: var(--dsw-alias-interactive-bg-hover);
+}
+
+.excalidraw .HelpDialog__key {
+  background-color: var(--dsw-alias-bg-module-platform);
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: 6px;
+  color: var(--dsw-alias-label-primary);
+}
+
+.excalidraw .command-palette-dialog .shortcut .shortcut-key {
+  background-color: var(--dsw-alias-bg-module-platform);
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  color: var(--dsw-alias-label-primary);
+}
+
+.excalidraw .OverwriteConfirm__Description {
+  font-family: var(--dsw-font-family);
+  border-radius: var(--dsw-radius-md);
+}
+
+/* Floating menus, context menus & tooltips */
+.excalidraw .dropdown-menu .dropdown-menu-container {
+  padding: 6px;
+  border: 0;
+  border-radius: var(--dsw-radius-lg);
+  background-color: var(--dsw-alias-bg-layer-3);
+  box-shadow: var(--dsw-elevation-panel);
+}
+
+.excalidraw .dropdown-menu .dropdown-menu-item {
+  border-radius: var(--dsw-radius-sm);
+}
+
+.excalidraw .context-menu {
+  padding: 6px;
+  border: 0;
+  border-radius: var(--dsw-radius-lg);
+  background-color: var(--dsw-alias-bg-layer-3);
+  box-shadow: var(--dsw-elevation-panel);
+}
+
+.excalidraw .context-menu li button {
+  border-radius: var(--dsw-radius-sm);
+}
+
+.excalidraw-tooltip {
+  font-family: var(--dsw-font-family);
+  background: var(--dsw-alias-tooltip-bg);
+  border-radius: var(--dsw-radius-sm);
+}
