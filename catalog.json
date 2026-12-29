@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "keyword": "pi-webapp-plugin",
   "registry": "https://registry.npmjs.org",
-  "generatedAt": "2026-12-28T15:08:10.222Z",
+  "generatedAt": "2026-12-29T14:14:58.485Z",
   "total": 7,
   "plugins": [
     {
@@ -12,7 +12,7 @@
         "zh": "本地手绘画布、AI 绘图及工作区图稿。按需安装。",
         "en": "Local sketch canvas, AI diagrams and workspace drawings. Optional download."
       },
-      "version": "0.1.18",
+      "version": "0.1.19",
       "hostRange": ">=0.1.0",
       "official": true,
       "category": "design",
@@ -26,8 +26,8 @@
         "messages"
       ],
       "author": "chengzhiyi",
-      "updatedAt": "2026-12-28T14:51:02.225Z",
-      "monthlyDownloads": 6666,
+      "updatedAt": "2026-12-29T11:36:06.206Z",
+      "monthlyDownloads": 7167,
       "keywords": [
         "pi-webapp-plugin",
         "pi-webapp",
@@ -50,7 +50,7 @@
         "zh": "基于 Three.js 的本地 Web 3D 交互舞台：空白画布自由共创，支持拖入 .glb/.obj/.stl 模型、播放模型内置动画、子部件独立操控与点击交互（如开关车门），人机锁定防覆盖，一键导出高清 PNG 或 MP4 视频对接 pi-video。",
         "en": "Local Web 3D interactive stage powered by Three.js: blank canvas creation, drag-and-drop .glb/.obj/.stl import, embedded GLB animations, sub-part controls, click-to-toggle interactions (e.g. opening doors), human-priority locks, and HD PNG / MP4 video export for pi-video."
       },
-      "version": "0.1.17",
+      "version": "0.1.18",
       "hostRange": ">=0.1.0",
       "official": true,
       "category": "media3d",
@@ -67,8 +67,8 @@
         "jobs"
       ],
       "author": "chengzhiyi",
-      "updatedAt": "2026-12-28T14:48:44.947Z",
-      "monthlyDownloads": 3657,
+      "updatedAt": "2026-12-29T11:35:47.831Z",
+      "monthlyDownloads": 3913,
       "keywords": [
         "pi-webapp-plugin",
         "pi-webapp",
@@ -91,7 +91,7 @@
         "zh": "基于 OpenPencil 的 UI 设计：编辑工作区里的 .fig 设计稿，agent 的修改直接出现在画布上，可随时撤销。按需安装。",
         "en": "UI design on OpenPencil: edit .fig designs in your workspace; the agent's changes appear on the canvas directly and you can undo them. Optional download."
       },
-      "version": "0.0.13",
+      "version": "0.0.14",
       "hostRange": ">=0.1.0",
       "official": true,
       "category": "design",
@@ -107,8 +107,8 @@
         "tool.images"
       ],
       "author": "chengzhiyi",
-      "updatedAt": "2026-12-28T14:50:09.813Z",
-      "monthlyDownloads": 2269,
+      "updatedAt": "2026-12-29T11:39:13.931Z",
+      "monthlyDownloads": 2484,
       "keywords": [
         "pi-webapp-plugin",
         "pi-webapp",
@@ -131,7 +131,7 @@
         "zh": "基于 OpenFilm 的视频：agent 生成视频，你在 Studio 里手动调整，agent 接着改也不会丢掉你的修改。需要 ffmpeg；首次使用时下载 OpenFilm 和它的浏览器（约 130 MB）。",
         "en": "Video on OpenFilm: the agent makes it, you adjust it in Studio, and the agent keeps improving it without losing your changes. Needs ffmpeg; OpenFilm and its browser (about 130 MB) download on first use."
       },
-      "version": "0.1.8",
+      "version": "0.1.9",
       "hostRange": ">=0.1.0",
       "official": true,
       "category": "media3d",
@@ -147,8 +147,8 @@
         "selection.references"
       ],
       "author": "chengzhiyi",
-      "updatedAt": "2026-12-28T14:43:49.736Z",
-      "monthlyDownloads": 1821,
+      "updatedAt": "2026-12-29T11:31:08.701Z",
+      "monthlyDownloads": 2038,
       "keywords": [
         "pi-webapp-plugin",
         "pi-webapp",
@@ -170,7 +170,7 @@
         "zh": "基于开源 Univer 内核的本地电子表格：AI 导入整理 CSV/XLSX 并编写公式，你在画布里自由手改，AI 后续增量合并绝不静默覆盖你的修改。",
         "en": "Local spreadsheets powered by open-source Univer: the agent imports CSV/XLSX files and builds formula workbooks while you edit freely on canvas without your hand-edited cells ever being silently overwritten."
       },
-      "version": "0.1.7",
+      "version": "0.1.8",
       "hostRange": ">=0.1.0",
       "official": true,
       "category": "docs",
@@ -184,8 +184,8 @@
         "messages"
       ],
       "author": "chengzhiyi",
-      "updatedAt": "2026-12-28T14:47:17.069Z",
-      "monthlyDownloads": 1612,
+      "updatedAt": "2026-12-29T11:39:20.810Z",
+      "monthlyDownloads": 1820,
       "keywords": [
         "pi-webapp-plugin",
         "pi-webapp",
@@ -208,7 +208,7 @@
         "zh": "为 pi-webapp 打造的纯净协作文档工作台：沉浸宽纸面块级编辑、静默自动保存、实时上下文直连悬浮 π 球、划词 AI 改写与批注，以及红绿审阅修订，原生无损同步工作区 .md 文件。",
         "en": "Distraction-free collaborative docs workbench native to pi-webapp: focused block Markdown editing, silent workspace .md auto-save, live π orb context, inline AI rewrites and comments, and reviewable red/green suggestions."
       },
-      "version": "0.1.3",
+      "version": "0.1.4",
       "hostRange": ">=0.1.0",
       "official": true,
       "category": "docs",
@@ -221,8 +221,8 @@
         "messages"
       ],
       "author": "chengzhiyi",
-      "updatedAt": "2026-12-28T14:46:21.717Z",
-      "monthlyDownloads": 745,
+      "updatedAt": "2026-12-29T11:37:56.761Z",
+      "monthlyDownloads": 960,
       "keywords": [
         "pi-webapp-plugin",
         "pi-webapp",
@@ -244,7 +244,7 @@
         "zh": "可自由替换 3D 形象（支持 .vrm 与 .glb 角色包）的个人语音搭档：复用现有模型账号进行低延迟语音对讲、按 Agent 实时状态驱动情绪与口型，支持页内悬浮与桌面浮窗。",
         "en": "Swappable 3D voice companion supporting .vrm and .glb avatar packs: low-latency voice conversation reusing configured model accounts, live Agent emotion & lip-sync, and overlay/desktop companion mode."
       },
-      "version": "0.1.2",
+      "version": "0.1.3",
       "hostRange": ">=0.1.0",
       "official": true,
       "category": "media3d",
@@ -262,8 +262,8 @@
         "browser.wasm"
       ],
       "author": "chengzhiyi",
-      "updatedAt": "2026-12-28T14:47:16.549Z",
-      "monthlyDownloads": 533,
+      "updatedAt": "2026-12-29T11:34:21.229Z",
+      "monthlyDownloads": 733,
       "keywords": [
         "pi-webapp-plugin",
         "pi-webapp",
