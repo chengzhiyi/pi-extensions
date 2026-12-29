@@ -141,14 +141,15 @@ function NativeDiagramEditor(p: WorkbenchPanelProps) {
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") { event.preventDefault(); event.stopPropagation(); openDialog("save"); }
   }}>
     <div className={css.canvas} data-diagram-canvas>{ready ? <canvas.default scene={state.scene!} readOnly={state.busy} locale={p.locale} onChange={value => model.change(value)} onError={setError} /> : <Placeholder error={error || state.error} locale={p.locale} retry={() => { setError(""); setAttempt(value => value + 1); }} />}</div>
-    {dialog && <div className={css.modalBackdrop}><form className={css.dialog} role="dialog" aria-label={t("保存图稿", "Save diagram")} onSubmit={event => {
+    {dialog && <div className={css.modalBackdrop} onClick={e => { if (e.target === e.currentTarget) setDialog(null); }}><form className={css.dialog} role="dialog" aria-modal="true" aria-label={t("保存图稿", "Save diagram")} onSubmit={event => {
       event.preventDefault(); void run(async () => {
         await model.mutate("save", { path });
         setDialog(null);
       });
     }}>
+      <h2 className={css.dialogTitle}>{t("保存图稿", "Save diagram")}</h2>
       <label>{t("工作区路径", "Workspace path")}<input autoFocus aria-label={t("工作区路径", "Workspace path")} value={path} onChange={e => setPath(e.target.value)} placeholder="diagrams/example.excalidraw" /></label>
-      <div><button type="button" onClick={() => setDialog(null)}>{t("取消", "Cancel")}</button><button disabled={state.busy || !path.trim()}>{t("保存", "Save")}</button></div>
+      <div className={css.dialogFooter}><button type="button" className={css.dialogCancel} onClick={() => setDialog(null)}>{t("取消", "Cancel")}</button><button type="submit" className={css.dialogPrimary} disabled={state.busy || !path.trim()}>{t("保存", "Save")}</button></div>
       {(error || state.error) && <p role="alert">{error || state.error}</p>}
     </form></div>}
     {state.recovered && <div className={css.recovery} role="status">{t("发现未保存的本地备份", "Unsaved local backup found")}
