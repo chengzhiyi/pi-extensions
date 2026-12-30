@@ -1012,11 +1012,20 @@ def build_scene_objects(
                 for imp in imported:
                     if imp.parent is None:
                         imp.parent = anchor
-                    glb_subnode_rest[f"{oid}::{imp.name}"] = (
+                    rest_euler = (
+                        imp.rotation_quaternion.to_euler('XYZ')
+                        if imp.rotation_mode == 'QUATERNION'
+                        else imp.rotation_euler.copy()
+                    )
+                    rest_tuple = (
                         imp.location.copy(),
-                        imp.rotation_euler.copy(),
+                        rest_euler,
                         imp.scale.copy(),
                     )
+                    glb_subnode_rest[f"{oid}::{imp.name}"] = rest_tuple
+                    base_imp_name = strip_blender_dup_suffix(imp.name)
+                    if base_imp_name != imp.name:
+                        glb_subnode_rest.setdefault(f"{oid}::{base_imp_name}", rest_tuple)
                     # Optional material overrides (e.g. fuzz/subsurface/sheen) on imported GLB meshes
                     if imp.type == 'MESH' and isinstance(mat_spec, dict):
                         if isinstance(mat_spec.get("fuzz"), dict) and mat_spec["fuzz"].get("enabled"):
@@ -1289,14 +1298,15 @@ def apply_evaluated_frame(
             continue
         oid, sub_name = key.split("::", 1)
         for imp in glb_children_map.get(oid, []):
-            if imp.name != sub_name:
+            if imp.name != sub_name and strip_blender_dup_suffix(imp.name) != sub_name:
                 continue
-            rest = glb_subnode_rest.get(key)
+            rest = glb_subnode_rest.get(f"{oid}::{imp.name}") or glb_subnode_rest.get(key)
             if rest is not None:
                 pos_off = three_vec_to_blender(tf.get("position") or [0.0, 0.0, 0.0])
                 rot = tf.get("rotation") or [0.0, 0.0, 0.0]
                 scl = tf.get("scale") or [1.0, 1.0, 1.0]
                 imp.location = rest[0] + pos_off
+                imp.rotation_mode = 'XYZ'
                 imp.rotation_euler = Euler((rest[1].x + rot[0], rest[1].y - rot[2], rest[1].z + rot[1]), 'XYZ')
                 imp.scale = Vector((rest[2].x * scl[0], rest[2].y * scl[2], rest[2].z * scl[1]))
 
@@ -1312,7 +1322,13 @@ def apply_evaluated_frame(
             for imp in glb_children_map.get(oid, []):
                 if imp.type != 'MESH' or not imp.data.shape_keys:
                     continue
-                if mesh_filter and imp.name != mesh_filter and imp.data.name != mesh_filter:
+                if (
+                    mesh_filter
+                    and imp.name != mesh_filter
+                    and strip_blender_dup_suffix(imp.name) != mesh_filter
+                    and imp.data.name != mesh_filter
+                    and strip_blender_dup_suffix(imp.data.name) != mesh_filter
+                ):
                     continue
                 kb = imp.data.shape_keys.key_blocks.get(morph_name)
                 if kb is not None:
