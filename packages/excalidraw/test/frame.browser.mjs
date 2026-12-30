@@ -114,6 +114,39 @@ try {
  assert.equal((await rpc('restore',frozen.value)).ok,true);
  assert.equal((await rpc('update',{sessionId:'other'})).ok,false);
  assert.equal((await rpc('update',{theme:'light'})).ok,true);
+ // Verify portaled Excalidraw dialogs adopt host-aligned modal radius, backdrop blur, and non-lime export CTA.
+ await frame.getByTestId('main-menu-trigger').click();
+ await frame.getByTestId('clear-canvas-button').click();
+ await frame.locator('.confirm-dialog .Modal__content').waitFor();
+ const clearModal = await frame.evaluate(() => {
+   const content = document.querySelector('.confirm-dialog .Modal__content');
+   const bg = document.querySelector('.confirm-dialog .Modal__background');
+   return {
+     radius: getComputedStyle(content).borderRadius,
+     opacity: getComputedStyle(content).opacity,
+     backdrop: getComputedStyle(bg).backdropFilter,
+   };
+ });
+ assert.equal(clearModal.radius, '24px');
+ assert.equal(clearModal.opacity, '1');
+ assert.match(clearModal.backdrop, /blur\(2px\)/);
+ await frame.getByRole('button',{name:'取消',exact:true}).click();
+ await frame.locator('.confirm-dialog .Modal__content').waitFor({state:'detached'});
+ await frame.getByTestId('main-menu-trigger').click();
+ await frame.getByTestId('json-export-button').click();
+ await frame.locator('.ExportDialog--json .Card-button').waitFor();
+ const exportModal = await frame.evaluate(() => {
+   const content = document.querySelector('.Modal__content');
+   const button = document.querySelector('.ExportDialog--json .Card-button');
+   return {
+     width: content.getBoundingClientRect().width,
+     buttonBg: getComputedStyle(button).backgroundColor,
+   };
+ });
+ assert.ok(exportModal.width <= 420, `Expected compact export modal, got ${exportModal.width}px`);
+ assert.equal(exportModal.buttonBg, 'rgb(15, 17, 21)');
+ await frame.locator('.excalidraw-modal-container .Modal__background').click({position:{x:5,y:5}});
+ await frame.locator('.ExportDialog--json .Card-button').waitFor({state:'detached'});
  assert.equal((await rpc('dispose')).ok,true);
  assert.deepEqual(unexpected,[]); assert.deepEqual(errors,[]);
  console.log('Browser iframe handshake/native canvas/theme/busy/flush/freeze/restore/dispose passed');

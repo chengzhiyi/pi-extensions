@@ -50,14 +50,22 @@
 .review { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--diagram-border); color: var(--diagram-muted); font-size: 12px; }
 .review > span { flex: 1; }
 .review button:disabled, .undoBar button:disabled { opacity: .5; cursor: default; }
-.modalBackdrop { position: absolute; inset: 0; z-index: 10; display: grid; place-items: center; padding: 18px; background: #0003; }
-.dialog { box-sizing: border-box; width: min(440px, 100%); padding: 22px; border-radius: 12px; color: var(--diagram-fg); background: var(--diagram-bg); box-shadow: 0 8px 40px #0002; font-size: 14px; }
-.dialog label { display: flex; flex-direction: column; gap: 8px; }
-.dialog input { padding: 10px; min-width: 0; border: 1px solid var(--diagram-border); border-radius: 7px; font: inherit; background: var(--diagram-bg); color: var(--diagram-fg); }
-.dialog > div { display: flex; gap: 10px; justify-content: flex-end; margin-top: 16px; }
-.dialog p, .inlineError { color: var(--dsw-alias-label-primary); font-size: 12px; padding: 8px; overflow-wrap: anywhere; }
-.error, .recovery { position: absolute; z-index: 5; bottom: 56px; left: 12px; right: 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px; border: 1px solid var(--diagram-border, #dce0e7); border-radius: 8px; background: var(--diagram-bg, var(--dsw-alias-bg-layer-1)); color: var(--diagram-fg, var(--dsw-alias-label-primary)); font-size: 12px; }
-.undoBar { position: absolute; z-index: 5; bottom: 16px; left: 50%; transform: translateX(-50%); width: fit-content; max-width: calc(100% - 24px); display: flex; align-items: center; gap: 8px; padding: 7px 10px 7px 12px; border: 1px solid var(--diagram-border, #dce0e7); border-radius: 999px; background: var(--diagram-bg, var(--dsw-alias-bg-layer-1)); color: var(--diagram-fg, var(--dsw-alias-label-primary)); box-shadow: 0 4px 16px #0002; font-size: 12px; white-space: nowrap; }
+.modalBackdrop { position: absolute; inset: 0; z-index: 10; display: grid; place-items: center; padding: 24px; background: var(--dsw-alias-bg-mask-1, rgba(0, 0, 0, 0.24)); backdrop-filter: var(--dsw-mask-blur, blur(2px)); -webkit-backdrop-filter: var(--dsw-mask-blur, blur(2px)); }
+.dialog { box-sizing: border-box; width: min(380px, 100%); padding: 22px 24px 24px; border: 0; border-radius: var(--dsw-radius-modal, 24px); color: var(--dsw-alias-label-primary, var(--diagram-fg)); background: var(--dsw-alias-bg-layer-2, var(--diagram-bg)); box-shadow: var(--dsw-elevation-prominent, 0 8px 40px #0002); font-size: 14px; line-height: 22px; }
+.dialogTitle { margin: 0 0 14px; font-size: 16px; line-height: 24px; font-weight: 500; color: var(--dsw-alias-label-primary, var(--diagram-fg)); }
+.dialog label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; line-height: 20px; font-weight: 500; color: var(--dsw-alias-label-secondary, var(--diagram-muted)); }
+.dialog input { box-sizing: border-box; height: 36px; padding: 0 12px; min-width: 0; border: 0.5px solid var(--dsw-alias-border-l3, var(--diagram-border)); border-radius: 10px; font: inherit; font-size: 14px; background: var(--dsw-specific-input-major, var(--diagram-bg)); color: var(--dsw-alias-label-primary, var(--diagram-fg)); transition: border-color 120ms ease, box-shadow 120ms ease; }
+.dialog input:focus { outline: none; border-color: var(--dsw-alias-state-business-primary, #4176e6); box-shadow: 0 0 0 2px color-mix(in srgb, var(--dsw-alias-state-business-primary, #4176e6) 18%, transparent); }
+.dialogFooter { display: flex; gap: 8px; justify-content: flex-end; margin-top: 20px; }
+.dialog .dialogCancel, .dialog .dialogPrimary { box-sizing: border-box; height: 36px; padding: 0 16px; border-radius: var(--dsw-radius-md, 12px); font-size: 14px; line-height: 22px; font-weight: 500; transition: background-color 120ms ease, border-color 120ms ease; }
+.dialog .dialogCancel { border: 0.5px solid var(--dsw-alias-border-l3, var(--diagram-border)); background: transparent; color: var(--dsw-alias-label-primary, var(--diagram-fg)); }
+.dialog .dialogCancel:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.dialog .dialogPrimary { border: 0; background: var(--dsw-alias-button-primary-fill, #0f1115); color: var(--dsw-alias-label-primary-foreground, #fff); }
+.dialog .dialogPrimary:hover:not(:disabled) { background: var(--dsw-alias-button-primary-hover, #43454a); }
+.dialog .dialogPrimary:disabled { opacity: 0.4; cursor: not-allowed; }
+.dialog p, .inlineError { margin: 12px 0 0; color: var(--dsw-alias-state-error-primary, var(--dsw-alias-label-primary)); font-size: 13px; line-height: 20px; padding: 0; overflow-wrap: anywhere; }
+.error, .recovery { position: absolute; z-index: 5; bottom: 56px; left: 12px; right: 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 14px; border: 0; border-radius: var(--dsw-radius-md, 12px); background: var(--dsw-alias-bg-layer-2, var(--diagram-bg)); color: var(--dsw-alias-label-primary, var(--diagram-fg)); box-shadow: var(--dsw-elevation-panel, 0 4px 16px #0002); font-size: 12.5px; }
+.undoBar { position: absolute; z-index: 5; bottom: 16px; left: 50%; transform: translateX(-50%); width: fit-content; max-width: calc(100% - 24px); display: flex; align-items: center; gap: 8px; padding: 7px 10px 7px 14px; border: 0; border-radius: 999px; background: var(--dsw-alias-bg-layer-2, var(--diagram-bg)); color: var(--dsw-alias-label-primary, var(--diagram-fg)); box-shadow: var(--dsw-elevation-panel, 0 4px 16px #0002); font-size: 12.5px; white-space: nowrap; }
 .undoBar .dismissButton { border: 0; background: transparent; padding: 2px 6px; color: var(--diagram-muted); font-size: 15px; line-height: 1; }
 .undoBar .dismissButton:hover { color: var(--diagram-fg); }
 /* A tool error is part of the conversation flow, not an overlay at the page bottom. */
