@@ -143,7 +143,7 @@
     "typescript": "7.0.2"
   },
   "piRelease": {
-    "fingerprint": "202f9c1b840fdd46e8733f905d455792e67d76c82cf6f3327f1286fee468f434",
-    "source": "d11b5522b3305a8f21f3bbe647174c698a3a89b6"
+    "source": "d11b5522b3305a8f21f3bbe647174c698a3a89b6",
+    "fingerprint": "202f9c1b840fdd46e8733f905d455792e67d76c82cf6f3327f1286fee468f434"
   }
 }

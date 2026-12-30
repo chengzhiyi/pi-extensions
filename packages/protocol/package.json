@@ -50,7 +50,7 @@
     "typescript": "7.0.2"
   },
   "piRelease": {
-    "fingerprint": "91651226b561a13e07f4a0306f443d4412ad4f2eaf909546c0311b69c6db2750",
-    "source": "d11b5522b3305a8f21f3bbe647174c698a3a89b6"
+    "source": "d11b5522b3305a8f21f3bbe647174c698a3a89b6",
+    "fingerprint": "91651226b561a13e07f4a0306f443d4412ad4f2eaf909546c0311b69c6db2750"
   }
 }
