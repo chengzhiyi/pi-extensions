@@ -8,7 +8,7 @@
 
 export type AssetPackSource = 'polyhaven' | 'ambientcg' | 'mpfb' | 'blender-studio';
 
-export type AssetPackKind = 'pbr-material' | 'character-engine' | 'base-meshes';
+export type AssetPackKind = 'pbr-material' | 'character-engine' | 'base-meshes' | 'studio-rig';
 
 export interface CuratedPackEntry {
   /** Canonical pack reference, e.g. `polyhaven:knitted_fleece` or `mpfb:v2.0.18`. */
@@ -17,12 +17,14 @@ export interface CuratedPackEntry {
   assetId: string;
   kind: AssetPackKind;
   label: string;
-  license: 'CC0' | 'GPL-3.0-or-later';
+  license: 'CC0' | 'CC-BY-4.0' | 'GPL-3.0-or-later';
   tags: readonly string[];
   defaultResolution: string;
   supportedResolutions: readonly string[];
-  /** Optional direct pinned archive URL (used for `mpfb` and `blender-studio`). */
+  /** Optional direct pinned archive or `.blend` URL (used for `mpfb` and `blender-studio`). */
   archiveUrl?: string;
+  /** Optional primary `.blend` filename/relative path inside the pack cache directory. */
+  entryBlend?: string;
   /** Optional expected SHA-256 hex digest for integrity verification. */
   sha256?: string;
   /** Recommended material hints when applying this PBR pack in `.pi3d`. */
@@ -60,6 +62,46 @@ export const CURATED_CC0_PACKS: readonly CuratedPackEntry[] = [
     defaultResolution: 'v1.0.0',
     supportedResolutions: ['v1.0.0'],
     archiveUrl: 'https://download.blender.org/demo/bundles/bundles-3.6/human-base-meshes-bundle-v1.0.0.zip',
+    entryBlend: 'human_base_meshes_bundle.blend',
+  },
+  {
+    id: 'blender-studio:snow-v5',
+    source: 'blender-studio',
+    assetId: 'snow-v5',
+    kind: 'studio-rig',
+    label: 'Blender Studio Snow Character Rig (Stylized Adult CloudRig + 4K Textures)',
+    license: 'CC-BY-4.0',
+    tags: ['character', 'studio-rig', 'stylized', 'adult', 'cloudrig', 'cc-by'],
+    defaultResolution: 'v4.3',
+    supportedResolutions: ['v4.3'],
+    archiveUrl: 'https://studio.blender.org/download-source/files/f0/18/f018ab9b9af1b33ce5ce1ae13fa7582b-6.zip',
+    entryBlend: 'Snow v4.3/snow_v4.3.blend',
+  },
+  {
+    id: 'blender-studio:rain-v4',
+    source: 'blender-studio',
+    assetId: 'rain-v4',
+    kind: 'studio-rig',
+    label: 'Blender Studio Rain Character Rig (Stylized Adult CloudRig)',
+    license: 'CC-BY-4.0',
+    tags: ['character', 'studio-rig', 'stylized', 'adult', 'cloudrig', 'cc-by'],
+    defaultResolution: 'v4.0',
+    supportedResolutions: ['v4.0'],
+    archiveUrl: 'https://studio.blender.org/download-source/files/ec/a3/eca33a5611bd4ac174e6e03c4e5f4c7d-4.blend',
+    entryBlend: 'rain_v4.blend',
+  },
+  {
+    id: 'blender-studio:ellie-v1',
+    source: 'blender-studio',
+    assetId: 'ellie-v1',
+    kind: 'studio-rig',
+    label: 'Blender Studio Ellie Character Rig (Stylized Youth CloudRig)',
+    license: 'CC-BY-4.0',
+    tags: ['character', 'studio-rig', 'stylized', 'youth', 'cloudrig', 'cc-by'],
+    defaultResolution: 'v1.0',
+    supportedResolutions: ['v1.0'],
+    archiveUrl: 'https://studio.blender.org/download-source/files/01/01a02cb0fed8e700b38bdaf7b4ef75df/01a02cb0fed8e700b38bdaf7b4ef75df.blend',
+    entryBlend: 'ellie_v1.blend',
   },
   {
     id: 'polyhaven:knitted_fleece',

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -13,6 +13,7 @@ import {
   normalizeCharacterForgeSpec,
 } from '../src/forge/character-spec.ts';
 import {
+  discoverPbrMapsInDir,
   inspectCachedPack,
   listCuratedPackStatuses,
   resolveJailedCachePath,
@@ -349,4 +350,122 @@ test('Scene3DStore exposes scene3d_material_pack and scene3d_character_forge too
   assert.equal((snippet.hairGroom as Record<string, unknown>).groomPath, 'assets/characters/stylized-hero.groom.json');
   const startCall = brokerCalls.find((c) => c.method === 'jobs.start' && c.params.command === 'forge_character');
   assert.ok(startCall, 'Expected host jobs.start(forge_character) invocation');
+});
+
+test('studio-rig packs (direct .blend sync), ambientCG filename discovery, procedural weave & customHeadPath contracts', async (t) => {
+  // 1. Curated registry includes Blender Studio CC-BY production rigs
+  for (const rigRef of ['blender-studio:snow-v5', 'blender-studio:rain-v4', 'blender-studio:ellie-v1']) {
+    const parsed = parsePackRef(rigRef);
+    assert.equal(parsed.source, 'blender-studio');
+  }
+
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'pi3d-route3-packs-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  // 2. Direct `.blend` studio-rig download without unzip + entryBlend manifest
+  const fakeBlend = Buffer.from('BLENDER-v503-fake-rig-payload');
+  const syncedRig = await syncAssetPack('blender-studio:ellie-v1', {
+    packsRoot: root,
+    fetchImpl: async () => new Response(fakeBlend, { status: 200 }),
+  });
+  assert.equal(syncedRig.cached, true);
+  assert.equal(syncedRig.license, 'CC-BY-4.0');
+  assert.ok(syncedRig.entryBlend?.endsWith('ellie_v1.blend'));
+
+  // 3. ambientCG native filenames (*_Color.jpg / *_NormalGL.jpg / *_Roughness.jpg / *_Displacement.jpg) discovered without pack.json
+  const acgDir = join(root, 'pbr', 'ambientcg', 'Carpet016', '2K-JPG');
+  await mkdir(acgDir, { recursive: true });
+  await writeFile(join(acgDir, 'Carpet016_2K-JPG_Color.jpg'), Buffer.from('col'));
+  await writeFile(join(acgDir, 'Carpet016_2K-JPG_NormalGL.jpg'), Buffer.from('nrm'));
+  await writeFile(join(acgDir, 'Carpet016_2K-JPG_Roughness.jpg'), Buffer.from('rgh'));
+  await writeFile(join(acgDir, 'Carpet016_2K-JPG_Displacement.jpg'), Buffer.from('dsp'));
+  const discovered = await discoverPbrMapsInDir(acgDir);
+  assert.ok(discovered.color?.endsWith('Carpet016_2K-JPG_Color.jpg'));
+  assert.ok(discovered.normal?.endsWith('Carpet016_2K-JPG_NormalGL.jpg'));
+  assert.ok(discovered.roughness?.endsWith('Carpet016_2K-JPG_Roughness.jpg'));
+  assert.ok(discovered.displacement?.endsWith('Carpet016_2K-JPG_Displacement.jpg'));
+  const acgStatus = await inspectCachedPack('ambientcg:Carpet016@2K-JPG', { packsRoot: root });
+  assert.equal(acgStatus.cached, true);
+  assert.ok(acgStatus.maps.color);
+
+  // 4. Scene material `weave` normalization (`v-stitch-knit`, `ribbed-knit`, `tartan-plaid`)
+  const sceneDoc = normalizeScene({
+    schema: 'pi3d/v1',
+    title: 'Procedural Weave Test',
+    objects: [
+      {
+        id: 'knit-swatch',
+        type: 'sphere',
+        position: [0, 0.5, 0],
+        rotation: [0, 0, 0],
+        scale: [1, 1, 1],
+        material: {
+          color: '#1b2c4e',
+          weave: {
+            pattern: 'v-stitch-knit',
+            heatherColor: '#486694',
+            uStitches: 56,
+            vCourses: 96,
+            displacementScale: 0.0046,
+            projection: 'cylindrical',
+          },
+        },
+      },
+      {
+        id: 'plaid-swatch',
+        type: 'plane',
+        position: [1.5, 0.5, 0],
+        rotation: [0, 0, 0],
+        scale: [1, 1, 1],
+        material: {
+          color: '#5a3a2e',
+          weave: {
+            pattern: 'tartan-plaid',
+            heatherColor: '#d2c2b2',
+            accentColor: '#1f1614',
+            tertiaryColor: '#8c2f2f',
+          },
+        },
+      },
+    ],
+  });
+  assert.equal(sceneDoc.objects[0]?.material?.weave?.pattern, 'v-stitch-knit');
+  assert.equal(sceneDoc.objects[0]?.material?.weave?.projection, 'cylindrical');
+  assert.equal(sceneDoc.objects[1]?.material?.weave?.pattern, 'tartan-plaid');
+
+  // 5. CharacterForgeSpec `studio-rig`, `customHeadPath`, `grade`, and garment `weave`
+  const rigSpec = normalizeCharacterForgeSpec({
+    archetype: 'studio-rig',
+    studioRigPackRef: 'blender-studio:snow-v5',
+    customHeadPath: 'assets/characters/custom-head.glb',
+    grade: { skinHue: 0.502, skinSat: 0.72, skinVal: 1.28, hairColor: '#14100e' },
+    garments: [
+      {
+        id: 'HeroSweater',
+        kind: 'sweater',
+        baseColor: '#1b2c4e',
+        weave: { pattern: 'v-stitch-knit', heatherColor: '#486694', projection: 'cylindrical' },
+      },
+    ],
+  });
+  assert.equal(rigSpec.archetype, 'studio-rig');
+  assert.equal(rigSpec.studioRigPackRef, 'blender-studio:snow-v5');
+  assert.equal(rigSpec.customHeadPath, 'assets/characters/custom-head.glb');
+  assert.equal(rigSpec.grade?.skinVal, 1.28);
+  assert.equal(rigSpec.garments[0]?.weave?.pattern, 'v-stitch-knit');
+
+  // 6. Verify Blender Python scripts stay locale-safe, Metal-AO-safe, and 100% style-neutral
+  const bridgePy = await readFile(new URL('../src/render/blender-bridge.py', import.meta.url), 'utf8');
+  const forgePy = await readFile(new URL('../src/render/blender-forge.py', import.meta.url), 'utf8');
+  assert.match(bridgePy, /def strip_metal_unsafe_ao_nodes/);
+  assert.match(bridgePy, /def apply_procedural_weave/);
+  assert.match(bridgePy, /def constrain_hair_to_head_envelope/);
+  assert.match(bridgePy, /media_type\s*=\s*['"]IMAGE['"]/);
+  assert.match(forgePy, /def strip_metal_unsafe_ao_nodes/);
+  assert.match(forgePy, /def resolve_studio_blend/);
+  assert.match(forgePy, /def build_round_glasses/);
+  for (const py of [bridgePy, forgePy]) {
+    assert.doesNotMatch(py, /\.nodes\.get\(["']Principled BSDF["']\)/, 'Must use locale-safe find_bsdf() instead of English node name');
+    assert.doesNotMatch(py, /写给三岁|dad-laika|daughter-laika|cinema-studio|pi-ops/i);
+  }
 });
