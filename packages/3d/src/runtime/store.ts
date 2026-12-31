@@ -1168,11 +1168,15 @@ export class Scene3DStore {
       const blender = await backend.detect();
       const mpfb = await inspectCachedPack('mpfb:v2.0.18');
       const stylized = await inspectCachedPack('blender-studio:human-base-meshes');
+      const snowRig = await inspectCachedPack('blender-studio:snow-v5');
+      const rainRig = await inspectCachedPack('blender-studio:rain-v4');
+      const ellieRig = await inspectCachedPack('blender-studio:ellie-v1');
       const lines = [
         '3D Character Forge Status:',
         `- Blender (>= 4.2): ${blender.available ? `ready (${blender.version ?? 'ok'})` : `unavailable — ${blender.reason ?? ''}`}`,
         `- MPFB2 Parametric Engine (mpfb:v2.0.18): ${mpfb.cached ? 'cached' : 'not-cached (sync via scene3d_material_pack)'}`,
         `- Blender Studio CC0 Stylized Base Meshes: ${stylized.cached ? 'cached' : 'not-cached (optional, sync via scene3d_material_pack)'}`,
+        `- Blender Studio CC-BY Rigs: snow-v5=${snowRig.cached ? 'cached' : 'not-cached'}, rain-v4=${rainRig.cached ? 'cached' : 'not-cached'}, ellie-v1=${ellieRig.cached ? 'cached' : 'not-cached'}`,
         `- Canonical Rig Standard: pi3d-biped-v1 (${Object.keys(GAME_ENGINE_TO_PI3D_BONE_MAP).length} mapped slots + 5-finger bones)`,
         `- Core Shape Keys: ${ARKIT_CORE_SHAPE_KEYS.length} ARKit blendshapes`,
       ];
@@ -1180,7 +1184,7 @@ export class Scene3DStore {
         text: lines.join('\n'),
         details: {
           blender,
-          packs: { mpfb, stylized },
+          packs: { mpfb, stylized, snowRig, rainRig, ellieRig },
           rigStandard: 'pi3d-biped-v1',
           boneMap: GAME_ENGINE_TO_PI3D_BONE_MAP,
           shapeKeys: ARKIT_CORE_SHAPE_KEYS,
@@ -1214,6 +1218,12 @@ export class Scene3DStore {
       }
 
       const spec = normalizeCharacterForgeSpec(input.spec);
+      if (spec.customBasePath) {
+        spec.customBasePath = assertRelativePath(spec.customBasePath, new Set(['.glb', '.gltf', '.blend']));
+      }
+      if (spec.customHeadPath) {
+        spec.customHeadPath = assertRelativePath(spec.customHeadPath, new Set(['.glb', '.gltf', '.blend']));
+      }
       const rawOut =
         typeof input.outputPath === 'string' && input.outputPath.trim()
           ? input.outputPath.trim()

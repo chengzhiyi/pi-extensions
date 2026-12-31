@@ -285,6 +285,27 @@ export type MaterialBlending = 'normal' | 'additive';
 
 export type MaterialFuzzEngine = 'hair-curves' | 'particles';
 
+export type MaterialWeavePattern = 'v-stitch-knit' | 'ribbed-knit' | 'tartan-plaid';
+
+export interface Scene3DMaterialWeave {
+  /** Style-neutral procedural textile weave pattern rendered natively in Blender Cycles/EEVEE. */
+  pattern: MaterialWeavePattern;
+  /** Optional secondary melange/heather yarn color (for knit) or light stripe color (for tartan plaid). */
+  heatherColor?: string;
+  /** Optional dark stripe/crevice color (for tartan plaid or deep knit). */
+  accentColor?: string;
+  /** Optional tertiary accent stripe color (for tartan plaid). */
+  tertiaryColor?: string;
+  /** Horizontal stitch / weave frequency (4..200, default 48). */
+  uStitches?: number;
+  /** Vertical course / weave frequency (4..200, default 64). */
+  vCourses?: number;
+  /** True geometric displacement scale in scene units (0..0.05, default 0.0046). */
+  displacementScale?: number;
+  /** Coordinate mapping mode (`'uv'` default, or `'cylindrical'` for seamless object-space wrap). */
+  projection?: 'uv' | 'cylindrical';
+}
+
 export interface Scene3DMaterialFuzz {
   enabled?: boolean;
   /** Offline Blender hair engine (`hair-curves` uses Blender 4.2+/5.x native Hair Curves; `particles` falls back to legacy hair particles). */
@@ -377,6 +398,8 @@ export interface Scene3DMaterial {
   subsurfaceScale?: number;
   /** Optional procedural fine surface fuzz/fiber parameters (e.g. wool, felt, velvet, plush). */
   fuzz?: Scene3DMaterialFuzz;
+  /** Optional procedural 3D textile weave (interlocking V-stitch knit, 2x2 ribbed knit, woven tartan plaid). */
+  weave?: Scene3DMaterialWeave;
   transmission?: number;
   ior?: number;
   thickness?: number;
@@ -2162,6 +2185,40 @@ export function normalizeObject(raw: unknown, index: number, warnings?: string[]
               fuzzOut.seed = Math.round(finiteNumber(f.seed, 1, 0, 999999));
             }
             return Object.keys(fuzzOut).length > 0 ? { fuzz: fuzzOut } : {};
+          })()
+        : {}),
+      ...(isRecord(m.weave) &&
+      (m.weave.pattern === 'v-stitch-knit' || m.weave.pattern === 'ribbed-knit' || m.weave.pattern === 'tartan-plaid')
+        ? (() => {
+            const w = m.weave;
+            const pattern: MaterialWeavePattern =
+              w.pattern === 'ribbed-knit' ? 'ribbed-knit' : w.pattern === 'tartan-plaid' ? 'tartan-plaid' : 'v-stitch-knit';
+            const weaveOut: Scene3DMaterialWeave = { pattern };
+            if (typeof w.heatherColor === 'string') {
+              const hc = normalizeColor(w.heatherColor, '');
+              if (hc && hc !== 'auto' && hc !== 'transparent') weaveOut.heatherColor = hc;
+            }
+            if (typeof w.accentColor === 'string') {
+              const ac = normalizeColor(w.accentColor, '');
+              if (ac && ac !== 'auto' && ac !== 'transparent') weaveOut.accentColor = ac;
+            }
+            if (typeof w.tertiaryColor === 'string') {
+              const tc = normalizeColor(w.tertiaryColor, '');
+              if (tc && tc !== 'auto' && tc !== 'transparent') weaveOut.tertiaryColor = tc;
+            }
+            if (typeof w.uStitches === 'number' && Number.isFinite(w.uStitches)) {
+              weaveOut.uStitches = finiteNumber(w.uStitches, 48, 4, 200);
+            }
+            if (typeof w.vCourses === 'number' && Number.isFinite(w.vCourses)) {
+              weaveOut.vCourses = finiteNumber(w.vCourses, 64, 4, 200);
+            }
+            if (typeof w.displacementScale === 'number' && Number.isFinite(w.displacementScale)) {
+              weaveOut.displacementScale = finiteNumber(w.displacementScale, 0.0046, 0, 0.05);
+            }
+            if (w.projection === 'uv' || w.projection === 'cylindrical') {
+              weaveOut.projection = w.projection;
+            }
+            return { weave: weaveOut };
           })()
         : {}),
       ...(typeof m.transmission === 'number' && Number.isFinite(m.transmission)

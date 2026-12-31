@@ -41,6 +41,7 @@ export interface CachedPackManifest {
   cachedAt?: string;
   maps?: Partial<Record<PbrMapSlot, CachedPbrMapEntry | string>>;
   extensionRoot?: string;
+  entryBlend?: string;
   files?: string[];
 }
 
@@ -53,6 +54,7 @@ export interface PackStatusResult {
   cacheDir: string;
   license: string;
   maps: Partial<Record<PbrMapSlot, string>>;
+  entryBlend?: string;
   missingFiles: string[];
 }
 
@@ -135,6 +137,69 @@ async function fileExistsNonEmpty(filePath: string): Promise<boolean> {
   }
 }
 
+async function findFirstBlendInDir(dir: string, depth = 0): Promise<string | undefined> {
+  if (depth > 3) return undefined;
+  let entries;
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch {
+    return undefined;
+  }
+  const sorted = [...entries].sort((a, b) => a.name.localeCompare(b.name));
+  for (const ent of sorted) {
+    if (ent.isFile() && ent.name.toLowerCase().endsWith('.blend')) {
+      const full = join(dir, ent.name);
+      if (await fileExistsNonEmpty(full)) return full;
+    }
+  }
+  for (const ent of sorted) {
+    if (ent.isDirectory() && !ent.name.startsWith('.') && ent.name !== '__MACOSX') {
+      const nested = await findFirstBlendInDir(join(dir, ent.name), depth + 1);
+      if (nested) return nested;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Scan a PBR pack cache directory and recognize both normalized filenames (`color.jpg`, `normal.jpg`)
+ * and ambientCG / Poly Haven native naming (`*_Color.jpg`, `*_NormalGL.jpg`, `*_Roughness.jpg`, `*_Displacement.jpg`).
+ */
+export async function discoverPbrMapsInDir(cacheDir: string): Promise<Partial<Record<PbrMapSlot, string>>> {
+  const maps: Partial<Record<PbrMapSlot, string>> = {};
+  let entries: string[];
+  try {
+    entries = (await readdir(cacheDir)).sort();
+  } catch {
+    return maps;
+  }
+  const isImage = (name: string) => /\.(jpe?g|png|webp|exr|tif?f)$/i.test(name);
+  for (const name of entries) {
+    if (!isImage(name)) continue;
+    const full = join(cacheDir, name);
+    if (!(await fileExistsNonEmpty(full))) continue;
+    const low = name.toLowerCase();
+    if (!maps.color && (low.includes('_color.') || low.includes('_diffuse.') || /^color\./.test(low) || low.includes('_diff_'))) {
+      maps.color = full;
+    } else if (
+      !maps.normal &&
+      (low.includes('_normalgl.') || low.includes('_nor_gl') || low.includes('_normal.') || /^normal\./.test(low))
+    ) {
+      maps.normal = full;
+    } else if (!maps.roughness && (low.includes('_roughness.') || low.includes('_rough') || /^roughness\./.test(low))) {
+      maps.roughness = full;
+    } else if (
+      !maps.displacement &&
+      (low.includes('_displacement.') || low.includes('_disp') || low.includes('_height.') || /^displacement\./.test(low))
+    ) {
+      maps.displacement = full;
+    } else if (!maps.ao && (low.includes('_ambientocclusion.') || low.includes('_ao.') || low.includes('_ao_'))) {
+      maps.ao = full;
+    }
+  }
+  return maps;
+}
+
 export async function inspectCachedPack(
   ref: string,
   options: { packsRoot?: string; resolution?: string } = {},
@@ -162,8 +227,35 @@ export async function inspectCachedPack(
   }
 
   if (parsed.source === 'blender-studio') {
+    let entryBlend: string | undefined;
     const marker = join(cacheDir, 'pack.json');
-    const ok = await fileExistsNonEmpty(marker);
+    if (await fileExistsNonEmpty(marker)) {
+      try {
+        const manifest = JSON.parse(await readFile(marker, 'utf8')) as CachedPackManifest;
+        if (manifest.entryBlend && !manifest.entryBlend.includes('..') && !manifest.entryBlend.startsWith('/')) {
+          const cand = join(cacheDir, manifest.entryBlend);
+          if (await fileExistsNonEmpty(cand)) entryBlend = cand;
+        }
+      } catch {
+        // Fall through to directory discovery
+      }
+    }
+    if (!entryBlend && curated?.entryBlend) {
+      const direct = join(cacheDir, curated.entryBlend);
+      if (await fileExistsNonEmpty(direct)) {
+        entryBlend = direct;
+      } else {
+        // Also check flat legacy layout `<packsRoot>/blender-studio/<entryBlend>` for direct `.blend` files
+        const flat = await resolveJailedCachePath(root, 'blender-studio', curated.entryBlend).catch(() => '');
+        if (flat && (await fileExistsNonEmpty(flat))) {
+          entryBlend = flat;
+        }
+      }
+    }
+    if (!entryBlend) {
+      entryBlend = await findFirstBlendInDir(cacheDir);
+    }
+    const ok = Boolean(entryBlend);
     return {
       ref: parsed.canonicalId,
       source: parsed.source,
@@ -173,7 +265,8 @@ export async function inspectCachedPack(
       cacheDir,
       license,
       maps: {},
-      missingFiles: ok ? [] : ['pack.json'],
+      ...(entryBlend ? { entryBlend } : {}),
+      missingFiles: ok ? [] : [curated?.entryBlend ?? 'pack.json'],
     };
   }
 
@@ -182,16 +275,18 @@ export async function inspectCachedPack(
   const missingFiles: string[] = [];
 
   if (!(await fileExistsNonEmpty(manifestPath))) {
+    const discovered = await discoverPbrMapsInDir(cacheDir);
+    const hasDiscovered = Object.keys(discovered).length > 0;
     return {
       ref: parsed.canonicalId,
       source: parsed.source,
       assetId: parsed.assetId,
       resolution: parsed.resolution,
-      cached: false,
+      cached: hasDiscovered,
       cacheDir,
       license,
-      maps,
-      missingFiles: ['pack.json'],
+      maps: discovered,
+      missingFiles: hasDiscovered ? [] : ['pack.json'],
     };
   }
 
@@ -212,6 +307,10 @@ export async function inspectCachedPack(
       } else {
         missingFiles.push(fname);
       }
+    }
+    if (Object.keys(maps).length === 0) {
+      const discovered = await discoverPbrMapsInDir(cacheDir);
+      Object.assign(maps, discovered);
     }
     const cached = Object.keys(maps).length > 0 && missingFiles.length === 0;
     return {
@@ -383,11 +482,37 @@ export async function syncAssetPack(
     return inspectCachedPack(ref, { packsRoot: root, resolution: parsed.resolution });
   }
 
-  // Archive packs (`mpfb`, `blender-studio`)
+  // Archive or direct `.blend` packs (`mpfb`, `blender-studio`)
   const curated = findCuratedPack(parsed.source, parsed.assetId);
   if (!curated?.archiveUrl) {
     throw new Error(`No archive URL registered for pack "${parsed.canonicalId}"`);
   }
+
+  const isDirectBlend = curated.archiveUrl.toLowerCase().endsWith('.blend');
+  if (parsed.source === 'blender-studio' && isDirectBlend) {
+    const blendName = curated.entryBlend || `${parsed.assetId}.blend`;
+    const destBlend = await resolveJailedCachePath(root, ...packSubdirSegments(parsed), blendName);
+    if (!(await fileExistsNonEmpty(destBlend))) {
+      await downloadFileVerified(
+        curated.archiveUrl,
+        destBlend,
+        fetchImpl,
+        curated.sha256 ? { algorithm: 'sha256', hex: curated.sha256 } : undefined,
+      );
+    }
+    const manifest: CachedPackManifest = {
+      source: parsed.source,
+      assetId: parsed.assetId,
+      resolution: parsed.resolution,
+      license: curated.license,
+      cachedAt: new Date().toISOString(),
+      entryBlend: blendName,
+      files: [blendName],
+    };
+    await writeFile(join(cacheDir, 'pack.json'), `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+    return inspectCachedPack(ref, { packsRoot: root, resolution: parsed.resolution });
+  }
+
   const zipName = `${parsed.assetId}.zip`;
   const zipPath = await resolveJailedCachePath(root, 'downloads', zipName);
   if (!(await fileExistsNonEmpty(zipPath))) {
@@ -411,12 +536,15 @@ export async function syncAssetPack(
     }
   } else {
     const files = await readdir(cacheDir);
+    const foundBlendAbs = await findFirstBlendInDir(cacheDir);
+    const relBlend = foundBlendAbs ? relative(cacheDir, foundBlendAbs).split(sep).join('/') : curated.entryBlend;
     const manifest: CachedPackManifest = {
       source: parsed.source,
       assetId: parsed.assetId,
       resolution: parsed.resolution,
       license: curated.license,
       cachedAt: new Date().toISOString(),
+      ...(relBlend ? { entryBlend: relBlend } : {}),
       files,
     };
     await writeFile(join(cacheDir, 'pack.json'), `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');

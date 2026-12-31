@@ -115,6 +115,60 @@ def clamp(v: float, lo: float, hi: float) -> float:
     return max(lo, min(hi, float(v)))
 
 
+def find_bsdf(mat: bpy.types.Material | None):
+    """Locale-safe Principled BSDF lookup (handles non-English OS locales in Blender 5.x)."""
+    if mat is None or not getattr(mat, "node_tree", None):
+        return None
+    return next((n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
+
+
+def strip_metal_unsafe_ao_nodes(mat: bpy.types.Material | None) -> int:
+    """Neutralize ShaderNodeAmbientOcclusion nodes that cause ~9-16x blowup on Cycles Metal GPUs (Blender 5.x)."""
+    if mat is None or not getattr(mat, "node_tree", None):
+        return 0
+    nt = mat.node_tree
+    removed = 0
+    for n in list(nt.nodes):
+        if n.type == "AMBIENT_OCCLUSION":
+            col_in = n.inputs.get("Color")
+            src = col_in.links[0].from_socket if (col_in is not None and col_in.is_linked) else None
+            rgb = None
+            if src is None:
+                rgb = nt.nodes.new("ShaderNodeRGB")
+                rgb.outputs[0].default_value = tuple(col_in.default_value) if col_in is not None else (1.0, 1.0, 1.0, 1.0)
+            for out_s in n.outputs:
+                for lk in list(out_s.links):
+                    to_s = lk.to_socket
+                    nt.links.remove(lk)
+                    nt.links.new(src if src is not None else rgb.outputs[0], to_s)
+            nt.nodes.remove(n)
+            removed += 1
+    return removed
+
+
+def insert_hsv_grade_on_bsdf(mat: bpy.types.Material | None, hue: float = 0.5, sat: float = 1.0, val: float = 1.0) -> None:
+    """Non-destructively grade a material's Principled BSDF Base Color in HSV space."""
+    if mat is None or not getattr(mat, "node_tree", None):
+        return
+    nt = mat.node_tree
+    for n in list(nt.nodes):
+        if n.type == "BSDF_PRINCIPLED":
+            bc = n.inputs.get("Base Color")
+            if bc is None:
+                continue
+            hsv = nt.nodes.new("ShaderNodeHueSaturation")
+            hsv.inputs["Hue"].default_value = clamp(hue, 0.0, 1.0)
+            hsv.inputs["Saturation"].default_value = clamp(sat, 0.0, 2.0)
+            hsv.inputs["Value"].default_value = clamp(val, 0.1, 3.0)
+            if bc.is_linked:
+                src_sock = bc.links[0].from_socket
+                nt.links.remove(bc.links[0])
+                nt.links.new(src_sock, hsv.inputs["Color"])
+            else:
+                hsv.inputs["Color"].default_value = tuple(bc.default_value)
+            nt.links.new(hsv.outputs["Color"], bc)
+
+
 def resolve_packs_dir(cli_arg: str) -> Path:
     raw = cli_arg.strip() or os.environ.get("PI3D_PACKS_DIR", "").strip()
     if raw:
@@ -137,8 +191,115 @@ def resolve_pack_dir(packs_dir: Path, pack_ref: str) -> Path | None:
             cand.relative_to(packs_dir)
         except ValueError:
             return None
-        return cand if (cand / "pack.json").is_file() else None
+        return cand if cand.is_dir() else None
+    if source == "blender-studio":
+        cand = (packs_dir / "blender-studio" / asset_id).resolve()
+        try:
+            cand.relative_to(packs_dir)
+        except ValueError:
+            return None
+        return cand if cand.is_dir() else None
     return None
+
+
+def resolve_pbr_pack_maps(pack_dir: Path) -> dict[str, Path]:
+    """Discover PBR maps from pack.json or ambientCG/Poly Haven filenames (*_Color.jpg, *_NormalGL.jpg, etc.)."""
+    maps: dict[str, Path] = {}
+    manifest = pack_dir / "pack.json"
+    if manifest.is_file():
+        try:
+            pack_meta = json.loads(manifest.read_text(encoding="utf-8"))
+            raw_maps = pack_meta.get("maps") or {}
+            for slot in ("color", "normal", "roughness", "displacement", "ao"):
+                entry = raw_maps.get(slot)
+                fname = entry["file"] if isinstance(entry, dict) else entry
+                if isinstance(fname, str) and fname and "/" not in fname and "\\" not in fname and ".." not in fname:
+                    fp = pack_dir / fname
+                    if fp.is_file():
+                        maps[slot] = fp
+        except Exception:
+            pass
+    for fp in sorted(pack_dir.iterdir()):
+        if not fp.is_file() or fp.suffix.lower() not in (".jpg", ".jpeg", ".png", ".webp", ".exr"):
+            continue
+        low = fp.name.lower()
+        if "color" not in maps and ("_color." in low or "_diffuse." in low or low.startswith("color.")):
+            maps["color"] = fp
+        elif "normal" not in maps and ("_normalgl." in low or "_nor_gl" in low or "_normal." in low or low.startswith("normal.")):
+            maps["normal"] = fp
+        elif "roughness" not in maps and ("_roughness." in low or "_rough" in low or low.startswith("roughness.")):
+            maps["roughness"] = fp
+        elif "displacement" not in maps and ("_displacement." in low or "_disp" in low or "_height." in low or low.startswith("displacement.")):
+            maps["displacement"] = fp
+    return maps
+
+
+STUDIO_PACK_ALIASES = {
+    "human-base-meshes": "human-base-meshes-bundle-v1.0.0",
+}
+
+
+def resolve_studio_blend(packs_dir: Path, pack_ref: str) -> Path:
+    """Resolve a cached Blender Studio `.blend` rig/base-mesh from `~/.pi-3d/packs/blender-studio/`."""
+    _, rest = pack_ref.split(":", 1) if ":" in pack_ref else ("blender-studio", pack_ref)
+    raw_id = rest.split("@", 1)[0]
+    asset_id = STUDIO_PACK_ALIASES.get(raw_id, raw_id)
+    studio_root = (packs_dir / "blender-studio").resolve()
+
+    cand_dirs: list[Path] = []
+    for name in (asset_id, raw_id):
+        if ".." in name or "/" in name or "\\" in name or "\0" in name:
+            continue
+        d = (studio_root / name).resolve()
+        try:
+            d.relative_to(studio_root)
+            if d.is_dir() and d not in cand_dirs:
+                cand_dirs.append(d)
+        except ValueError:
+            pass
+    if studio_root.is_dir():
+        for d in sorted(studio_root.glob(f"{raw_id}*")):
+            if d.is_dir():
+                rd = d.resolve()
+                try:
+                    rd.relative_to(studio_root)
+                    if rd not in cand_dirs:
+                        cand_dirs.append(rd)
+                except ValueError:
+                    pass
+
+    for cand_dir in cand_dirs:
+        manifest = cand_dir / "pack.json"
+        if manifest.is_file():
+            try:
+                meta = json.loads(manifest.read_text(encoding="utf-8"))
+                entry = meta.get("entryBlend")
+                if isinstance(entry, str) and entry and ".." not in entry and not entry.startswith("/"):
+                    fp = (cand_dir / entry).resolve()
+                    fp.relative_to(cand_dir)
+                    if fp.is_file():
+                        return fp
+            except Exception:
+                pass
+        blends = sorted(cand_dir.rglob("*.blend"))
+        if blends:
+            return blends[0]
+
+    # Also support flat cached filenames like `ellie_v1.blend` / `rain_v4.blend`
+    for name in (asset_id, raw_id):
+        flat_name = f"{name.replace('-', '_')}.blend"
+        flat_fp = (studio_root / flat_name).resolve()
+        try:
+            flat_fp.relative_to(studio_root)
+            if flat_fp.is_file():
+                return flat_fp
+        except ValueError:
+            pass
+
+    raise RuntimeError(
+        f"Blender Studio pack '{pack_ref}' is not cached under {studio_root}. "
+        f"Run scene3d_material_pack(mode='sync', packRef='{pack_ref}') first."
+    )
 
 
 def enable_mpfb(packs_dir: Path):
@@ -533,11 +694,12 @@ def create_eye_pair(landmarks: dict, eye_spec: dict, rig_obj: bpy.types.Object |
         obj.location = ec
 
         mat = bpy.data.materials.new(f"Eye_{side}_mat")
-        bsdf = mat.node_tree.nodes.get("Principled BSDF")
-        bsdf.inputs["Base Color"].default_value = srgb_hex(outer_hex, "#1E0C05")
-        bsdf.inputs["Roughness"].default_value = 0.06
-        bsdf.inputs["Coat Weight"].default_value = 1.0
-        bsdf.inputs["Coat Roughness"].default_value = 0.02
+        bsdf = find_bsdf(mat)
+        if bsdf is not None:
+            bsdf.inputs["Base Color"].default_value = srgb_hex(outer_hex, "#1E0C05")
+            bsdf.inputs["Roughness"].default_value = 0.06
+            bsdf.inputs["Coat Weight"].default_value = 1.0
+            bsdf.inputs["Coat Roughness"].default_value = 0.02
         obj.data.materials.append(mat)
         if rig_obj is not None and "head" in rig_obj.data.bones:
             obj.parent = rig_obj
@@ -601,24 +763,25 @@ def build_garment_shell(body_obj: bpy.types.Object, gspec: dict, landmarks: dict
         pass
 
     mat = bpy.data.materials.new(f"{gname}_mat")
-    bsdf = mat.node_tree.nodes.get("Principled BSDF")
-    bsdf.inputs["Base Color"].default_value = srgb_hex(gspec.get("baseColor"), "#345078")
-    bsdf.inputs["Roughness"].default_value = 0.88
-    bsdf.inputs["Sheen Weight"].default_value = clamp(gspec.get("sheen", 0.85), 0.0, 1.0)
-    bsdf.inputs["Sheen Roughness"].default_value = 0.50
+    bsdf = find_bsdf(mat)
+    if bsdf is not None:
+        bsdf.inputs["Base Color"].default_value = srgb_hex(gspec.get("baseColor"), "#345078")
+        bsdf.inputs["Roughness"].default_value = 0.92 if gspec.get("weave") else 0.88
+        if "Specular IOR Level" in bsdf.inputs and gspec.get("weave"):
+            bsdf.inputs["Specular IOR Level"].default_value = 0.10
+        bsdf.inputs["Sheen Weight"].default_value = clamp(gspec.get("sheen", 0.90), 0.0, 1.0)
+        bsdf.inputs["Sheen Roughness"].default_value = 0.55
 
-    # Attach cached CC0 PBR maps if present locally
+    # Attach cached CC0 PBR maps if present locally (supports pack.json + ambientCG *Color/*NormalGL names)
     pack_dir = resolve_pack_dir(packs_dir, gspec.get("materialPackRef") or "")
-    if pack_dir is not None:
+    if pack_dir is not None and bsdf is not None:
         try:
-            pack_meta = json.loads((pack_dir / "pack.json").read_text(encoding="utf-8"))
-            maps = pack_meta.get("maps") or {}
+            maps = resolve_pbr_pack_maps(pack_dir)
             nt = mat.node_tree
             for slot, target_name, non_color in (("normal", "Normal", True), ("roughness", "Roughness", True)):
-                entry = maps.get(slot)
-                fname = entry["file"] if isinstance(entry, dict) else entry
-                if fname and (pack_dir / fname).is_file():
-                    img = bpy.data.images.load(str(pack_dir / fname), check_existing=True)
+                fp = maps.get(slot)
+                if fp is not None and fp.is_file():
+                    img = bpy.data.images.load(str(fp), check_existing=True)
                     if non_color:
                         img.colorspace_settings.name = "Non-Color"
                     tex = nt.nodes.new("ShaderNodeTexImage")
@@ -634,6 +797,73 @@ def build_garment_shell(body_obj: bpy.types.Object, gspec: dict, landmarks: dict
 
     obj.data.materials.append(mat)
     return obj
+
+
+def build_round_glasses(landmarks: dict, acc_spec: dict, rig_obj: bpy.types.Object | None) -> list[bpy.types.Object]:
+    """Generate clean, non-clipping fitted round spectacles seated ahead of eyes/nose bridge."""
+    leye_c, reye_c = landmarks["leye_c"], landmarks["reye_c"]
+    mid = 0.5 * (leye_c + reye_c)
+    eye_half_sep = max(0.015, 0.5 * (leye_c - reye_c).length)
+    lens_r = eye_half_sep * 0.94
+    lens_cx = eye_half_sep * 1.12
+    rim_t = max(0.001, eye_half_sep * 0.036)
+    bridge_c = Vector((mid.x, mid.y - eye_half_sep * 0.85, mid.z - eye_half_sep * 0.08))
+
+    mat_metal = bpy.data.materials.new("Accessory_GlassesFrame_mat")
+    bsdf = find_bsdf(mat_metal)
+    if bsdf is not None:
+        bsdf.inputs["Base Color"].default_value = srgb_hex(acc_spec.get("color"), "#8D7A62")
+        bsdf.inputs["Metallic"].default_value = clamp(acc_spec.get("metallic", 0.92), 0.0, 1.0)
+        bsdf.inputs["Roughness"].default_value = clamp(acc_spec.get("roughness", 0.24), 0.02, 1.0)
+
+    def make_wire(name: str, pts: list[Vector], cyclic: bool = False, depth: float = rim_t) -> bpy.types.Object:
+        cd = bpy.data.curves.new(name, "CURVE")
+        cd.dimensions = "3D"
+        cd.bevel_depth = depth
+        cd.bevel_resolution = 4
+        sp = cd.splines.new("POLY")
+        sp.points.add(len(pts) - 1)
+        for i, p in enumerate(pts):
+            sp.points[i].co = (p.x, p.y, p.z, 1.0)
+        sp.use_cyclic_u = cyclic
+        o = bpy.data.objects.new(name, cd)
+        bpy.context.collection.objects.link(o)
+        o.data.materials.append(mat_metal)
+        # Convert curve to mesh so glTF exports reliably across Blender versions
+        deps = bpy.context.evaluated_depsgraph_get()
+        eval_o = o.evaluated_get(deps)
+        mesh_data = bpy.data.meshes.new_from_object(eval_o)
+        bpy.data.objects.remove(o, do_unlink=True)
+        mobj = bpy.data.objects.new(name, mesh_data)
+        bpy.context.collection.objects.link(mobj)
+        mobj.data.materials.clear()
+        mobj.data.materials.append(mat_metal)
+        if rig_obj is not None and "head" in rig_obj.data.bones:
+            mobj.parent = rig_obj
+            mobj.parent_type = "BONE"
+            mobj.parent_bone = "head"
+            mobj.matrix_parent_inverse = (rig_obj.matrix_world @ rig_obj.pose.bones["head"].matrix).inverted()
+        return mobj
+
+    created: list[bpy.types.Object] = []
+    for side, sx in (("L", 1.0), ("R", -1.0)):
+        c = bridge_c + Vector((sx * lens_cx, 0.0, 0.0))
+        rim_pts = [
+            c + Vector((math.cos(2.0 * math.pi * i / 32) * lens_r * 1.02, -0.004 * sx * math.cos(2.0 * math.pi * i / 32), math.sin(2.0 * math.pi * i / 32) * lens_r * 0.94))
+            for i in range(32)
+        ]
+        created.append(make_wire(f"Accessory_GlassesRim_{side}", rim_pts, cyclic=True))
+        hinge = c + Vector((sx * lens_r * 1.02, 0.0, lens_r * 0.18))
+        ear = mid + Vector((sx * eye_half_sep * 2.25, eye_half_sep * 2.1, 0.01))
+        created.append(make_wire(f"Accessory_GlassesTemple_{side}", [hinge, hinge + Vector((0.0, eye_half_sep * 0.8, 0.0)), ear], cyclic=False, depth=rim_t * 0.85))
+    bx = lens_cx - lens_r * 0.98
+    created.append(make_wire(
+        "Accessory_GlassesBridge",
+        [bridge_c + Vector((-bx, 0.0, lens_r * 0.15)), bridge_c + Vector((0.0, -0.004, lens_r * 0.25)), bridge_c + Vector((bx, 0.0, lens_r * 0.15))],
+        cyclic=False,
+        depth=rim_t * 0.9,
+    ))
+    return created
 
 
 def build_hair_preview_cap(scalp_obj: bpy.types.Object, hair_spec: dict, rig_obj: bpy.types.Object | None) -> bpy.types.Object:
@@ -653,9 +883,10 @@ def build_hair_preview_cap(scalp_obj: bpy.types.Object, hair_spec: dict, rig_obj
     mel = clamp(hair_spec.get("melanin", 0.95), 0.0, 1.0)
     shade = clamp(0.18 * (1.0 - mel * 0.85), 0.01, 0.4)
     mat = bpy.data.materials.new("HairPreviewCap_mat")
-    bsdf = mat.node_tree.nodes.get("Principled BSDF")
-    bsdf.inputs["Base Color"].default_value = (shade, shade * 0.72, shade * 0.55, 1.0)
-    bsdf.inputs["Roughness"].default_value = 0.55
+    bsdf = find_bsdf(mat)
+    if bsdf is not None:
+        bsdf.inputs["Base Color"].default_value = (shade, shade * 0.72, shade * 0.55, 1.0)
+        bsdf.inputs["Roughness"].default_value = 0.55
     cap.data.materials.append(mat)
     if rig_obj is not None and "head" in rig_obj.data.bones:
         cap.parent = rig_obj
@@ -740,6 +971,11 @@ def forge_mpfb_character(spec: dict, packs_dir: Path) -> tuple[dict, list[str], 
         gobj = build_garment_shell(body_obj, gspec, landmarks, packs_dir, idx)
         transfer_weights_and_parent(gobj, rig_obj, raw_human)
 
+    # Accessories (e.g. fitted round glasses)
+    for acc in spec.get("accessories") or []:
+        if isinstance(acc, dict) and acc.get("kind") == "round-glasses":
+            build_round_glasses(landmarks, acc, rig_obj)
+
     # Lightweight WebGL preview hair cap (Cycles automatically replaces with native Hair Curves via .groom.json!)
     hair_spec = spec.get("hair") or {}
     if hair_spec.get("enabled", True):
@@ -751,42 +987,111 @@ def forge_mpfb_character(spec: dict, packs_dir: Path) -> tuple[dict, list[str], 
     return landmarks, bone_names, shape_keys
 
 
+def apply_rig_material_grade(grade: dict | None) -> None:
+    """Apply non-destructive HSV skin/hair/iris re-grading & sanitize Metal-unsafe AO nodes across loaded materials."""
+    for mat in bpy.data.materials:
+        strip_metal_unsafe_ao_nodes(mat)
+        if not isinstance(grade, dict):
+            continue
+        low = mat.name.lower()
+        if any(tok in low for tok in ("skin", "head", "face", "body")):
+            hue = grade.get("skinHue")
+            sat = grade.get("skinSat")
+            val = grade.get("skinVal")
+            if hue is not None or sat is not None or val is not None:
+                insert_hsv_grade_on_bsdf(mat, hue=hue if hue is not None else 0.5, sat=sat if sat is not None else 1.0, val=val if val is not None else 1.0)
+        elif grade.get("hairColor") and any(tok in low for tok in ("hair", "brow")):
+            bsdf = find_bsdf(mat)
+            if bsdf is not None and not bsdf.inputs["Base Color"].is_linked:
+                bsdf.inputs["Base Color"].default_value = srgb_hex(grade.get("hairColor"), "#1a1412")
+        elif grade.get("irisColor") and "eye" in low and "cornea" not in low and "highlight" not in low:
+            bsdf = find_bsdf(mat)
+            if bsdf is not None and not bsdf.inputs["Base Color"].is_linked:
+                bsdf.inputs["Base Color"].default_value = srgb_hex(grade.get("irisColor"), "#2e160a")
+
+
 def forge_custom_or_stylized_character(spec: dict, workspace_root: Path, packs_dir: Path) -> tuple[dict, list[str], list[str]]:
     archetype = spec.get("archetype", "stylized-base")
     if archetype == "custom-mesh":
-        custom_ref = spec.get("customBasePath") or ""
+        custom_ref = spec.get("customBasePath") or spec.get("customHeadPath") or ""
         src_path = resolve_jailed_path(workspace_root, custom_ref, must_exist=True)
+    elif archetype == "studio-rig":
+        rig_ref = spec.get("studioRigPackRef") or "blender-studio:snow-v5"
+        src_path = resolve_studio_blend(packs_dir, rig_ref)
     else:
-        bundle_dir = packs_dir / "blender-studio" / "human-base-meshes-bundle-v1.0.0"
-        blends = sorted(bundle_dir.rglob("*.blend")) if bundle_dir.is_dir() else []
-        if not blends:
-            raise RuntimeError(
-                f"Blender Studio CC0 base meshes not cached at {bundle_dir}. "
-                "Run scene3d_material_pack(mode='sync', packRef='blender-studio:human-base-meshes') first."
-            )
-        src_path = blends[0]
+        src_path = resolve_studio_blend(packs_dir, "blender-studio:human-base-meshes")
 
     before = set(bpy.data.objects)
     if src_path.suffix.lower() in (".glb", ".gltf"):
         bpy.ops.import_scene.gltf(filepath=str(src_path))
     elif src_path.suffix.lower() == ".blend":
-        with bpy.data.libraries.load(str(src_path), link=False) as (src, dst):
-            chosen = [n for n in src.objects if "stylized" in n.lower()] or src.objects[:1]
-            dst.objects = chosen[:1]
-        for o in dst.objects:
-            if o is not None:
-                bpy.context.collection.objects.link(o)
+        if archetype == "studio-rig":
+            # Open full studio rig `.blend` so CloudRig/armature/textures stay intact, then remove stray lights/cameras/backdrops
+            bpy.ops.wm.open_mainfile(filepath=str(src_path))
+            for o in list(bpy.data.objects):
+                if o.type in ("LIGHT", "CAMERA") or o.name.lower().startswith(("light", "lamp", "backdrop", "floor", "ground", "camera", "wgt-")):
+                    bpy.data.objects.remove(o, do_unlink=True)
+            before = set()
+        else:
+            gender = clamp(spec.get("gender", 0.5), 0.0, 1.0)
+            want_body = "GEO-body_male_stylized" if gender >= 0.5 else "GEO-body_female_stylized"
+            with bpy.data.libraries.load(str(src_path), link=False) as (src, dst):
+                if want_body in src.objects:
+                    wanted = [n for n in (want_body, f"{want_body}.eye.L", f"{want_body}.eye.R") if n in src.objects]
+                else:
+                    wanted = [n for n in src.objects if "stylized" in n.lower()][:3] or src.objects[:1]
+                dst.objects = wanted
+            for o in dst.objects:
+                if o is not None:
+                    bpy.context.collection.objects.link(o)
+            # Capture world matrices BEFORE unparenting so child eye.L/eye.R never jump away from sockets!
+            bpy.context.view_layer.update()
+            newly = [o for o in bpy.data.objects if o not in before]
+            world_mats = {o.name: o.matrix_world.copy() for o in newly}
+            for o in newly:
+                if o.type == "MESH":
+                    o.parent = None
+                    o.matrix_parent_inverse = Matrix.Identity(4)
+                    o.matrix_world = Matrix.Identity(4)
+                    o.data.transform(world_mats[o.name])
+                    o.data.update()
     else:
         raise ValueError(f"Unsupported custom base mesh extension: {src_path.suffix}")
 
     imported = [o for o in bpy.data.objects if o not in before]
-    meshes = [o for o in imported if o.type == "MESH"]
+    # Optional custom sculpted head composite (workspace-jailed `.glb`/`.blend`)
+    custom_head_ref = spec.get("customHeadPath")
+    if isinstance(custom_head_ref, str) and custom_head_ref.strip() and archetype != "custom-mesh":
+        head_path = resolve_jailed_path(workspace_root, custom_head_ref.strip(), must_exist=True)
+        pre_head = set(bpy.data.objects)
+        if head_path.suffix.lower() in (".glb", ".gltf"):
+            bpy.ops.import_scene.gltf(filepath=str(head_path))
+        elif head_path.suffix.lower() == ".blend":
+            with bpy.data.libraries.load(str(head_path), link=False) as (src, dst):
+                dst.objects = [n for n in src.objects]
+            for o in dst.objects:
+                if o is not None:
+                    bpy.context.collection.objects.link(o)
+        imported.extend([o for o in bpy.data.objects if o not in pre_head])
+
+    meshes = [o for o in imported if o.type == "MESH" and not o.hide_render]
+    if not meshes:
+        meshes = [o for o in imported if o.type == "MESH"]
     if not meshes:
         raise RuntimeError(f"No mesh objects found in {src_path.name}")
 
+    apply_rig_material_grade(spec.get("grade"))
+
     # Normalize overall height & ground feet at Z=0
     target_h = clamp(spec.get("heightMeters", 1.0), 0.4, 2.3)
-    all_pts = [o.matrix_world @ v.co for o in meshes for v in o.data.vertices]
+    deps = bpy.context.evaluated_depsgraph_get()
+    all_pts = []
+    for o in meshes:
+        eo = o.evaluated_get(deps)
+        em = eo.to_mesh()
+        for v in em.vertices:
+            all_pts.append(eo.matrix_world @ v.co)
+        eo.to_mesh_clear()
     min_z, max_z = min(p.z for p in all_pts), max(p.z for p in all_pts)
     scale_f = target_h / max(0.05, max_z - min_z)
     for o in imported:
@@ -812,6 +1117,17 @@ def forge_custom_or_stylized_character(spec: dict, workspace_root: Path, packs_d
         "mouth_c": Vector((0.0, -head_h * 0.34, target_h - head_h * 0.72)),
         "eye_sep": head_h * 0.28,
     }
+
+    # Build requested garments & accessories on stylized-base / custom-mesh bodies
+    primary_body = max(meshes, key=lambda m: len(m.data.vertices))
+    rig_obj = next((o for o in imported if o.type == "ARMATURE"), None)
+    for idx, gspec in enumerate(spec.get("garments") or []):
+        if isinstance(gspec, dict):
+            build_garment_shell(primary_body, gspec, landmarks, packs_dir, idx)
+    for acc in spec.get("accessories") or []:
+        if isinstance(acc, dict) and acc.get("kind") == "round-glasses":
+            build_round_glasses(landmarks, acc, rig_obj)
+
     return landmarks, bone_names, shape_keys
 
 
@@ -876,8 +1192,10 @@ def main() -> int:
                     "baseColor": g.get("baseColor"),
                     "darkColor": g.get("darkColor"),
                     "materialPackRef": g.get("materialPackRef"),
+                    "weave": g.get("weave"),
                     "chunkyRibs": g.get("chunkyRibs", True),
                     "displacementScale": g.get("displacementScale", 0.006),
+                    "sheen": g.get("sheen", 0.90),
                     "fuzz": g.get("fuzz"),
                 }
                 for i, g in enumerate(spec.get("garments") or [])

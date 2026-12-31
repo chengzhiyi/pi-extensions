@@ -6,9 +6,9 @@
  * - Seamlessly aligns forged `.glb` characters with `pi-3d` `acting`, `retarget`, and `hand-contact`.
  */
 import type { BipedSemanticSlot } from '../contract/animation.ts';
-import type { Scene3DHairGroomSpec, Scene3DMaterialFuzz } from '../contract/types.ts';
+import type { Scene3DHairGroomSpec, Scene3DMaterialFuzz, Scene3DMaterialWeave } from '../contract/types.ts';
 
-export type CharacterArchetype = 'mpfb' | 'stylized-base' | 'custom-mesh';
+export type CharacterArchetype = 'mpfb' | 'stylized-base' | 'studio-rig' | 'custom-mesh';
 
 export type CharacterAgePreset = 'toddler' | 'child' | 'teen' | 'young-adult' | 'adult' | 'senior';
 
@@ -25,12 +25,27 @@ export interface CharacterGarmentSpec {
   darkColor?: string;
   /** Optional CC0 PBR pack reference, e.g. `polyhaven:knitted_fleece@4k` or `ambientcg:Fabric087@2K-JPG`. */
   materialPackRef?: string;
+  /** Optional procedural 3D textile weave (`v-stitch-knit`, `ribbed-knit`, `tartan-plaid`). */
+  weave?: Scene3DMaterialWeave;
   chunkyRibs?: boolean;
   ribScale?: number;
   uvScale?: number;
   displacementScale?: number;
   sheen?: number;
   fuzz?: Scene3DMaterialFuzz;
+}
+
+export interface CharacterRigGradeSpec {
+  /** Non-destructive HSV hue shift around 0.5 neutral (`0..1`). */
+  skinHue?: number;
+  /** Non-destructive HSV saturation multiplier (`0..2`). */
+  skinSat?: number;
+  /** Non-destructive HSV value/brightness multiplier (`0.2..2.5`). */
+  skinVal?: number;
+  /** Optional hex color override for brows/hair grading. */
+  hairColor?: string;
+  /** Optional hex color override for iris grading. */
+  irisColor?: string;
 }
 
 export interface CharacterAccessorySpec {
@@ -41,10 +56,16 @@ export interface CharacterAccessorySpec {
 }
 
 export interface CharacterForgeSpec {
-  /** Base mesh engine: MPFB2 CC0 parametric human, Blender Studio CC0 stylized base, or custom workspace mesh. */
+  /** Base mesh engine: MPFB2 CC0 parametric human, Blender Studio CC0 stylized base, Blender Studio CC-BY production rig, or custom workspace mesh. */
   archetype: CharacterArchetype;
+  /** Curated Blender Studio rig pack reference when `archetype === 'studio-rig'` (e.g. `blender-studio:snow-v5`, `blender-studio:rain-v4`, `blender-studio:ellie-v1`). */
+  studioRigPackRef?: string;
   /** Workspace-relative `.glb`/`.blend` path when `archetype === 'custom-mesh'`. */
   customBasePath?: string;
+  /** Optional workspace-relative bespoke sculpted head `.glb`/`.blend` path composited with pi-3d garments, hair, and Cycles lighting. */
+  customHeadPath?: string;
+  /** Optional non-destructive HSV/color re-grading applied to studio-rig or custom-mesh materials. */
+  grade?: CharacterRigGradeSpec;
   /** Normalized age in `[0, 1]` (0.08 toddler, 0.18 child, 0.35 teen, 0.46 young-adult, 0.60 adult, 0.85 senior). */
   age: number;
   /** Normalized gender presentation in `[0, 1]` (0 feminine, 0.5 neutral, 1 masculine). */
@@ -191,7 +212,9 @@ export function normalizeCharacterForgeSpec(raw: unknown): CharacterForgeSpec {
   const src = isRecord(raw) ? raw : {};
 
   const archetype: CharacterArchetype =
-    src.archetype === 'stylized-base' || src.archetype === 'custom-mesh' ? src.archetype : 'mpfb';
+    src.archetype === 'stylized-base' || src.archetype === 'studio-rig' || src.archetype === 'custom-mesh'
+      ? src.archetype
+      : 'mpfb';
 
   const age =
     typeof src.age === 'string' && src.age in AGE_PRESETS
@@ -251,6 +274,14 @@ export function normalizeCharacterForgeSpec(raw: unknown): CharacterForgeSpec {
       continue;
     }
     const rawFuzz = isRecord(item.fuzz) ? item.fuzz : undefined;
+    const rawWeave = isRecord(item.weave) ? item.weave : undefined;
+    const weavePattern =
+      rawWeave &&
+      (rawWeave.pattern === 'v-stitch-knit' ||
+        rawWeave.pattern === 'ribbed-knit' ||
+        rawWeave.pattern === 'tartan-plaid')
+        ? rawWeave.pattern
+        : undefined;
     garments.push({
       ...(typeof item.id === 'string' && item.id.trim() ? { id: item.id.trim().slice(0, 48) } : {}),
       kind,
@@ -258,6 +289,20 @@ export function normalizeCharacterForgeSpec(raw: unknown): CharacterForgeSpec {
       ...(item.darkColor ? { darkColor: safeHex(item.darkColor, '#152236') } : {}),
       ...(typeof item.materialPackRef === 'string' && item.materialPackRef.trim()
         ? { materialPackRef: item.materialPackRef.trim() }
+        : {}),
+      ...(weavePattern && rawWeave
+        ? {
+            weave: {
+              pattern: weavePattern,
+              ...(rawWeave.heatherColor ? { heatherColor: safeHex(rawWeave.heatherColor, '#6a7f9c') } : {}),
+              ...(rawWeave.accentColor ? { accentColor: safeHex(rawWeave.accentColor, '#1a1210') } : {}),
+              ...(rawWeave.tertiaryColor ? { tertiaryColor: safeHex(rawWeave.tertiaryColor, '#7a2b2b') } : {}),
+              uStitches: clampNum(rawWeave.uStitches, 4, 200, weavePattern === 'ribbed-knit' ? 46 : 52),
+              vCourses: clampNum(rawWeave.vCourses, 4, 200, weavePattern === 'ribbed-knit' ? 48 : 84),
+              displacementScale: clampNum(rawWeave.displacementScale, 0, 0.05, weavePattern === 'tartan-plaid' ? 0.001 : 0.0046),
+              projection: rawWeave.projection === 'cylindrical' ? 'cylindrical' : 'uv',
+            },
+          }
         : {}),
       chunkyRibs: item.chunkyRibs !== false && (kind === 'sweater' || kind === 'cardigan' || kind === 'collar'),
       ribScale: clampNum(item.ribScale, 4, 120, kind === 'cardigan' ? 40 : 28),
@@ -292,14 +337,38 @@ export function normalizeCharacterForgeSpec(raw: unknown): CharacterForgeSpec {
     });
   }
 
+  const studioRigPackRef =
+    archetype === 'studio-rig' && typeof src.studioRigPackRef === 'string' && /^blender-studio:[A-Za-z0-9._-]+(?:@[A-Za-z0-9._-]+)?$/.test(src.studioRigPackRef.trim())
+      ? src.studioRigPackRef.trim()
+      : archetype === 'studio-rig'
+        ? 'blender-studio:snow-v5'
+        : undefined;
+
   const customBasePath =
     archetype === 'custom-mesh' && typeof src.customBasePath === 'string' && src.customBasePath.trim()
       ? src.customBasePath.trim()
       : undefined;
 
+  const customHeadPath =
+    typeof src.customHeadPath === 'string' && src.customHeadPath.trim() ? src.customHeadPath.trim() : undefined;
+
+  const rawGrade = isRecord(src.grade) ? src.grade : undefined;
+  const grade: CharacterRigGradeSpec | undefined = rawGrade
+    ? {
+        ...(typeof rawGrade.skinHue === 'number' ? { skinHue: clampNum(rawGrade.skinHue, 0, 1, 0.5) } : {}),
+        ...(typeof rawGrade.skinSat === 'number' ? { skinSat: clampNum(rawGrade.skinSat, 0, 2, 1.0) } : {}),
+        ...(typeof rawGrade.skinVal === 'number' ? { skinVal: clampNum(rawGrade.skinVal, 0.2, 2.5, 1.0) } : {}),
+        ...(typeof rawGrade.hairColor === 'string' ? { hairColor: safeHex(rawGrade.hairColor, '#1a1412') } : {}),
+        ...(typeof rawGrade.irisColor === 'string' ? { irisColor: safeHex(rawGrade.irisColor, '#2e160a') } : {}),
+      }
+    : undefined;
+
   return {
     archetype,
+    ...(studioRigPackRef ? { studioRigPackRef } : {}),
     ...(customBasePath ? { customBasePath } : {}),
+    ...(customHeadPath ? { customHeadPath } : {}),
+    ...(grade && Object.keys(grade).length > 0 ? { grade } : {}),
     age,
     gender,
     ethnicity: {

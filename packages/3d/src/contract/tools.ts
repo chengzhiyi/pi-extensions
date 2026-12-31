@@ -398,7 +398,7 @@ export function scene3dTools(): HostedToolDescriptor[] {
           },
           packRef: {
             type: 'string',
-            description: 'Canonical pack reference, e.g. `polyhaven:knitted_fleece@4k`, `ambientcg:Fabric087@2K-JPG`, `mpfb:v2.0.18`, or `blender-studio:human-base-meshes`.',
+            description: 'Canonical pack reference, e.g. `polyhaven:knitted_fleece@4k`, `ambientcg:Fabric087@2K-JPG`, `mpfb:v2.0.18`, `blender-studio:human-base-meshes`, `blender-studio:snow-v5`, `blender-studio:rain-v4`, or `blender-studio:ellie-v1`.',
           },
           resolution: {
             type: 'string',
@@ -419,7 +419,7 @@ export function scene3dTools(): HostedToolDescriptor[] {
       name: 'scene3d_character_forge',
       label: 'Open-Source 3D Character Forge',
       description:
-        'Forge a style-neutral, quad-topology, rigged `.glb` character (canonical `pi3d-biped-v1` skeleton + ARKit core shape keys + layered volumetric garments + `.groom.json` for Blender 5.3 Hair Curves & Micro-Fuzz) using local open-source CC0 archetypes (`mpfb` parametric human, `stylized-base` Blender Studio CC0 meshes, or `custom-mesh`) via the host-verified Blender toolchain.',
+        'Forge a style-neutral, quad-topology, rigged `.glb` character (canonical `pi3d-biped-v1` skeleton + ARKit core shape keys + layered 3D knit/plaid garments + `.groom.json` for Blender 5.3 Hair Curves & Micro-Fuzz) using local open-source archetypes (`mpfb` parametric human, `stylized-base` Blender Studio CC0 meshes, `studio-rig` Blender Studio CC-BY production rigs, or `custom-mesh` / `customHeadPath`) via the host-verified Blender toolchain.',
       action: 'character_forge',
       readonly: false,
       parameters: {
@@ -444,7 +444,7 @@ export function scene3dTools(): HostedToolDescriptor[] {
           spec: {
             type: 'object',
             description:
-              'Style-neutral character spec: `{ archetype?: "mpfb"|"stylized-base"|"custom-mesh", customBasePath?, age?: "toddler"|"child"|"teen"|"young-adult"|"adult"|"senior"|0..1, gender?: "feminine"|"masculine"|"neutral"|0..1, ethnicity?: { eastAsian?, caucasian?, african? }, heightMeters?, headToBodyRatio?, stylization?, bodyBuild?, facialFeatures?, skin?, eyes?, hair?, garments?, accessories?, relaxedArmDropDeg?, shapeKeyPreset? }`.',
+              'Style-neutral character spec: `{ archetype?: "mpfb"|"stylized-base"|"studio-rig"|"custom-mesh", studioRigPackRef?, customBasePath?, customHeadPath?, grade?: { skinHue?, skinSat?, skinVal?, hairColor?, irisColor? }, age?: "toddler"|"child"|"teen"|"young-adult"|"adult"|"senior"|0..1, gender?: "feminine"|"masculine"|"neutral"|0..1, ethnicity?: { eastAsian?, caucasian?, african? }, heightMeters?, headToBodyRatio?, stylization?, bodyBuild?, facialFeatures?, skin?, eyes?, hair?, garments?: [{ kind, baseColor, materialPackRef?, weave?: { pattern: "v-stitch-knit"|"ribbed-knit"|"tartan-plaid", heatherColor?, accentColor?, uStitches?, vCourses?, displacementScale?, projection? }, fuzz? }], accessories?, relaxedArmDropDeg?, shapeKeyPreset? }`.',
           },
           waitMs: { type: 'integer', minimum: 0, maximum: 25000, description: 'Optional milliseconds to wait before returning job status.' },
         },
@@ -488,7 +488,7 @@ export const SCENE3D_GUIDE_TEXT = `# @chengzhiyi/pi-3d Declarative Stage Guide
   - \`presets\` (optional): reusable pose/expression/camera presets applied via \`preset\` timeline tracks or Inspector one-click apply.
   - \`constraints\` (optional): \`lookAt\` (with yaw/pitch clamps), \`twoBoneIk\` (analytic 2-bone limb + contact pinning), and deterministic 60Hz \`spring\` secondary motion.
   - \`position\`, \`rotation\` (radians), \`scale\`: \`[x, y, z]\`
-  - \`material\`: \`{ color, metalness, roughness, clearcoat?, clearcoatRoughness?, emissive?, emissiveIntensity?, opacity?, wireframe?, map?, normalMap?, roughnessMap?, metalnessMap?, aoMap?, emissiveMap?, displacementMap?, displacementScale?, displacementMidlevel?, subdivisionLevel?, materialPackRef?, uvRepeat?, uvOffset?, sheen?, sheenRoughness?, sheenColor?, subsurface?, subsurfaceRadius?: [r,g,b], subsurfaceScale?, fuzz?: { enabled, engine?: "hair-curves"|"particles", density?, length?, thickness?, roughness?, frizz?, clump?, color?, seed? }, transmission?, ior?, thickness?, envMapIntensity?, depthWrite?, alphaTest?, renderOrder?, blending?: "normal"|"additive" }\` (transparent materials default \`depthWrite: false\` automatically unless explicitly overridden; \`subsurface\`, true \`displacementMap\`, Hair-Curve \`fuzz\`, and object-level \`hairGroom\` render with full optical realism in the optional local Blender Cycles/EEVEE backend)
+  - \`material\`: \`{ color, metalness, roughness, clearcoat?, clearcoatRoughness?, emissive?, emissiveIntensity?, opacity?, wireframe?, map?, normalMap?, roughnessMap?, metalnessMap?, aoMap?, emissiveMap?, displacementMap?, displacementScale?, displacementMidlevel?, subdivisionLevel?, materialPackRef?, uvRepeat?, uvOffset?, sheen?, sheenRoughness?, sheenColor?, subsurface?, subsurfaceRadius?: [r,g,b], subsurfaceScale?, fuzz?: { enabled, engine?: "hair-curves"|"particles", density?, length?, thickness?, roughness?, frizz?, clump?, color?, seed? }, weave?: { pattern: "v-stitch-knit"|"ribbed-knit"|"tartan-plaid", heatherColor?, accentColor?, tertiaryColor?, uStitches?, vCourses?, displacementScale?, projection?: "uv"|"cylindrical" }, transmission?, ior?, thickness?, envMapIntensity?, depthWrite?, alphaTest?, renderOrder?, blending?: "normal"|"additive" }\` (transparent materials default \`depthWrite: false\` automatically unless explicitly overridden; \`subsurface\`, true \`displacementMap\`, procedural 3D \`weave\`, Hair-Curve \`fuzz\`, and object-level \`hairGroom\` render with full optical realism in the optional local Blender Cycles/EEVEE backend)
   - \`hairGroom\` (optional on \`glb\` characters): \`{ enabled, style?: "bob-bangs"|"short-layered"|"long-straight"|"ponytail"|"curly-short"|"custom", melanin?, melaninRedness?, roughness?, coat?, strandCount?, clump?, frizz?, noise?, radius?, targetSubNode?, groomPath?, seed? }\` — drives Blender 5.3 native Hair Curves + Principled Hair BSDF (Chiang Melanin) in offline renders while keeping WebGL2 previews fast.
 - \`timeline\`: \`{ duration, fps, loop, cameraPathMode?: "linear"|"catmullRom", tracks, ambientMotions, clipTracks?, events?, beats?, audioRef? }\`
   - \`tracks\`: \`{ id, targetId: "<objId>"|"<objId>::<subNodeOrBone>"|"<objId>::<mesh>#<morph>"|"__camera__", property: "position"|"rotation"|"scale"|"opacity"|"morphWeight"|"preset"|"activeCamera"|"cameraPosition"|"cameraTarget"|"cameraFov"|"cameraRoll"|"cameraFocusDistance"|"cameraAperture", easing: "linear"|"easeIn"|"easeOut"|"easeInOut"|"step"|"bezier", bezier?: [x1,y1,x2,y2], muted?, locked?, keyframes: [{ time, value, easing?, bezier? }] }\`
