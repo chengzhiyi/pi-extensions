@@ -1,0 +1,362 @@
+/**
+ * Style-neutral parametric character forging specification, canonical `pi3d-biped-v1` bone mapping,
+ * and ARKit/FACS core shape key contract for `@chengzhiyi/pi-3d`.
+ *
+ * - 100% style-neutral: zero hardcoded show, episode, or character names.
+ * - Seamlessly aligns forged `.glb` characters with `pi-3d` `acting`, `retarget`, and `hand-contact`.
+ */
+import type { BipedSemanticSlot } from '../contract/animation.ts';
+import type { Scene3DHairGroomSpec, Scene3DMaterialFuzz } from '../contract/types.ts';
+
+export type CharacterArchetype = 'mpfb' | 'stylized-base' | 'custom-mesh';
+
+export type CharacterAgePreset = 'toddler' | 'child' | 'teen' | 'young-adult' | 'adult' | 'senior';
+
+export type CharacterGenderPreset = 'feminine' | 'masculine' | 'neutral';
+
+export type GarmentKind = 'sweater' | 'cardigan' | 'dress' | 'trousers' | 'collar';
+
+export type AccessoryKind = 'round-glasses';
+
+export interface CharacterGarmentSpec {
+  id?: string;
+  kind: GarmentKind;
+  baseColor: string;
+  darkColor?: string;
+  /** Optional CC0 PBR pack reference, e.g. `polyhaven:knitted_fleece@4k` or `ambientcg:Fabric087@2K-JPG`. */
+  materialPackRef?: string;
+  chunkyRibs?: boolean;
+  ribScale?: number;
+  uvScale?: number;
+  displacementScale?: number;
+  sheen?: number;
+  fuzz?: Scene3DMaterialFuzz;
+}
+
+export interface CharacterAccessorySpec {
+  kind: AccessoryKind;
+  color?: string;
+  metallic?: number;
+  roughness?: number;
+}
+
+export interface CharacterForgeSpec {
+  /** Base mesh engine: MPFB2 CC0 parametric human, Blender Studio CC0 stylized base, or custom workspace mesh. */
+  archetype: CharacterArchetype;
+  /** Workspace-relative `.glb`/`.blend` path when `archetype === 'custom-mesh'`. */
+  customBasePath?: string;
+  /** Normalized age in `[0, 1]` (0.08 toddler, 0.18 child, 0.35 teen, 0.46 young-adult, 0.60 adult, 0.85 senior). */
+  age: number;
+  /** Normalized gender presentation in `[0, 1]` (0 feminine, 0.5 neutral, 1 masculine). */
+  gender: number;
+  ethnicity: {
+    eastAsian: number;
+    caucasian: number;
+    african: number;
+  };
+  /** Target standing height in SI meters (`0.40..2.30`). */
+  heightMeters: number;
+  /** Target head-to-body ratio (`2.5..8.5`, e.g. `3.0` for stylized Q-child, `6.5` for stylized adult). */
+  headToBodyRatio: number;
+  /** Overall stylization blend `[0, 1]` (`0` = realistic proportions, `1` = Pixar/stop-motion stylized). */
+  stylization: number;
+  bodyBuild: {
+    weight: number;
+    muscle: number;
+    proportions: number;
+  };
+  facialFeatures: {
+    eyeScale: number;
+    cheekFullness: number;
+    noseSoftness: number;
+    smileRest: number;
+    browThickness: number;
+  };
+  skin: {
+    baseColor: string;
+    blushColor: string;
+    blushStrength: number;
+    lipColor: string;
+    subsurface: number;
+    subsurfaceScale: number;
+  };
+  eyes: {
+    irisOuterColor: string;
+    irisInnerColor: string;
+    glossyCornea: boolean;
+  };
+  hair: Required<
+    Pick<
+      Scene3DHairGroomSpec,
+      'enabled' | 'style' | 'melanin' | 'melaninRedness' | 'roughness' | 'coat' | 'strandCount' | 'clump' | 'frizz' | 'noise' | 'radius' | 'seed'
+    >
+  > & { targetSubNode: string };
+  garments: CharacterGarmentSpec[];
+  accessories: CharacterAccessorySpec[];
+  /** Relax arm drop angle in degrees from A-pose (`0..55`, default `0` for clean T/A bind pose in rigged `.glb`). */
+  relaxedArmDropDeg: number;
+  /** Canonical skeleton naming standard exported into `.glb`. */
+  rigStandard: 'pi3d-biped-v1';
+  /** Canonical blendshape preset exported onto the character mesh. */
+  shapeKeyPreset: 'arkit-core' | 'facs-basic';
+}
+
+/**
+ * Canonical mapping from MPFB2 `game_engine` skeleton bone names to `pi-3d`'s `BipedSemanticSlot`
+ * (`src/contract/animation.ts`), enabling 100% `exact_slot` retargeting and 2-bone IK hand-contact.
+ */
+export const GAME_ENGINE_TO_PI3D_BONE_MAP: Readonly<Record<string, BipedSemanticSlot | string>> = {
+  Root: 'root',
+  pelvis: 'pelvis',
+  spine_01: 'spine',
+  spine_02: 'spine_mid',
+  spine_03: 'chest',
+  neck_01: 'neck',
+  head: 'head',
+  clavicle_l: 'shoulder_l',
+  upperarm_l: 'upper_arm_l',
+  lowerarm_l: 'elbow_l',
+  hand_l: 'hand_l',
+  clavicle_r: 'shoulder_r',
+  upperarm_r: 'upper_arm_r',
+  lowerarm_r: 'elbow_r',
+  hand_r: 'hand_r',
+  thigh_l: 'hip_l',
+  calf_l: 'knee_l',
+  foot_l: 'foot_l',
+  ball_l: 'toe_l',
+  thigh_r: 'hip_r',
+  calf_r: 'knee_r',
+  foot_r: 'foot_r',
+  ball_r: 'toe_r',
+};
+
+/**
+ * Core ARKit-compatible facial blendshapes exported onto forged character meshes so
+ * `scene3d` `acting`, `autoBlink`, and `lipSync` work out of the box.
+ */
+export const ARKIT_CORE_SHAPE_KEYS: readonly string[] = [
+  'eyeBlinkLeft',
+  'eyeBlinkRight',
+  'browInnerUp',
+  'browDownLeft',
+  'browDownRight',
+  'browOuterUpLeft',
+  'browOuterUpRight',
+  'jawOpen',
+  'mouthSmileLeft',
+  'mouthSmileRight',
+  'mouthFrownLeft',
+  'mouthFrownRight',
+  'mouthPucker',
+  'mouthFunnel',
+  'cheekSquintLeft',
+  'cheekSquintRight',
+] as const;
+
+const AGE_PRESETS: Record<CharacterAgePreset, number> = {
+  toddler: 0.14,
+  child: 0.22,
+  teen: 0.36,
+  'young-adult': 0.45,
+  adult: 0.58,
+  senior: 0.84,
+};
+
+const GENDER_PRESETS: Record<CharacterGenderPreset, number> = {
+  feminine: 0.05,
+  neutral: 0.5,
+  masculine: 0.92,
+};
+
+function clampNum(v: unknown, lo: number, hi: number, fallback: number): number {
+  return typeof v === 'number' && Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : fallback;
+}
+
+function safeHex(v: unknown, fallback: string): string {
+  if (typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v.trim())) {
+    return v.trim();
+  }
+  return fallback;
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+/**
+ * Validate and deterministically normalize raw tool input into a complete `CharacterForgeSpec`.
+ */
+export function normalizeCharacterForgeSpec(raw: unknown): CharacterForgeSpec {
+  const src = isRecord(raw) ? raw : {};
+
+  const archetype: CharacterArchetype =
+    src.archetype === 'stylized-base' || src.archetype === 'custom-mesh' ? src.archetype : 'mpfb';
+
+  const age =
+    typeof src.age === 'string' && src.age in AGE_PRESETS
+      ? AGE_PRESETS[src.age as CharacterAgePreset]
+      : clampNum(src.age, 0.05, 1.0, 0.45);
+
+  const gender =
+    typeof src.gender === 'string' && src.gender in GENDER_PRESETS
+      ? GENDER_PRESETS[src.gender as CharacterGenderPreset]
+      : clampNum(src.gender, 0.0, 1.0, 0.5);
+
+  const rawEth = isRecord(src.ethnicity) ? src.ethnicity : {};
+  let ea = clampNum(rawEth.eastAsian, 0, 1, 0.34);
+  let ca = clampNum(rawEth.caucasian, 0, 1, 0.33);
+  let af = clampNum(rawEth.african, 0, 1, 0.33);
+  const ethSum = ea + ca + af;
+  if (ethSum <= 1e-6) {
+    ea = 0.34;
+    ca = 0.33;
+    af = 0.33;
+  } else {
+    ea /= ethSum;
+    ca /= ethSum;
+    af /= ethSum;
+  }
+
+  const defaultHeight = age < 0.2 ? 0.88 : age < 0.32 ? 1.25 : 1.72;
+  const heightMeters = clampNum(src.heightMeters, 0.4, 2.3, defaultHeight);
+  const defaultRatio = age < 0.2 ? 3.2 : 6.8;
+  const headToBodyRatio = clampNum(src.headToBodyRatio, 2.5, 8.5, defaultRatio);
+  const stylization = clampNum(src.stylization, 0, 1, 0.55);
+
+  const rawBuild = isRecord(src.bodyBuild) ? src.bodyBuild : {};
+  const rawFace = isRecord(src.facialFeatures) ? src.facialFeatures : {};
+  const rawSkin = isRecord(src.skin) ? src.skin : {};
+  const rawEyes = isRecord(src.eyes) ? src.eyes : {};
+  const rawHair = isRecord(src.hair) ? src.hair : {};
+
+  const hairStyle =
+    rawHair.style === 'bob-bangs' ||
+    rawHair.style === 'short-layered' ||
+    rawHair.style === 'long-straight' ||
+    rawHair.style === 'ponytail' ||
+    rawHair.style === 'curly-short' ||
+    rawHair.style === 'custom'
+      ? rawHair.style
+      : gender < 0.45
+        ? 'bob-bangs'
+        : 'short-layered';
+
+  const rawGarments = Array.isArray(src.garments) ? src.garments : [];
+  const garments: CharacterGarmentSpec[] = [];
+  for (const item of rawGarments.slice(0, 8)) {
+    if (!isRecord(item)) continue;
+    const kind = item.kind;
+    if (kind !== 'sweater' && kind !== 'cardigan' && kind !== 'dress' && kind !== 'trousers' && kind !== 'collar') {
+      continue;
+    }
+    const rawFuzz = isRecord(item.fuzz) ? item.fuzz : undefined;
+    garments.push({
+      ...(typeof item.id === 'string' && item.id.trim() ? { id: item.id.trim().slice(0, 48) } : {}),
+      kind,
+      baseColor: safeHex(item.baseColor, '#345078'),
+      ...(item.darkColor ? { darkColor: safeHex(item.darkColor, '#152236') } : {}),
+      ...(typeof item.materialPackRef === 'string' && item.materialPackRef.trim()
+        ? { materialPackRef: item.materialPackRef.trim() }
+        : {}),
+      chunkyRibs: item.chunkyRibs !== false && (kind === 'sweater' || kind === 'cardigan' || kind === 'collar'),
+      ribScale: clampNum(item.ribScale, 4, 120, kind === 'cardigan' ? 40 : 28),
+      uvScale: clampNum(item.uvScale, 1, 64, 10),
+      displacementScale: clampNum(item.displacementScale, 0, 0.05, kind === 'dress' ? 0.0015 : 0.006),
+      sheen: clampNum(item.sheen, 0, 1, kind === 'dress' ? 0.45 : 0.88),
+      ...(rawFuzz
+        ? {
+            fuzz: {
+              enabled: rawFuzz.enabled !== false,
+              density: Math.round(clampNum(rawFuzz.density, 500, 30000, 10000)),
+              length: clampNum(rawFuzz.length, 0.001, 0.04, 0.0048),
+              thickness: clampNum(rawFuzz.thickness, 0.00005, 0.005, 0.00014),
+              roughness: clampNum(rawFuzz.roughness, 0, 1, 0.35),
+              ...(rawFuzz.color ? { color: safeHex(rawFuzz.color, '#d8e0ec') } : {}),
+              seed: Math.round(clampNum(rawFuzz.seed, 0, 999999, 17)),
+            },
+          }
+        : {}),
+    });
+  }
+
+  const rawAcc = Array.isArray(src.accessories) ? src.accessories : [];
+  const accessories: CharacterAccessorySpec[] = [];
+  for (const item of rawAcc.slice(0, 6)) {
+    if (!isRecord(item) || item.kind !== 'round-glasses') continue;
+    accessories.push({
+      kind: 'round-glasses',
+      color: safeHex(item.color, '#8D7A62'),
+      metallic: clampNum(item.metallic, 0, 1, 0.92),
+      roughness: clampNum(item.roughness, 0.02, 1, 0.28),
+    });
+  }
+
+  const customBasePath =
+    archetype === 'custom-mesh' && typeof src.customBasePath === 'string' && src.customBasePath.trim()
+      ? src.customBasePath.trim()
+      : undefined;
+
+  return {
+    archetype,
+    ...(customBasePath ? { customBasePath } : {}),
+    age,
+    gender,
+    ethnicity: {
+      eastAsian: Number(ea.toFixed(4)),
+      caucasian: Number(ca.toFixed(4)),
+      african: Number(af.toFixed(4)),
+    },
+    heightMeters,
+    headToBodyRatio,
+    stylization,
+    bodyBuild: {
+      weight: clampNum(rawBuild.weight, 0, 1, 0.48),
+      muscle: clampNum(rawBuild.muscle, 0, 1, age < 0.2 ? 0.26 : 0.48),
+      proportions: clampNum(rawBuild.proportions, 0, 1, age < 0.2 ? 0.38 : 0.55),
+    },
+    facialFeatures: {
+      eyeScale: clampNum(rawFace.eyeScale, 0, 1, age < 0.2 ? 0.8 : 0.4),
+      cheekFullness: clampNum(rawFace.cheekFullness, 0, 1, age < 0.2 ? 0.28 : 0.12),
+      noseSoftness: clampNum(rawFace.noseSoftness, 0, 1, age < 0.2 ? 0.35 : 0.2),
+      smileRest: clampNum(rawFace.smileRest, 0, 1, 0.32),
+      browThickness: clampNum(rawFace.browThickness, 0, 1, gender > 0.5 ? 0.65 : 0.35),
+    },
+    skin: {
+      baseColor: safeHex(rawSkin.baseColor, age < 0.2 ? '#DDA888' : '#C99272'),
+      blushColor: safeHex(rawSkin.blushColor, '#D46E5A'),
+      blushStrength: clampNum(rawSkin.blushStrength, 0, 1, age < 0.2 ? 0.42 : 0.18),
+      lipColor: safeHex(rawSkin.lipColor, '#B45D54'),
+      subsurface: clampNum(rawSkin.subsurface, 0, 1, 0.44),
+      subsurfaceScale: clampNum(rawSkin.subsurfaceScale, 0.001, 0.08, age < 0.2 ? 0.014 : 0.011),
+    },
+    eyes: {
+      irisOuterColor: safeHex(rawEyes.irisOuterColor, '#1E0C05'),
+      irisInnerColor: safeHex(rawEyes.irisInnerColor, '#602C12'),
+      glossyCornea: rawEyes.glossyCornea !== false,
+    },
+    hair: {
+      enabled: rawHair.enabled !== false,
+      style: hairStyle,
+      melanin: clampNum(rawHair.melanin, 0, 1, 0.96),
+      melaninRedness: clampNum(rawHair.melaninRedness, 0, 1, 0.14),
+      roughness: clampNum(rawHair.roughness, 0.05, 1, 0.24),
+      coat: clampNum(rawHair.coat, 0, 1, 0.36),
+      strandCount: Math.round(clampNum(rawHair.strandCount, 500, 40000, 14000)),
+      clump: clampNum(rawHair.clump, 0, 1, hairStyle === 'short-layered' ? 0.9 : 0.82),
+      frizz: clampNum(rawHair.frizz, 0, 0.02, hairStyle === 'short-layered' ? 0.0005 : 0.001),
+      noise: clampNum(rawHair.noise, 0, 0.02, hairStyle === 'short-layered' ? 0.001 : 0.0018),
+      radius: clampNum(rawHair.radius, 0.0001, 0.005, hairStyle === 'short-layered' ? 0.00078 : 0.00062),
+      seed: Math.round(clampNum(rawHair.seed, 0, 999999, 42)),
+      targetSubNode:
+        typeof rawHair.targetSubNode === 'string' && rawHair.targetSubNode.trim()
+          ? rawHair.targetSubNode.trim()
+          : 'head',
+    },
+    garments,
+    accessories,
+    relaxedArmDropDeg: clampNum(src.relaxedArmDropDeg, 0, 55, 0),
+    rigStandard: 'pi3d-biped-v1',
+    shapeKeyPreset: src.shapeKeyPreset === 'facs-basic' ? 'facs-basic' : 'arkit-core',
+  };
+}

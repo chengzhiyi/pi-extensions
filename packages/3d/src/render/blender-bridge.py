@@ -15,9 +15,11 @@ Deterministic, style-neutral Blender (>= 4.2) offline rendering bridge for `.pi3
 
 import argparse
 import base64
+import bisect
 import json
 import math
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -28,6 +30,7 @@ from pathlib import Path
 import bmesh
 import bpy
 from mathutils import Euler, Matrix, Vector
+from mathutils.bvhtree import BVHTree
 
 
 # Basis conversion: Three.js / glTF Y-up -> Blender Z-up
@@ -363,12 +366,181 @@ def build_pbr_material(
     attach_tex("normalMap", ["Normal"], non_color=True, y_pos=-420, is_normal=True)
     attach_tex("emissiveMap", ["Emission Color", "Emission"], non_color=False, y_pos=-640)
 
+    # True geometric Displacement (4K PBR height map -> Cycles/EEVEE Displacement output)
+    disp_src = spec.get("displacementMap")
+    if disp_src:
+        disp_img = load_image_from_ref(disp_src, workspace_root, scene_base_dir, temp_dir, non_color=True)
+        if disp_img is not None:
+            if hasattr(mat, "displacement_method"):
+                try:
+                    mat.displacement_method = 'BOTH'
+                except Exception:
+                    pass
+            tex_d = nt.nodes.new("ShaderNodeTexImage")
+            tex_d.location = (-260, -860)
+            tex_d.image = disp_img
+            if mapping_out is not None:
+                nt.links.new(mapping_out, tex_d.inputs["Vector"])
+            disp_node = nt.nodes.new("ShaderNodeDisplacement")
+            disp_node.location = (180, -860)
+            disp_node.inputs["Scale"].default_value = clamp(spec.get("displacementScale", 0.008), 0.0, 0.25)
+            disp_node.inputs["Midlevel"].default_value = clamp(spec.get("displacementMidlevel", 0.5), 0.0, 1.0)
+            nt.links.new(tex_d.outputs["Color"], disp_node.inputs["Height"])
+            nt.links.new(disp_node.outputs["Displacement"], out_node.inputs["Displacement"])
+
     return mat
 
 
+_HAIR_GN_CACHE: dict[str, bpy.types.NodeTree] | None = None
+
+
+def load_builtin_hair_node_groups() -> dict[str, bpy.types.NodeTree]:
+    """Load Blender 4.2+/5.x built-in Hair Curves Geometry Nodes assets on demand."""
+    global _HAIR_GN_CACHE
+    if _HAIR_GN_CACHE is not None:
+        return _HAIR_GN_CACHE
+    loaded: dict[str, bpy.types.NodeTree] = {}
+    try:
+        hair_blend = Path(bpy.utils.resource_path("LOCAL")) / "datafiles" / "assets" / "nodes" / "procedural_hair_node_assets.blend"
+        if hair_blend.is_file():
+            wanted = ["Frizz Hair Curves", "Hair Curves Noise", "Set Hair Curve Profile"]
+            with bpy.data.libraries.load(str(hair_blend), link=False) as (src, dst):
+                dst.node_groups = [n for n in wanted if n in src.node_groups and n not in bpy.data.node_groups]
+            for n in wanted:
+                if n in bpy.data.node_groups:
+                    loaded[n] = bpy.data.node_groups[n]
+    except Exception:
+        pass
+    _HAIR_GN_CACHE = loaded
+    return loaded
+
+
+def set_gn_modifier_input(mod: bpy.types.Modifier, key: str, value) -> None:
+    """Version-proof Geometry Nodes modifier input setter (Blender 4.2-4.5 & 5.x)."""
+    props = getattr(mod, "properties", None)
+    inputs = getattr(props, "inputs", None) if props is not None else None
+    if inputs is not None:
+        try:
+            inputs[key] = value
+            return
+        except Exception:
+            try:
+                setattr(inputs, key, value)
+                return
+            except Exception:
+                pass
+    try:
+        mod[key] = value
+    except Exception:
+        pass
+
+
+def attach_hair_curves_micro_fuzz(obj: bpy.types.Object, fuzz_spec: dict, base_mat: bpy.types.Material | None) -> bool:
+    """Attach deterministic O(N) Blender 4.2+/5.x native Hair-Curve micro-fuzz for knit/wool/plush surfaces."""
+    if not hasattr(bpy.data, "hair_curves"):
+        return False
+    try:
+        strand_count = int(clamp(fuzz_spec.get("density", 8000), 100, 40000))
+        length = clamp(fuzz_spec.get("length", 0.006), 0.001, 0.5)
+        thickness = clamp(fuzz_spec.get("thickness", 0.00018), 0.00005, 0.05)
+        roughness = clamp(fuzz_spec.get("roughness", 0.35), 0.0, 1.0)
+        frizz = clamp(fuzz_spec.get("frizz", roughness * length * 0.65), 0.0, 0.05)
+        seed = int(clamp(fuzz_spec.get("seed", 1), 0, 999999))
+
+        rng = random.Random(seed)
+        mesh = obj.data
+        mesh.calc_loop_triangles()
+        tris = []
+        areas = []
+        for tri in mesh.loop_triangles:
+            v0 = mesh.vertices[tri.vertices[0]].co.copy()
+            v1 = mesh.vertices[tri.vertices[1]].co.copy()
+            v2 = mesh.vertices[tri.vertices[2]].co.copy()
+            n = tri.normal.normalized()
+            area = 0.5 * (v1 - v0).cross(v2 - v0).length
+            if area > 1e-9:
+                tris.append((v0, v1, v2, n))
+                areas.append(area)
+        if not tris:
+            return False
+
+        total_area = sum(areas)
+        cdf = []
+        acc = 0.0
+        for a in areas:
+            acc += a / total_area
+            cdf.append(acc)
+
+        n_pts = 4
+        positions: list[float] = []
+        radii: list[float] = []
+        sizes = [n_pts] * strand_count
+        for _ in range(strand_count):
+            ti = min(len(tris) - 1, bisect.bisect_left(cdf, rng.random()))
+            v0, v1, v2, n = tris[ti]
+            u, v_b = rng.random(), rng.random()
+            if u + v_b > 1.0:
+                u, v_b = 1.0 - u, 1.0 - v_b
+            cur = v0 + (v1 - v0) * u + (v2 - v0) * v_b
+            slen = length * rng.uniform(0.55, 1.35)
+            bend = Vector((rng.uniform(-1.0, 1.0), rng.uniform(-1.0, 1.0), rng.uniform(-1.0, 1.0)))
+            if bend.length > 1e-5:
+                bend.normalize()
+            for s in range(n_pts):
+                t = s / (n_pts - 1)
+                if s > 0:
+                    step_dir = (n * (1.0 - 0.55 * t) + bend * (0.75 * t)).normalized()
+                    cur = cur + step_dir * (slen / (n_pts - 1))
+                positions.extend((cur.x, cur.y, cur.z))
+                radii.append(thickness * (1.0 - 0.70 * t))
+
+        cdata = bpy.data.hair_curves.new(name=f"{obj.name}_MicroFuzz")
+        cdata.add_curves(sizes)
+        cdata.points.foreach_set("position", positions)
+        if "radius" not in cdata.attributes:
+            cdata.attributes.new("radius", "FLOAT", "POINT")
+        cdata.attributes["radius"].data.foreach_set("value", radii)
+        fuzz_obj = bpy.data.objects.new(name=f"{obj.name}_MicroFuzz", object_data=cdata)
+        bpy.context.collection.objects.link(fuzz_obj)
+        fuzz_obj.parent = obj
+
+        fuzz_mat = bpy.data.materials.new(name=f"{obj.name}_FuzzMat")
+        if bpy.app.version < (5, 0, 0):
+            fuzz_mat.use_nodes = True
+        bsdf = fuzz_mat.node_tree.nodes.get("Principled BSDF")
+        if bsdf is not None:
+            col = hex_to_linear_rgba(fuzz_spec.get("color"), "#f0e8dc", 1.0)
+            if not fuzz_spec.get("color") and base_mat is not None and base_mat.node_tree:
+                b_bsdf = next((n for n in base_mat.node_tree.nodes if n.type == 'BSDF_PRINCIPLED'), None)
+                if b_bsdf is not None and b_bsdf.inputs.get("Base Color") is not None:
+                    col = tuple(b_bsdf.inputs["Base Color"].default_value)
+            set_bsdf_input(bsdf, ["Base Color"], col)
+            set_bsdf_input(bsdf, ["Roughness"], 0.80)
+            set_bsdf_input(bsdf, ["Sheen Weight", "Sheen"], 1.0)
+            set_bsdf_input(bsdf, ["Sheen Roughness"], 0.38)
+            set_bsdf_input(bsdf, ["Subsurface Weight", "Subsurface"], 0.40)
+            set_bsdf_input(bsdf, ["Subsurface Scale"], 0.0025)
+        fuzz_obj.data.materials.append(fuzz_mat)
+
+        ng_map = load_builtin_hair_node_groups()
+        if "Frizz Hair Curves" in ng_map and frizz > 1e-5:
+            m_fr = fuzz_obj.modifiers.new("FrizzFuzz", "NODES")
+            m_fr.node_group = ng_map["Frizz Hair Curves"]
+            set_gn_modifier_input(m_fr, "Input_3", 0.65)
+            set_gn_modifier_input(m_fr, "Input_11", frizz)
+            set_gn_modifier_input(m_fr, "Input_2", 0.4)
+            set_gn_modifier_input(m_fr, "Input_8", seed + 13)
+        return True
+    except Exception:
+        return False
+
+
 def attach_procedural_fuzz(obj: bpy.types.Object, fuzz_spec: dict, base_mat: bpy.types.Material | None) -> None:
-    """Attach a deterministic fine-fiber hair particle system for wool/felt/velvet/plush surfaces."""
+    """Attach deterministic fine-fiber fuzz using Blender 4.2+/5.x native Hair Curves (with particle fallback)."""
     if obj.type != 'MESH' or not isinstance(fuzz_spec, dict) or not fuzz_spec.get("enabled"):
+        return
+    engine = str(fuzz_spec.get("engine") or "hair-curves").lower()
+    if engine != "particles" and attach_hair_curves_micro_fuzz(obj, fuzz_spec, base_mat):
         return
     try:
         density = int(clamp(fuzz_spec.get("density", 4000), 100, 40000))
@@ -416,7 +588,191 @@ def attach_procedural_fuzz(obj: bpy.types.Object, fuzz_spec: dict, base_mat: bpy
         elif base_mat is not None and len(obj.data.materials) > 0:
             settings.material = 1
     except Exception:
-        # Never fail a render because of optional hair particle compatibility differences
+        pass
+
+
+def attach_hair_groom(
+    oid: str,
+    anchor: bpy.types.Object,
+    imported_objs: list[bpy.types.Object],
+    groom_spec: dict,
+    workspace_root: Path,
+    scene_base_dir: Path | None,
+) -> None:
+    """Instantiate O(N) clumped Blender 5.3 Hair Curves + Principled Hair BSDF (Chiang Melanin) on a character GLB."""
+    if not isinstance(groom_spec, dict) or not groom_spec.get("enabled") or not hasattr(bpy.data, "hair_curves"):
+        return
+    try:
+        merged = dict(groom_spec)
+        groom_ref = groom_spec.get("groomPath")
+        if isinstance(groom_ref, str) and groom_ref.strip():
+            gfile = resolve_jailed_path(workspace_root, groom_ref.strip(), scene_base_dir)
+            if gfile is not None:
+                sidecar = json.loads(gfile.read_text(encoding="utf-8"))
+                if isinstance(sidecar.get("hairGroom"), dict):
+                    merged = {**sidecar["hairGroom"], **groom_spec}
+
+        # Hide lightweight WebGL preview hair cap when native Cycles Hair Curves activate
+        cap_mesh_obj = None
+        for imp in imported_objs:
+            if imp.type == 'MESH' and "hairpreviewcap" in imp.name.lower():
+                cap_mesh_obj = imp
+                imp.hide_render = True
+                imp.hide_viewport = True
+
+        # Find source scalp / head mesh to root curves onto
+        source_mesh_obj = cap_mesh_obj
+        target_sub = str(merged.get("targetSubNode") or "head").lower()
+        if source_mesh_obj is None:
+            for imp in imported_objs:
+                if imp.type == 'MESH' and (target_sub in imp.name.lower() or "body" in imp.name.lower()):
+                    source_mesh_obj = imp
+                    break
+        if source_mesh_obj is None:
+            source_mesh_obj = next((imp for imp in imported_objs if imp.type == 'MESH'), None)
+        if source_mesh_obj is None:
+            return
+
+        style = str(merged.get("style") or "short-layered")
+        strand_count = int(clamp(merged.get("strandCount", 12000), 500, 40000))
+        clump_strength = clamp(merged.get("clump", 0.82), 0.0, 1.0)
+        radius = clamp(merged.get("radius", 0.0006), 0.0001, 0.005)
+        seed = int(clamp(merged.get("seed", 42), 0, 999999))
+
+        rng = random.Random(seed)
+        mesh = source_mesh_obj.data
+        mesh.calc_loop_triangles()
+        all_z = [v.co.z for v in mesh.vertices]
+        if not all_z:
+            return
+        max_z, min_z = max(all_z), min(all_z)
+        crown_cut = max_z - max(0.06, (max_z - min_z) * (0.85 if cap_mesh_obj else 0.14))
+
+        tris = []
+        areas = []
+        for tri in mesh.loop_triangles:
+            v0 = mesh.vertices[tri.vertices[0]].co.copy()
+            v1 = mesh.vertices[tri.vertices[1]].co.copy()
+            v2 = mesh.vertices[tri.vertices[2]].co.copy()
+            if (v0.z + v1.z + v2.z) / 3.0 < crown_cut:
+                continue
+            n = tri.normal.normalized()
+            area = 0.5 * (v1 - v0).cross(v2 - v0).length
+            if area > 1e-9:
+                tris.append((v0, v1, v2, n))
+                areas.append(area)
+        if not tris:
+            return
+
+        total_area = sum(areas)
+        cdf = []
+        acc = 0.0
+        for a in areas:
+            acc += a / total_area
+            cdf.append(acc)
+
+        n_pts = 9 if style == "bob-bangs" else 7
+        strand_len_base = 0.14 if style == "bob-bangs" else 0.065 if style == "short-layered" else 0.24
+        positions: list[float] = []
+        radii: list[float] = []
+        sizes = [n_pts] * strand_count
+        for _ in range(strand_count):
+            ti = min(len(tris) - 1, bisect.bisect_left(cdf, rng.random()))
+            v0, v1, v2, n = tris[ti]
+            u, v_b = rng.random(), rng.random()
+            if u + v_b > 1.0:
+                u, v_b = 1.0 - u, 1.0 - v_b
+            cur = v0 + (v1 - v0) * u + (v2 - v0) * v_b
+            slen = strand_len_base * rng.uniform(0.75, 1.18)
+            step = slen / (n_pts - 1)
+            for s in range(n_pts):
+                t = s / (n_pts - 1)
+                if s > 0:
+                    arch = max(0.0, 1.0 - t * 2.4)
+                    dir_v = (n * (0.28 * arch) + Vector((0.0, 0.0, -0.95))).normalized()
+                    cur = cur + dir_v * step
+                positions.extend((cur.x, cur.y, cur.z))
+                radii.append(radius * (1.0 - 0.80 * (t ** 1.25)))
+
+        # O(N) spatial hash clumping for cohesive sculpted hair locks
+        if clump_strength > 0.01:
+            cell = 0.015
+            stride = n_pts * 3
+            csum: dict[tuple[int, int, int], list[float]] = {}
+            ccnt: dict[tuple[int, int, int], int] = {}
+            keys = []
+            for i in range(strand_count):
+                b = i * stride
+                k = (int(math.floor(positions[b] / cell)), int(math.floor(positions[b + 1] / cell)), int(math.floor(positions[b + 2] / cell)))
+                keys.append(k)
+                if k not in csum:
+                    csum[k] = [0.0] * stride
+                    ccnt[k] = 0
+                acc_v = csum[k]
+                for j in range(stride):
+                    acc_v[j] += positions[b + j]
+                ccnt[k] += 1
+            cavg = {k: [v / ccnt[k] for v in vec] for k, vec in csum.items()}
+            for i in range(strand_count):
+                if (i % 23) == 0:
+                    continue
+                b = i * stride
+                avg = cavg[keys[i]]
+                for s in range(1, n_pts):
+                    t = s / (n_pts - 1)
+                    w = clump_strength * (t ** 1.05)
+                    off = s * 3
+                    positions[b + off] += (avg[off] - positions[b + off]) * w
+                    positions[b + off + 1] += (avg[off + 1] - positions[b + off + 1]) * w
+                    positions[b + off + 2] += (avg[off + 2] - positions[b + off + 2]) * w
+
+        cdata = bpy.data.hair_curves.new(name=f"{oid}_HairCurves")
+        cdata.add_curves(sizes)
+        cdata.points.foreach_set("position", positions)
+        if "radius" not in cdata.attributes:
+            cdata.attributes.new("radius", "FLOAT", "POINT")
+        cdata.attributes["radius"].data.foreach_set("value", radii)
+        hair_obj = bpy.data.objects.new(name=f"{oid}_HairCurves", object_data=cdata)
+        bpy.context.collection.objects.link(hair_obj)
+        hair_obj.parent = source_mesh_obj
+
+        # Principled Hair BSDF (Chiang Melanin model)
+        hmat = bpy.data.materials.new(name=f"{oid}_HairBSDF")
+        if bpy.app.version < (5, 0, 0):
+            hmat.use_nodes = True
+        hnt = hmat.node_tree
+        hnt.nodes.clear()
+        hout = hnt.nodes.new("ShaderNodeOutputMaterial")
+        hb = hnt.nodes.new("ShaderNodeBsdfHairPrincipled")
+        hb.model = "CHIANG"
+        hb.parametrization = "MELANIN"
+        hb.inputs["Melanin"].default_value = clamp(merged.get("melanin", 0.95), 0.0, 1.0)
+        hb.inputs["Melanin Redness"].default_value = clamp(merged.get("melaninRedness", 0.16), 0.0, 1.0)
+        hb.inputs["Roughness"].default_value = clamp(merged.get("roughness", 0.25), 0.05, 1.0)
+        hb.inputs["Radial Roughness"].default_value = 0.40
+        hb.inputs["Coat"].default_value = clamp(merged.get("coat", 0.35), 0.0, 1.0)
+        hb.inputs["Random Color"].default_value = 0.22
+        hnt.links.new(hb.outputs["BSDF"], hout.inputs["Surface"])
+        hair_obj.data.materials.append(hmat)
+
+        ng_map = load_builtin_hair_node_groups()
+        noise_amt = clamp(merged.get("noise", 0.0015), 0.0, 0.02)
+        frizz_amt = clamp(merged.get("frizz", 0.0010), 0.0, 0.02)
+        if "Hair Curves Noise" in ng_map and noise_amt > 1e-5:
+            mn = hair_obj.modifiers.new("WaveNoise", "NODES")
+            mn.node_group = ng_map["Hair Curves Noise"]
+            set_gn_modifier_input(mn, "Input_3", 0.25)
+            set_gn_modifier_input(mn, "Input_14", noise_amt)
+            set_gn_modifier_input(mn, "Input_11", 16.0)
+            set_gn_modifier_input(mn, "Input_8", seed + 7)
+        if "Frizz Hair Curves" in ng_map and frizz_amt > 1e-5:
+            mf = hair_obj.modifiers.new("FlyawayFrizz", "NODES")
+            mf.node_group = ng_map["Frizz Hair Curves"]
+            set_gn_modifier_input(mf, "Input_3", 0.12)
+            set_gn_modifier_input(mf, "Input_11", frizz_amt)
+            set_gn_modifier_input(mf, "Input_2", 0.35)
+            set_gn_modifier_input(mf, "Input_8", seed + 11)
+    except Exception:
         pass
 
 
@@ -1049,6 +1405,8 @@ def build_scene_objects(
                                             set_bsdf_input(bsdf, ["Sheen Roughness"], clamp(mat_spec["sheenRoughness"], 0.0, 1.0))
                                         if mat_spec.get("sheenColor"):
                                             set_bsdf_input(bsdf, ["Sheen Tint"], hex_to_linear_rgba(mat_spec["sheenColor"], "#ffffff", 1.0))
+                if isinstance(spec.get("hairGroom"), dict) and spec["hairGroom"].get("enabled"):
+                    attach_hair_groom(oid, anchor, imported, spec["hairGroom"], workspace_root, scene_base_dir)
         else:
             mesh = create_primitive_mesh(oid, otype, geom)
             bobj = bpy.data.objects.new(name=oid, object_data=mesh)
@@ -1065,6 +1423,12 @@ def build_scene_objects(
                 image_src=img_src,
             )
             bobj.data.materials.append(mat)
+            if isinstance(mat_spec, dict) and (mat_spec.get("displacementMap") or mat_spec.get("subdivisionLevel")):
+                sub_lvl = int(clamp(mat_spec.get("subdivisionLevel", 2 if mat_spec.get("displacementMap") else 0), 0, 4))
+                if sub_lvl > 0:
+                    sub = bobj.modifiers.new(name="Pi3DSubdiv", type='SUBSURF')
+                    sub.levels = min(sub_lvl, 2)
+                    sub.render_levels = sub_lvl
             if isinstance(mat_spec, dict) and isinstance(mat_spec.get("fuzz"), dict) and mat_spec["fuzz"].get("enabled"):
                 attach_procedural_fuzz(bobj, mat_spec["fuzz"], mat)
             obj_map[oid] = bobj
