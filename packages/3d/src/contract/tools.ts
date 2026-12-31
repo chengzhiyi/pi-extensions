@@ -379,6 +379,77 @@ export function scene3dTools(): HostedToolDescriptor[] {
         },
       },
     },
+    {
+      name: 'scene3d_material_pack',
+      label: 'CC0 PBR & Base-Mesh Pack Cache',
+      description:
+        'List, check cache status, or download CC0 open-source 2K/4K PBR materials (Poly Haven / ambientCG, including True Displacement maps) and character base-mesh packs (MPFB2 / Blender Studio CC0) into the local on-demand cache (`~/.pi-3d/packs/`), with optional workspace copy for self-contained `.pi3d` scenes.',
+      action: 'material_pack',
+      readonly: false,
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['mode'],
+        properties: {
+          mode: {
+            type: 'string',
+            enum: ['list', 'status', 'sync'],
+            description: '`list` returns the curated CC0 catalog and local cache status; `status` inspects one `packRef`; `sync` downloads on demand to `~/.pi-3d/packs/` (offline-first cache hit) and optionally copies PBR maps into the workspace.',
+          },
+          packRef: {
+            type: 'string',
+            description: 'Canonical pack reference, e.g. `polyhaven:knitted_fleece@4k`, `ambientcg:Fabric087@2K-JPG`, `mpfb:v2.0.18`, or `blender-studio:human-base-meshes`.',
+          },
+          resolution: {
+            type: 'string',
+            description: 'Optional resolution override (e.g. `2k`, `4k`, `2K-JPG`, `4K-JPG`).',
+          },
+          offlineOnly: {
+            type: 'boolean',
+            description: 'When `true`, never perform network downloads (fail if not already cached locally).',
+          },
+          copyToWorkspaceDir: {
+            type: 'string',
+            description: 'Optional workspace-relative directory (e.g. `assets/materials/knitted-wool`) to copy cached PBR maps into and return a ready-to-use `Scene3DMaterial` object.',
+          },
+        },
+      },
+    },
+    {
+      name: 'scene3d_character_forge',
+      label: 'Open-Source 3D Character Forge',
+      description:
+        'Forge a style-neutral, quad-topology, rigged `.glb` character (canonical `pi3d-biped-v1` skeleton + ARKit core shape keys + layered volumetric garments + `.groom.json` for Blender 5.3 Hair Curves & Micro-Fuzz) using local open-source CC0 archetypes (`mpfb` parametric human, `stylized-base` Blender Studio CC0 meshes, or `custom-mesh`) via the host-verified Blender toolchain.',
+      action: 'character_forge',
+      readonly: false,
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['mode'],
+        properties: {
+          mode: {
+            type: 'string',
+            enum: ['status', 'forge', 'job_status', 'cancel'],
+            description: '`status` checks local Blender & cached character-engine packs; `forge` builds and exports `.glb` + `.groom.json`; `job_status` / `cancel` track or abort a running forge job.',
+          },
+          jobId: { type: 'string', description: 'Job ID for `job_status` or `cancel`.' },
+          outputPath: {
+            type: 'string',
+            description: 'Workspace-relative `.glb` output path (e.g. `assets/characters/hero.glb`).',
+          },
+          groomOutputPath: {
+            type: 'string',
+            description: 'Optional workspace-relative `.groom.json` output path (defaults to `<outputPath>.groom.json`).',
+          },
+          spec: {
+            type: 'object',
+            description:
+              'Style-neutral character spec: `{ archetype?: "mpfb"|"stylized-base"|"custom-mesh", customBasePath?, age?: "toddler"|"child"|"teen"|"young-adult"|"adult"|"senior"|0..1, gender?: "feminine"|"masculine"|"neutral"|0..1, ethnicity?: { eastAsian?, caucasian?, african? }, heightMeters?, headToBodyRatio?, stylization?, bodyBuild?, facialFeatures?, skin?, eyes?, hair?, garments?, accessories?, relaxedArmDropDeg?, shapeKeyPreset? }`.',
+          },
+          waitMs: { type: 'integer', minimum: 0, maximum: 25000, description: 'Optional milliseconds to wait before returning job status.' },
+        },
+      },
+    },
   ];
 }
 
@@ -417,7 +488,8 @@ export const SCENE3D_GUIDE_TEXT = `# @chengzhiyi/pi-3d Declarative Stage Guide
   - \`presets\` (optional): reusable pose/expression/camera presets applied via \`preset\` timeline tracks or Inspector one-click apply.
   - \`constraints\` (optional): \`lookAt\` (with yaw/pitch clamps), \`twoBoneIk\` (analytic 2-bone limb + contact pinning), and deterministic 60Hz \`spring\` secondary motion.
   - \`position\`, \`rotation\` (radians), \`scale\`: \`[x, y, z]\`
-  - \`material\`: \`{ color, metalness, roughness, clearcoat?, clearcoatRoughness?, emissive?, emissiveIntensity?, opacity?, wireframe?, map?, normalMap?, roughnessMap?, metalnessMap?, aoMap?, emissiveMap?, uvRepeat?, uvOffset?, sheen?, sheenRoughness?, sheenColor?, subsurface?, subsurfaceRadius?: [r,g,b], subsurfaceScale?, fuzz?: { enabled, density?, length?, thickness?, roughness?, clump?, color?, seed? }, transmission?, ior?, thickness?, envMapIntensity?, depthWrite?, alphaTest?, renderOrder?, blending?: "normal"|"additive" }\` (transparent materials default \`depthWrite: false\` automatically unless explicitly overridden; \`subsurface\` and procedural \`fuzz\` render with full optical realism in the optional local Blender Cycles/EEVEE backend)
+  - \`material\`: \`{ color, metalness, roughness, clearcoat?, clearcoatRoughness?, emissive?, emissiveIntensity?, opacity?, wireframe?, map?, normalMap?, roughnessMap?, metalnessMap?, aoMap?, emissiveMap?, displacementMap?, displacementScale?, displacementMidlevel?, subdivisionLevel?, materialPackRef?, uvRepeat?, uvOffset?, sheen?, sheenRoughness?, sheenColor?, subsurface?, subsurfaceRadius?: [r,g,b], subsurfaceScale?, fuzz?: { enabled, engine?: "hair-curves"|"particles", density?, length?, thickness?, roughness?, frizz?, clump?, color?, seed? }, transmission?, ior?, thickness?, envMapIntensity?, depthWrite?, alphaTest?, renderOrder?, blending?: "normal"|"additive" }\` (transparent materials default \`depthWrite: false\` automatically unless explicitly overridden; \`subsurface\`, true \`displacementMap\`, Hair-Curve \`fuzz\`, and object-level \`hairGroom\` render with full optical realism in the optional local Blender Cycles/EEVEE backend)
+  - \`hairGroom\` (optional on \`glb\` characters): \`{ enabled, style?: "bob-bangs"|"short-layered"|"long-straight"|"ponytail"|"curly-short"|"custom", melanin?, melaninRedness?, roughness?, coat?, strandCount?, clump?, frizz?, noise?, radius?, targetSubNode?, groomPath?, seed? }\` — drives Blender 5.3 native Hair Curves + Principled Hair BSDF (Chiang Melanin) in offline renders while keeping WebGL2 previews fast.
 - \`timeline\`: \`{ duration, fps, loop, cameraPathMode?: "linear"|"catmullRom", tracks, ambientMotions, clipTracks?, events?, beats?, audioRef? }\`
   - \`tracks\`: \`{ id, targetId: "<objId>"|"<objId>::<subNodeOrBone>"|"<objId>::<mesh>#<morph>"|"__camera__", property: "position"|"rotation"|"scale"|"opacity"|"morphWeight"|"preset"|"activeCamera"|"cameraPosition"|"cameraTarget"|"cameraFov"|"cameraRoll"|"cameraFocusDistance"|"cameraAperture", easing: "linear"|"easeIn"|"easeOut"|"easeInOut"|"step"|"bezier", bezier?: [x1,y1,x2,y2], muted?, locked?, keyframes: [{ time, value, easing?, bezier? }] }\`
   - \`ambientMotions\`: \`{ id, targetId, kind: "float"|"spin"|"orbit"|"pulse"|"breathe"|"autoBlink", speed?, amplitude?, axis?, seed?, interval?, blinkDuration?, morphName? }\`
@@ -431,11 +503,13 @@ export const SCENE3D_GUIDE_TEXT = `# @chengzhiyi/pi-3d Declarative Stage Guide
 - Always call \`scene3d_read\` before patching an existing stage so you know which \`camera\` or \`objects\` are locked or manually adjusted by the user.
 - \`scene3d_patch\` NEVER silently overwrites locked or human-modified objects/camera; conflicting changes are queued as a reviewable candidate in the 3D Stage panel.
 
-## 4. Spatial QA, Optional Offline Blender Rendering & Exporting to @chengzhiyi/pi-video (OpenFilm)
-1. Call \`scene3d_inspect_world\` to deterministically verify zero missing assets, zero truncation warnings, clean ground contact (\`contactPairs\`), transparent \`depthWrite\` safety, and 16:9 / 9:16 safe-zone framing (\`safeZoneNodes\`).
-2. Call \`scene3d_look\` for deterministic visual/structural inspection and scene diffs (defaults to fast \`three-webgl2\`; pass \`backend: "blender-cycles"\` or \`"blender-eevee"\` when local Blender >= 4.2 is installed).
-3. Call \`scene3d_render\` (\`mode: "status"|"frame"|"sequence"|"job_status"|"cancel"\`) to check local Blender availability or render cinema-grade offline PNG frames / H.264 MP4 clips (with AgX color management, physical DoF, GI, SSS, procedural fuzz, Apple Metal/CUDA/HIP/CPU + OpenImageDenoise, resume & cancel support).
-4. Call \`scene3d_video_handoff\` to get BOTH:
+## 4. Spatial QA, Open-Source Character/Material Forging, Optional Offline Blender Rendering & Exporting to @chengzhiyi/pi-video (OpenFilm)
+1. Call \`scene3d_material_pack\` (\`mode: "list"|"status"|"sync"\`) to cache CC0 4K PBR packs (Poly Haven / ambientCG) or character base-mesh packs (\`mpfb:v2.0.18\`, \`blender-studio:human-base-meshes\`) in \`~/.pi-3d/packs/\` and optionally copy textures into your workspace.
+2. Call \`scene3d_character_forge\` (\`mode: "status"|"forge"|"job_status"|"cancel"\`) to forge quad-topology, canonically rigged (\`pi3d-biped-v1\`) + ARKit blendshape \`.glb\` characters with \`.groom.json\` Hair Curves metadata—never assemble realistic/stylized human figures out of raw spheres and cylinders.
+3. Call \`scene3d_inspect_world\` to deterministically verify zero missing assets, zero truncation warnings, clean ground contact (\`contactPairs\`), transparent \`depthWrite\` safety, and 16:9 / 9:16 safe-zone framing (\`safeZoneNodes\`).
+4. Call \`scene3d_look\` for deterministic visual/structural inspection and scene diffs (defaults to fast \`three-webgl2\`; pass \`backend: "blender-cycles"\` or \`"blender-eevee"\` when local Blender >= 4.2 is installed).
+5. Call \`scene3d_render\` (\`mode: "status"|"frame"|"sequence"|"job_status"|"cancel"\`) to check local Blender availability or render cinema-grade offline PNG frames / H.264 MP4 clips (with AgX color management, physical DoF, GI, SSS, True Displacement, Hair Curves & Micro-Fuzz, Apple Metal/CUDA/HIP/CPU + OpenImageDenoise, resume & cancel support).
+6. Call \`scene3d_video_handoff\` to get BOTH:
    - An offline OpenFilm \`window.film\` HTML scene (\`filmSceneHtml\`) powered directly by \`stage-engine.js\` (\`waitReady()\` + \`renderDeterministicFrame()\`), requiring zero manual browser Export clicks and honoring \`humanEdits\`.
    - Or exported workspace \`scenes/<slug>.mp4\` / \`.png\` clips (from either WebGL2 export or \`scene3d_render\`).
-5. Call \`video_open\`, wire the scene HTML or exported clip in \`film.html\`, add narration/captions, and run \`video_render\`.`;
+7. Call \`video_open\`, wire the scene HTML or exported clip in \`film.html\`, add narration/captions, and run \`video_render\`.`;

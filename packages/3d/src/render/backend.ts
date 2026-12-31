@@ -73,6 +73,14 @@ export interface ExportBlendRequest {
   waitMs?: number;
 }
 
+export interface ForgeCharacterRequest {
+  spec: Record<string, unknown>;
+  outputPath: string;
+  groomOutputPath?: string;
+  previewOutputPath?: string;
+  waitMs?: number;
+}
+
 export type OfflineJobState = 'queued' | 'running' | 'done' | 'failed' | 'cancelled' | 'timed_out';
 
 export interface OfflineRenderJobView {
@@ -97,6 +105,7 @@ export interface RenderBackend {
   startFrameJob?(req: RenderFrameRequest): Promise<OfflineRenderJobView>;
   startSequenceJob?(req: RenderSequenceRequest): Promise<OfflineRenderJobView>;
   startExportBlendJob?(req: ExportBlendRequest): Promise<OfflineRenderJobView>;
+  startForgeCharacterJob?(req: ForgeCharacterRequest): Promise<OfflineRenderJobView>;
   getJobStatus?(jobId: string, waitMs?: number): Promise<OfflineRenderJobView>;
   cancelJob?(jobId: string): Promise<OfflineRenderJobView>;
 }
@@ -489,6 +498,23 @@ export class BlenderHostedBackend implements RenderBackend {
         ...(sceneBaseDir && sceneBaseDir !== '.' ? { sceneBaseDir } : {}),
       },
       waitMs: req.waitMs ?? 15_000,
+    })) as HostJobViewResponse;
+    return this.mapJobView(view);
+  }
+
+  async startForgeCharacterJob(req: ForgeCharacterRequest): Promise<OfflineRenderJobView> {
+    const specPath = `scenes/_pi3d_forge_spec_${randomUUID().slice(0, 8)}.json`;
+    const saved = await this.deps.io.saveJson(specPath, req.spec, null, this.deps.guard ?? (() => {}));
+    const view = (await this.deps.broker.call('jobs.start', {
+      command: 'forge_character',
+      folder: '.',
+      args: {
+        spec: saved.path,
+        output: req.outputPath,
+        ...(req.groomOutputPath ? { groomOutput: req.groomOutputPath } : {}),
+        ...(req.previewOutputPath ? { previewOutput: req.previewOutputPath } : {}),
+      },
+      waitMs: req.waitMs ?? 25_000,
     })) as HostJobViewResponse;
     return this.mapJobView(view);
   }
