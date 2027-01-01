@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "keyword": "pi-webapp-plugin",
   "registry": "https://registry.npmjs.org",
-  "generatedAt": "2026-12-30T04:11:27.166Z",
+  "generatedAt": "2027-01-01T14:12:14.108Z",
   "total": 7,
   "plugins": [
     {
@@ -50,7 +50,7 @@
         "zh": "基于 Three.js 的本地 Web 3D 交互舞台：空白画布自由共创，支持拖入 .glb/.obj/.stl 模型、播放模型内置动画、子部件独立操控与点击交互（如开关车门），人机锁定防覆盖，一键导出高清 PNG 或 MP4 视频对接 pi-video。",
         "en": "Local Web 3D interactive stage powered by Three.js: blank canvas creation, drag-and-drop .glb/.obj/.stl import, embedded GLB animations, sub-part controls, click-to-toggle interactions (e.g. opening doors), human-priority locks, and HD PNG / MP4 video export for pi-video."
       },
-      "version": "0.1.18",
+      "version": "0.1.19",
       "hostRange": ">=0.1.0",
       "official": true,
       "category": "media3d",
@@ -67,8 +67,8 @@
         "jobs"
       ],
       "author": "chengzhiyi",
-      "updatedAt": "2026-12-29T11:35:47.831Z",
-      "monthlyDownloads": 3913,
+      "updatedAt": "2027-01-01T12:44:45.346Z",
+      "monthlyDownloads": 4291,
       "keywords": [
         "pi-webapp-plugin",
         "pi-webapp",
