@@ -23,7 +23,7 @@ export interface CompanionHostBridge {
   desktopOverlayShow(options?: { width?: number; height?: number }): Promise<unknown>;
   desktopOverlayHide(): Promise<unknown>;
   desktopOverlayIgnoreMouse(ignore: boolean): void;
-  desktopOverlayMoveBy(dx: number, dy: number): void;
+  desktopOverlayMoveBy(dx: number, dy: number): Promise<unknown>;
   desktopOverlaySetBounds(bounds: { x?: number; y?: number; width?: number; height?: number }): void;
   desktopOverlayFocusMain(): void;
 }
@@ -86,8 +86,8 @@ export const hostBridge: CompanionHostBridge = {
   desktopOverlayIgnoreMouse(ignore: boolean): void {
     void this.hostCall("desktopOverlayIgnoreMouse", { ignore }).catch(() => {});
   },
-  desktopOverlayMoveBy(dx: number, dy: number): void {
-    void this.hostCall("desktopOverlayMoveBy", { dx, dy }).catch(() => {});
+  desktopOverlayMoveBy(dx: number, dy: number): Promise<unknown> {
+    return this.hostCall("desktopOverlayMoveBy", { dx, dy }).catch(() => null);
   },
   desktopOverlaySetBounds(bounds: { x?: number; y?: number; width?: number; height?: number }): void {
     void this.hostCall("desktopOverlaySetBounds", bounds).catch(() => {});
