@@ -17,6 +17,7 @@ import {
 import { resolveAvatarBones } from "../src/frame/bone-resolver.ts";
 import { PcmRingBuffer, StreamingClauseSplitter } from "../src/frame/clause-splitter.ts";
 import { classifyWorkEmotion, EmotionDirector } from "../src/frame/emotion-director.ts";
+import { createOverlayDragController } from "../src/frame/overlay-drag.ts";
 import { evaluateProceduralPose } from "../src/frame/pose-library.ts";
 import { describeVoiceReadiness, formatAvatarLabel } from "../src/frame/ui-helpers.ts";
 import { classifyVoiceErrorCaption } from "../src/frame/voice-controller.ts";
@@ -450,7 +451,65 @@ test("overlay size dimensions and CSS protect speech bubble tail and dock bounds
   assert.doesNotMatch(captionBlock, /overflow\s*:\s*hidden/, "outer .overlay-caption must not clip ::after tail");
   assert.doesNotMatch(css, /word-break\s*:\s*keep-all/, "keep-all causes awkward CJK/number line breaks");
   assert.match(css, /\.overlay-caption-text\s*\{[^}]*-webkit-line-clamp\s*:\s*3/s);
+  assert.match(css, /\.overlay-canvas\s*\{[^}]*touch-action\s*:\s*none/s);
   assert.match(css, /prefers-reduced-motion:\s*reduce/);
+});
+
+test("createOverlayDragController supports touch drags inside web iframes without screenX reliance and preserves desktop mouse screen drags", async () => {
+  // 1. Web iframe touch drag: uses iframe-local clientX/clientY serialized per frame (immune to iOS Safari screenX bugs)
+  const webMoves = [];
+  let pendingFrame = null;
+  let started = 0;
+  let ended = 0;
+  const webDrag = createOverlayDragController({
+    isDesktopWindow: () => false,
+    moveBy: async (dx, dy) => { webMoves.push([dx, dy]); },
+    scheduleAfterMove: (cb) => { pendingFrame = cb; },
+    onDragStart: () => { started += 1; },
+    onDragEnd: () => { ended += 1; },
+  });
+
+  // Ignore non-primary touch pointer
+  assert.equal(webDrag.start({ pointerId: 9, pointerType: "touch", button: 0, isPrimary: false, clientX: 50, clientY: 60, screenX: 0, screenY: 0 }), false);
+  // Start primary touch (screenX intentionally broken/0 as can occur in mobile Safari iframes)
+  assert.equal(webDrag.start({ pointerId: 1, pointerType: "touch", button: 0, isPrimary: true, clientX: 50, clientY: 60, screenX: 0, screenY: 0 }), true);
+  // Small finger jitter below 8px threshold stays a tap
+  assert.deepEqual(webDrag.move({ pointerId: 1, clientX: 54, clientY: 63, screenX: 0, screenY: 0 }), { handled: true, moved: false });
+  assert.equal(webMoves.length, 0);
+
+  // Move finger by (-20, -30) -> triggers drag & moveBy
+  assert.deepEqual(webDrag.move({ pointerId: 1, clientX: 30, clientY: 30, screenX: 0, screenY: 0 }), { handled: true, moved: true });
+  assert.equal(started, 1);
+  assert.deepEqual(webMoves, [[-20, -30]]);
+
+  // Intermediate pointermove while previous host move is still committing must NOT double-count
+  webDrag.move({ pointerId: 1, clientX: 25, clientY: 25, screenX: 0, screenY: 0 });
+  assert.equal(webMoves.length, 1);
+
+  // Once host commits move and paint frame completes, iframe origin shifted so finger at new offset yields next clean delta
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(typeof pendingFrame, "function");
+  pendingFrame?.();
+  pendingFrame = null;
+  webDrag.move({ pointerId: 1, clientX: 35, clientY: 45, screenX: 0, screenY: 0 });
+  assert.deepEqual(webMoves, [[-20, -30], [-15, -15]]);
+
+  const endTouch = webDrag.end(1, false);
+  assert.deepEqual(endTouch, { handled: true, moved: true, cancelled: false, pointerType: "touch" });
+  assert.equal(ended, 1);
+
+  // 2. Desktop mouse drag: uses synchronous screenX/screenY deltas
+  const desktopMoves = [];
+  const mouseDrag = createOverlayDragController({
+    isDesktopWindow: () => true,
+    moveBy: (dx, dy) => { desktopMoves.push([dx, dy]); },
+  });
+  assert.equal(mouseDrag.start({ pointerId: 2, pointerType: "mouse", button: 2, isPrimary: true, clientX: 10, clientY: 10, screenX: 500, screenY: 500 }), false);
+  assert.equal(mouseDrag.start({ pointerId: 2, pointerType: "mouse", button: 0, isPrimary: true, clientX: 10, clientY: 10, screenX: 500, screenY: 500 }), true);
+  mouseDrag.move({ pointerId: 2, clientX: 10, clientY: 10, screenX: 512, screenY: 506 });
+  mouseDrag.move({ pointerId: 2, clientX: 10, clientY: 10, screenX: 520, screenY: 510 });
+  assert.deepEqual(desktopMoves, [[12, 6], [8, 4]]);
+  assert.deepEqual(mouseDrag.end(2, false), { handled: true, moved: true, cancelled: false, pointerType: "mouse" });
 });
 
 test("dist/resources.json matches every controlled asset byte size and SHA-256 with zero inline script", async () => {

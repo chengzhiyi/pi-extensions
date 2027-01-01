@@ -10,6 +10,7 @@ import { createIndexedDbAvatarCache } from "./avatar-cache.ts";
 import { CompanionAvatarEngine } from "./avatar-engine.ts";
 import { EmotionDirector } from "./emotion-director.ts";
 import { hostBridge } from "./host.ts";
+import { createOverlayDragController } from "./overlay-drag.ts";
 import { base64ToArrayBuffer, createAvatarStartupLoader, type BootstrapPayload } from "./startup-loader.ts";
 import { describeVoiceReadiness, formatAvatarLabel } from "./ui-helpers.ts";
 import { CompanionVoiceController, type VoiceTelemetry } from "./voice-controller.ts";
@@ -332,6 +333,8 @@ async function bootstrap(): Promise<void> {
     const popover = document.createElement("div");
     popover.className = "overlay-popover";
     popoverEl = popover;
+    popover.addEventListener("pointerdown", (e) => e.stopPropagation());
+    popover.addEventListener("pointerup", (e) => e.stopPropagation());
     popover.addEventListener("mousedown", (e) => e.stopPropagation());
     popover.addEventListener("mouseup", (e) => e.stopPropagation());
     popover.addEventListener("click", (e) => e.stopPropagation());
@@ -393,6 +396,8 @@ async function bootstrap(): Promise<void> {
     const dock = document.createElement("div");
     dock.className = "overlay-dock";
     dockEl = dock;
+    dock.addEventListener("pointerdown", (e) => e.stopPropagation());
+    dock.addEventListener("pointerup", (e) => e.stopPropagation());
 
     micBtn = document.createElement("button");
     micBtn.type = "button";
@@ -465,22 +470,21 @@ async function bootstrap(): Promise<void> {
       if (e.key === "Escape" && popoverOpen) setPopoverOpen(false);
     });
 
-    const moveOverlayBy = (dx: number, dy: number) => {
-      if (desktopOverlay?.moveBy) desktopOverlay.moveBy(dx, dy);
-      else if (hostBridge.connected) hostBridge.desktopOverlayMoveBy(dx, dy);
+    const moveOverlayBy = (dx: number, dy: number): Promise<unknown> | void => {
+      if (desktopOverlay?.moveBy) {
+        desktopOverlay.moveBy(dx, dy);
+        return;
+      }
+      if (hostBridge.connected) return hostBridge.desktopOverlayMoveBy(dx, dy);
     };
 
-    // Smart hit-testing: tight silhouette click-through + zero-chrome hover reveal + click / dblclick / drag physics
+    // Smart hit-testing: tight silhouette click-through + zero-chrome hover reveal + unified pointer/touch drag physics
     let ignoreMouse = false;
-    let pointerDown = false;
-    let moved = false;
-    let dragX = 0;
-    let dragY = 0;
-    let downX = 0;
-    let downY = 0;
     let singleTapTimer: ReturnType<typeof setTimeout> | null = null;
+    let dockPinTimer: ReturnType<typeof setTimeout> | null = null;
     let lastTapMs = 0;
     let hoveredInside = false;
+    let dockOpenAtDown = false;
 
     const updateDockOpen = (inside: boolean) => {
       hoveredInside = inside;
@@ -488,6 +492,34 @@ async function bootstrap(): Promise<void> {
       shell.classList.toggle("dock-open", open);
       emotions.setHovered(inside);
     };
+
+    const pinDock = (durationMs: number) => {
+      dockPinnedUntil = Date.now() + durationMs;
+      updateDockOpen(hoveredInside);
+      if (dockPinTimer) clearTimeout(dockPinTimer);
+      dockPinTimer = setTimeout(() => {
+        dockPinTimer = null;
+        if (!hoveredInside && !popoverOpen && Date.now() >= dockPinnedUntil) {
+          updateDockOpen(false);
+        }
+      }, durationMs + 60);
+    };
+
+    const drag = createOverlayDragController({
+      isDesktopWindow: () => Boolean(desktopOverlay?.moveBy),
+      moveBy: moveOverlayBy,
+      onDragStart: () => {
+        canvas.classList.add("dragging");
+        emotions.setDragging(true);
+      },
+      onDragVelocity: (dx, dy) => {
+        engine.setDragVelocity(dx, dy);
+      },
+      onDragEnd: () => {
+        emotions.setDragging(false);
+        engine.triggerImpulse("land");
+      },
+    });
 
     const hitTestPoint = (clientX: number, clientY: number): boolean => {
       if (popoverOpen && popoverEl) {
@@ -520,7 +552,7 @@ async function bootstrap(): Promise<void> {
     };
 
     shell.addEventListener("mouseleave", () => {
-      if (!pointerDown && !popoverOpen) {
+      if (!drag.isActive() && !popoverOpen) {
         updateDockOpen(false);
         if (!ignoreMouse) {
           ignoreMouse = true;
@@ -531,11 +563,7 @@ async function bootstrap(): Promise<void> {
 
     shell.addEventListener("contextmenu", (e) => {
       e.preventDefault();
-      dockPinnedUntil = Date.now() + 4200;
-      updateDockOpen(true);
-      setTimeout(() => {
-        if (!hoveredInside && !popoverOpen && Date.now() >= dockPinnedUntil) updateDockOpen(false);
-      }, 4300);
+      pinDock(4200);
     });
 
     shell.addEventListener("wheel", (e) => {
@@ -544,26 +572,20 @@ async function bootstrap(): Promise<void> {
       stepOverlaySize(e.deltaY < 0 ? 1 : -1);
     }, { passive: false });
 
-    window.addEventListener("mousemove", (e) => {
+    canvas.addEventListener("touchmove", (e) => {
+      if (drag.isActive()) e.preventDefault();
+    }, { passive: false });
+
+    window.addEventListener("pointermove", (e) => {
       const w = window.innerWidth || initDims.width;
       const h = window.innerHeight || initDims.height;
       engine.setPointerLookAt((e.clientX / w) * 2 - 1, (e.clientY / h) * 2 - 1);
-      if (pointerDown) {
-        const dx = e.screenX - dragX;
-        const dy = e.screenY - dragY;
-        if (!moved && Math.hypot(e.screenX - downX, e.screenY - downY) >= 5) {
-          moved = true;
-          canvas.classList.add("dragging");
-          emotions.setDragging(true);
-        }
-        if (moved && (dx !== 0 || dy !== 0)) {
-          moveOverlayBy(dx, dy);
-          engine.setDragVelocity(dx, dy);
-          dragX = e.screenX;
-          dragY = e.screenY;
-        }
+      const dragMove = drag.move(e);
+      if (dragMove.handled) {
+        if (dragMove.moved && e.cancelable) e.preventDefault();
         return;
       }
+      if (e.pointerType !== "mouse") return;
       if (popoverOpen) {
         if (ignoreMouse) {
           ignoreMouse = false;
@@ -581,26 +603,20 @@ async function bootstrap(): Promise<void> {
       }
     });
 
-    canvas.addEventListener("mousedown", (e) => {
-      if (e.button !== 0) return;
-      pointerDown = true;
-      moved = false;
-      downX = e.screenX;
-      downY = e.screenY;
-      dragX = e.screenX;
-      dragY = e.screenY;
+    canvas.addEventListener("pointerdown", (e) => {
+      if (!drag.start(e)) return;
+      dockOpenAtDown = shell.classList.contains("dock-open");
+      try { canvas.setPointerCapture(e.pointerId); } catch {}
     });
 
-    window.addEventListener("mouseup", () => {
-      if (!pointerDown) return;
-      pointerDown = false;
+    const finishPointer = (e: PointerEvent, cancelled: boolean) => {
+      const result = drag.end(e.pointerId, cancelled);
+      if (!result.handled) return;
+      try {
+        if (canvas.hasPointerCapture?.(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+      } catch {}
       canvas.classList.remove("dragging");
-      if (moved) {
-        emotions.setDragging(false);
-        engine.triggerImpulse("land");
-        moved = false;
-        return;
-      }
+      if (result.moved || result.cancelled) return;
       if (popoverOpen) {
         setPopoverOpen(false);
         return;
@@ -612,6 +628,15 @@ async function bootstrap(): Promise<void> {
         engine.triggerImpulse("tap");
         lastTapMs = 0;
         return;
+      }
+      // On touchscreens (no hover), first tap reveals the control dock instead of unexpectedly starting a voice call.
+      if (result.pointerType !== "mouse" && !dockOpenAtDown && !voice.isActive) {
+        pinDock(5500);
+        engine.triggerImpulse("tap");
+        return;
+      }
+      if (result.pointerType !== "mouse") {
+        pinDock(5500);
       }
       if (isDesktopMode && now - lastTapMs < 280) {
         if (singleTapTimer) { clearTimeout(singleTapTimer); singleTapTimer = null; }
@@ -634,6 +659,12 @@ async function bootstrap(): Promise<void> {
           });
         }
       }, isDesktopMode ? 260 : 0);
+    };
+
+    window.addEventListener("pointerup", (e) => finishPointer(e, false));
+    window.addEventListener("pointercancel", (e) => finishPointer(e, true));
+    canvas.addEventListener("lostpointercapture", (e) => {
+      if (drag.isActive(e.pointerId)) finishPointer(e, true);
     });
   } else {
     // Minimal migration fallback (only seen if an older session still had a persisted workspace tab)
