@@ -579,9 +579,12 @@ export function collectReferencedWorkspaceAssets(doc: Scene3DDocument): Referenc
     }
     const m = obj.material;
     if (m) {
-      for (const slot of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'emissiveMap'] as const) {
+      for (const slot of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'emissiveMap', 'displacementMap'] as const) {
         if (m[slot]) add(m[slot], 'texture', `${obj.id}.material.${slot}`);
       }
+    }
+    if (obj.hairGroom?.groomPath) {
+      add(obj.hairGroom.groomPath, 'texture', `${obj.id}.hairGroom.groomPath`);
     }
   }
   return results;

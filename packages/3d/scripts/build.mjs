@@ -48,6 +48,7 @@ await cp('src/assets/icon.svg', 'dist/icon.svg');
 await cp('src/assets/artwork.svg', 'dist/artwork.svg');
 await cp('src/assets/presets', 'dist/presets', { recursive: true });
 await cp('src/render/blender-bridge.py', 'dist/blender-bridge.py');
+await cp('src/render/blender-forge.py', 'dist/blender-forge.py');
 
 await writeFile(
   'dist/frame.html',

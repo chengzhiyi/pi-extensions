@@ -15,9 +15,11 @@ Deterministic, style-neutral Blender (>= 4.2) offline rendering bridge for `.pi3
 
 import argparse
 import base64
+import bisect
 import json
 import math
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -28,6 +30,7 @@ from pathlib import Path
 import bmesh
 import bpy
 from mathutils import Euler, Matrix, Vector
+from mathutils.bvhtree import BVHTree
 
 
 # Basis conversion: Three.js / glTF Y-up -> Blender Z-up
@@ -175,6 +178,441 @@ def get_bsdf_input(bsdf, names: list[str]):
         if sock is not None:
             return sock
     return None
+
+
+def find_bsdf(mat: bpy.types.Material | None):
+    """Locale-safe Principled BSDF lookup (non-English Blender locales rename 'Principled BSDF')."""
+    if mat is None or not getattr(mat, "node_tree", None):
+        return None
+    return next((n for n in mat.node_tree.nodes if n.type == 'BSDF_PRINCIPLED'), None)
+
+
+def mix_rgba(nt, blend_type: str = "MIX", fac: float = 0.5, col_a=None, col_b=None, clamp_result: bool = True):
+    """Blender 4.2+/5.x safe RGBA ShaderNodeMix using explicit socket indices (0=Fac, 6=A, 7=B, out 2=Result)."""
+    n = nt.nodes.new("ShaderNodeMix")
+    n.data_type = "RGBA"
+    n.blend_type = blend_type
+    n.clamp_factor = True
+    n.clamp_result = clamp_result
+    n.inputs[0].default_value = fac
+    if col_a is not None:
+        n.inputs[6].default_value = col_a
+    if col_b is not None:
+        n.inputs[7].default_value = col_b
+    return n
+
+
+def strip_metal_unsafe_ao_nodes(mat: bpy.types.Material | None) -> int:
+    """
+    Neutralize ShaderNodeAmbientOcclusion nodes that trigger ~9-16x unnormalized radiance blowup
+    on Apple Silicon Cycles Metal GPUs (Blender 5.x). Replaces each AO node with its upstream Color
+    socket or constant RGB value so material albedo stays physically accurate.
+    """
+    if mat is None or not getattr(mat, "node_tree", None):
+        return 0
+    nt = mat.node_tree
+    removed = 0
+    for n in list(nt.nodes):
+        if n.type == 'AMBIENT_OCCLUSION':
+            col_in = n.inputs.get("Color")
+            src = col_in.links[0].from_socket if (col_in is not None and col_in.is_linked) else None
+            rgb = None
+            if src is None:
+                rgb = nt.nodes.new("ShaderNodeRGB")
+                rgb.outputs[0].default_value = tuple(col_in.default_value) if col_in is not None else (1.0, 1.0, 1.0, 1.0)
+            for out_s in n.outputs:
+                for lk in list(out_s.links):
+                    to_s = lk.to_socket
+                    nt.links.remove(lk)
+                    nt.links.new(src if src is not None else rgb.outputs[0], to_s)
+            nt.nodes.remove(n)
+            removed += 1
+    return removed
+
+
+def resolve_cached_pbr_pack_maps(pack_ref: str) -> dict[str, Path]:
+    """Resolve locally cached CC0 PBR map paths from ~/.pi-3d/packs (supports both pack.json and ambientCG native names)."""
+    if not isinstance(pack_ref, str) or ":" not in pack_ref:
+        return {}
+    source, rest = pack_ref.strip().split(":", 1)
+    if source not in ("polyhaven", "ambientcg"):
+        return {}
+    asset_id, resolution = (rest.split("@", 1) if "@" in rest else (rest, ""))
+    for seg in (source, asset_id, resolution):
+        if ".." in seg or "/" in seg or "\\" in seg or "\0" in seg:
+            return {}
+    res = resolution or ("2K-JPG" if source == "ambientcg" else "4k" if asset_id == "knitted_fleece" else "2k")
+    packs_root = Path(os.environ.get("PI3D_PACKS_DIR", "").strip() or (Path.home() / ".pi-3d" / "packs")).expanduser().resolve()
+    cand = (packs_root / "pbr" / source / asset_id / res).resolve()
+    try:
+        cand.relative_to(packs_root)
+    except ValueError:
+        return {}
+    if not cand.is_dir():
+        return {}
+
+    maps: dict[str, Path] = {}
+    manifest = cand / "pack.json"
+    if manifest.is_file():
+        try:
+            data = json.loads(manifest.read_text(encoding="utf-8"))
+            raw_maps = data.get("maps") or {}
+            for slot in ("color", "normal", "roughness", "displacement", "ao"):
+                entry = raw_maps.get(slot)
+                fname = entry.get("file") if isinstance(entry, dict) else entry
+                if isinstance(fname, str) and fname and "/" not in fname and "\\" not in fname and ".." not in fname:
+                    fp = cand / fname
+                    if fp.is_file():
+                        maps[slot] = fp
+        except Exception:
+            pass
+
+    # Fallback discovery for ambientCG (*_Color.jpg / *_NormalGL.jpg) or normalized filenames (color.jpg / normal.jpg)
+    for fp in sorted(cand.iterdir()):
+        if not fp.is_file() or fp.suffix.lower() not in (".jpg", ".jpeg", ".png", ".webp", ".exr", ".tif", ".tiff"):
+            continue
+        low = fp.name.lower()
+        if "color" not in maps and ("_color." in low or "_diffuse." in low or low.startswith("color.")):
+            maps["color"] = fp
+        elif "normal" not in maps and ("_normalgl." in low or "_nor_gl" in low or "_normal." in low or low.startswith("normal.")):
+            maps["normal"] = fp
+        elif "roughness" not in maps and ("_roughness." in low or "_rough" in low or low.startswith("roughness.")):
+            maps["roughness"] = fp
+        elif "displacement" not in maps and ("_displacement." in low or "_disp" in low or "_height." in low or low.startswith("displacement.")):
+            maps["displacement"] = fp
+        elif "ao" not in maps and ("_ambientocclusion." in low or "_ao." in low):
+            maps["ao"] = fp
+    return maps
+
+
+def apply_procedural_weave(
+    mat: bpy.types.Material,
+    bsdf,
+    out_node,
+    spec: dict,
+    workspace_root: Path,
+    scene_base_dir: Path | None,
+    temp_dir: Path,
+) -> bool:
+    """
+    Build style-neutral film-grade procedural 3D textile shaders verified on Blender 5.3 Cycles:
+    - `v-stitch-knit` / `ribbed-knit`: interlocking V-stitch chevron heightfield, heather melange,
+      crevice darkening, optional 4K normal blend, True Cycles Displacement, and soft brushed-wool sheen.
+    - `tartan-plaid`: multi-band woven warp/weft tartan stripes with diagonal cotton twill bump.
+    """
+    weave = spec.get("weave")
+    if not isinstance(weave, dict):
+        return False
+    pattern = str(weave.get("pattern") or "")
+    if pattern not in ("v-stitch-knit", "ribbed-knit", "tartan-plaid"):
+        return False
+
+    nt = mat.node_tree
+    base_rgba = hex_to_linear_rgba(spec.get("color"), "#345078", 1.0)
+    yarn_rgb = base_rgba[:3]
+
+    if pattern == "tartan-plaid":
+        light_rgba = hex_to_linear_rgba(weave.get("heatherColor"), "#d2c2b2", 1.0)
+        dark_rgba = hex_to_linear_rgba(weave.get("accentColor"), "#241a18", 1.0)
+        accent_rgba = hex_to_linear_rgba(weave.get("tertiaryColor"), "#8f3232", 1.0)
+        scale_u = clamp(weave.get("uStitches", 18.0), 2.0, 120.0)
+        scale_v = clamp(weave.get("vCourses", 18.0), 2.0, 120.0)
+
+        tc = nt.nodes.new("ShaderNodeTexCoord")
+        mp = nt.nodes.new("ShaderNodeMapping")
+        mp.inputs["Scale"].default_value = (scale_u, scale_u, scale_v)
+        nt.links.new(tc.outputs["Object" if weave.get("projection") == "cylindrical" else "UV"], mp.inputs["Vector"])
+
+        sep = nt.nodes.new("ShaderNodeSeparateXYZ")
+        nt.links.new(mp.outputs["Vector"], sep.inputs["Vector"])
+        if weave.get("projection") == "cylindrical":
+            add_xy = nt.nodes.new("ShaderNodeMath")
+            add_xy.operation = "ADD"
+            nt.links.new(sep.outputs["X"], add_xy.inputs[0])
+            mul_y = nt.nodes.new("ShaderNodeMath")
+            mul_y.operation = "MULTIPLY"
+            mul_y.inputs[1].default_value = 0.55
+            nt.links.new(sep.outputs["Y"], mul_y.inputs[0])
+            nt.links.new(mul_y.outputs["Value"], add_xy.inputs[1])
+            u_sock = add_xy.outputs["Value"]
+            v_sock = sep.outputs["Z"]
+        else:
+            u_sock = sep.outputs["X"]
+            v_sock = sep.outputs["Y"]
+
+        def stripe_band(val_sock, lo: float, hi: float):
+            fr = nt.nodes.new("ShaderNodeMath")
+            fr.operation = "FRACT"
+            nt.links.new(val_sock, fr.inputs[0])
+            s1 = nt.nodes.new("ShaderNodeMapRange")
+            s1.clamp = True
+            s1.inputs["From Min"].default_value = lo - 0.03
+            s1.inputs["From Max"].default_value = lo + 0.03
+            nt.links.new(fr.outputs["Value"], s1.inputs["Value"])
+            s2 = nt.nodes.new("ShaderNodeMapRange")
+            s2.clamp = True
+            s2.inputs["From Min"].default_value = hi - 0.03
+            s2.inputs["From Max"].default_value = hi + 0.03
+            s2.inputs["To Min"].default_value = 1.0
+            s2.inputs["To Max"].default_value = 0.0
+            nt.links.new(fr.outputs["Value"], s2.inputs["Value"])
+            prod = nt.nodes.new("ShaderNodeMath")
+            prod.operation = "MULTIPLY"
+            nt.links.new(s1.outputs["Result"], prod.inputs[0])
+            nt.links.new(s2.outputs["Result"], prod.inputs[1])
+            return prod.outputs["Value"]
+
+        def avg2(a, b, mult: float = 0.88):
+            ad = nt.nodes.new("ShaderNodeMath")
+            ad.operation = "ADD"
+            nt.links.new(a, ad.inputs[0])
+            nt.links.new(b, ad.inputs[1])
+            sc = nt.nodes.new("ShaderNodeMath")
+            sc.operation = "MULTIPLY"
+            sc.inputs[1].default_value = 0.5 * mult
+            nt.links.new(ad.outputs["Value"], sc.inputs[0])
+            return sc.outputs["Value"]
+
+        c_fac = avg2(stripe_band(u_sock, 0.15, 0.42), stripe_band(v_sock, 0.15, 0.42), 0.90)
+        d_fac = avg2(stripe_band(u_sock, 0.62, 0.78), stripe_band(v_sock, 0.62, 0.78), 0.88)
+        r_fac = avg2(stripe_band(u_sock, 0.86, 0.93), stripe_band(v_sock, 0.86, 0.93), 0.85)
+
+        m1 = mix_rgba(nt, "MIX", 0.0, base_rgba, light_rgba)
+        nt.links.new(c_fac, m1.inputs[0])
+        m2 = mix_rgba(nt, "MIX", 0.0, None, dark_rgba)
+        nt.links.new(d_fac, m2.inputs[0])
+        nt.links.new(m1.outputs[2], m2.inputs[6])
+        m3 = mix_rgba(nt, "MIX", 0.0, None, accent_rgba)
+        nt.links.new(r_fac, m3.inputs[0])
+        nt.links.new(m2.outputs[2], m3.inputs[6])
+        nt.links.new(m3.outputs[2], bsdf.inputs["Base Color"])
+
+        twill = nt.nodes.new("ShaderNodeTexWave")
+        twill.wave_type = "BANDS"
+        twill.bands_direction = "DIAGONAL"
+        twill.inputs["Scale"].default_value = 95.0
+        nt.links.new(mp.outputs["Vector"], twill.inputs["Vector"])
+        bump = nt.nodes.new("ShaderNodeBump")
+        bump.inputs["Strength"].default_value = 0.22
+        bump.inputs["Distance"].default_value = 0.001
+        nt.links.new(twill.outputs["Fac"], bump.inputs["Height"])
+        nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
+
+        set_bsdf_input(bsdf, ["Roughness"], clamp(spec.get("roughness", 0.88), 0.4, 1.0))
+        set_bsdf_input(bsdf, ["Specular IOR Level"], 0.14)
+        set_bsdf_input(bsdf, ["Sheen Weight", "Sheen"], clamp(spec.get("sheen", 0.45), 0.0, 1.0))
+        set_bsdf_input(bsdf, ["Sheen Roughness"], 0.60)
+        return True
+
+    # Interlocking 3D V-stitch knit & 2x2 ribbed knit
+    rib_mode = pattern == "ribbed-knit"
+    use_cyl = weave.get("projection") == "cylindrical"
+    u_stitches = clamp(weave.get("uStitches", 46.0 if rib_mode else 52.0), 4.0, 200.0)
+    v_courses = clamp(weave.get("vCourses", 48.0 if rib_mode else 84.0), 4.0, 200.0)
+    disp_scale = clamp(weave.get("displacementScale", spec.get("displacementScale", 0.0046)), 0.0, 0.05)
+
+    heather_rgba = (
+        hex_to_linear_rgba(weave.get("heatherColor"), "#6a7f9c", 1.0)
+        if weave.get("heatherColor")
+        else (min(1.0, yarn_rgb[0] * 1.45 + 0.05), min(1.0, yarn_rgb[1] * 1.42 + 0.05), min(1.0, yarn_rgb[2] * 1.45 + 0.05), 1.0)
+    )
+
+    if hasattr(mat, "displacement_method"):
+        try:
+            mat.displacement_method = "BOTH"
+        except Exception:
+            pass
+
+    tex_coord = nt.nodes.new("ShaderNodeTexCoord")
+    if use_cyl:
+        sep_o = nt.nodes.new("ShaderNodeSeparateXYZ")
+        nt.links.new(tex_coord.outputs["Object"], sep_o.inputs["Vector"])
+        atan = nt.nodes.new("ShaderNodeMath")
+        atan.operation = "ARCTAN2"
+        nt.links.new(sep_o.outputs["X"], atan.inputs[0])
+        nt.links.new(sep_o.outputs["Y"], atan.inputs[1])
+        u_norm = nt.nodes.new("ShaderNodeMath")
+        u_norm.operation = "MULTIPLY"
+        u_norm.inputs[1].default_value = 1.0 / (2.0 * math.pi)
+        nt.links.new(atan.outputs["Value"], u_norm.inputs[0])
+        u_in = u_norm.outputs["Value"]
+        v_in = sep_o.outputs["Z"]
+        uv_vec = tex_coord.outputs["Object"]
+    else:
+        sep = nt.nodes.new("ShaderNodeSeparateXYZ")
+        nt.links.new(tex_coord.outputs["UV"], sep.inputs["Vector"])
+        u_in = sep.outputs["X"]
+        v_in = sep.outputs["Y"]
+        uv_vec = tex_coord.outputs["UV"]
+
+    su = nt.nodes.new("ShaderNodeMath")
+    su.operation = "MULTIPLY"
+    su.inputs[1].default_value = u_stitches * (1.25 if rib_mode else 1.0)
+    nt.links.new(u_in, su.inputs[0])
+
+    sv = nt.nodes.new("ShaderNodeMath")
+    sv.operation = "MULTIPLY"
+    sv.inputs[1].default_value = v_courses
+    nt.links.new(v_in, sv.inputs[0])
+
+    su_frac = nt.nodes.new("ShaderNodeMath")
+    su_frac.operation = "FRACT"
+    nt.links.new(su.outputs["Value"], su_frac.inputs[0])
+    cx = nt.nodes.new("ShaderNodeMath")
+    cx.operation = "SUBTRACT"
+    cx.inputs[1].default_value = 0.5
+    nt.links.new(su_frac.outputs["Value"], cx.inputs[0])
+    abs_cx = nt.nodes.new("ShaderNodeMath")
+    abs_cx.operation = "ABSOLUTE"
+    nt.links.new(cx.outputs["Value"], abs_cx.inputs[0])
+
+    v_shift = nt.nodes.new("ShaderNodeMath")
+    v_shift.operation = "MULTIPLY"
+    v_shift.inputs[1].default_value = 1.45
+    nt.links.new(abs_cx.outputs["Value"], v_shift.inputs[0])
+    sv_chev = nt.nodes.new("ShaderNodeMath")
+    sv_chev.operation = "ADD"
+    nt.links.new(sv.outputs["Value"], sv_chev.inputs[0])
+    nt.links.new(v_shift.outputs["Value"], sv_chev.inputs[1])
+
+    arm_ang = nt.nodes.new("ShaderNodeMath")
+    arm_ang.operation = "MULTIPLY"
+    arm_ang.inputs[1].default_value = math.pi * 2.0
+    nt.links.new(abs_cx.outputs["Value"], arm_ang.inputs[0])
+    arm_sin = nt.nodes.new("ShaderNodeMath")
+    arm_sin.operation = "SINE"
+    nt.links.new(arm_ang.outputs["Value"], arm_sin.inputs[0])
+    arm_abs = nt.nodes.new("ShaderNodeMath")
+    arm_abs.operation = "ABSOLUTE"
+    nt.links.new(arm_sin.outputs["Value"], arm_abs.inputs[0])
+    arm_h = nt.nodes.new("ShaderNodeMath")
+    arm_h.operation = "POWER"
+    arm_h.inputs[1].default_value = 0.75
+    nt.links.new(arm_abs.outputs["Value"], arm_h.inputs[0])
+
+    chev_ang = nt.nodes.new("ShaderNodeMath")
+    chev_ang.operation = "MULTIPLY"
+    chev_ang.inputs[1].default_value = math.pi * 2.0
+    nt.links.new(sv_chev.outputs["Value"], chev_ang.inputs[0])
+    chev_cos = nt.nodes.new("ShaderNodeMath")
+    chev_cos.operation = "COSINE"
+    nt.links.new(chev_ang.outputs["Value"], chev_cos.inputs[0])
+    chev_h = nt.nodes.new("ShaderNodeMapRange")
+    chev_h.inputs["From Min"].default_value = -1.0
+    chev_h.inputs["From Max"].default_value = 1.0
+    chev_h.inputs["To Min"].default_value = 0.28
+    chev_h.inputs["To Max"].default_value = 1.0
+    nt.links.new(chev_cos.outputs["Value"], chev_h.inputs["Value"])
+
+    vstitch_h = nt.nodes.new("ShaderNodeMath")
+    vstitch_h.operation = "MULTIPLY"
+    nt.links.new(arm_h.outputs["Value"], vstitch_h.inputs[0])
+    nt.links.new(chev_h.outputs["Result"], vstitch_h.inputs[1])
+    height_out = vstitch_h.outputs["Value"]
+
+    if rib_mode:
+        rib_ang = nt.nodes.new("ShaderNodeMath")
+        rib_ang.operation = "MULTIPLY"
+        rib_ang.inputs[1].default_value = math.pi * 0.5
+        nt.links.new(su.outputs["Value"], rib_ang.inputs[0])
+        rib_cos = nt.nodes.new("ShaderNodeMath")
+        rib_cos.operation = "COSINE"
+        nt.links.new(rib_ang.outputs["Value"], rib_cos.inputs[0])
+        rib_map = nt.nodes.new("ShaderNodeMapRange")
+        rib_map.inputs["From Min"].default_value = -1.0
+        rib_map.inputs["From Max"].default_value = 1.0
+        rib_map.inputs["To Min"].default_value = 0.35
+        rib_map.inputs["To Max"].default_value = 1.0
+        nt.links.new(rib_cos.outputs["Value"], rib_map.inputs["Value"])
+        comb_rib = nt.nodes.new("ShaderNodeMath")
+        comb_rib.operation = "MULTIPLY"
+        nt.links.new(vstitch_h.outputs["Value"], comb_rib.inputs[0])
+        nt.links.new(rib_map.outputs["Result"], comb_rib.inputs[1])
+        height_out = comb_rib.outputs["Value"]
+
+    heather_noise = nt.nodes.new("ShaderNodeTexNoise")
+    heather_noise.inputs["Scale"].default_value = 195.0
+    heather_noise.inputs["Detail"].default_value = 10.0
+    heather_noise.inputs["Roughness"].default_value = 0.78
+    nt.links.new(uv_vec, heather_noise.inputs["Vector"])
+
+    mix_heather = mix_rgba(nt, "MIX", 0.5, base_rgba, heather_rgba)
+    nt.links.new(heather_noise.outputs["Fac"], mix_heather.inputs[0])
+
+    crevice_ao = nt.nodes.new("ShaderNodeMapRange")
+    crevice_ao.clamp = True
+    crevice_ao.inputs["From Min"].default_value = 0.05
+    crevice_ao.inputs["From Max"].default_value = 0.85
+    crevice_ao.inputs["To Min"].default_value = 0.45
+    crevice_ao.inputs["To Max"].default_value = 1.04
+    nt.links.new(height_out, crevice_ao.inputs["Value"])
+
+    comb_c = nt.nodes.new("ShaderNodeCombineColor")
+    nt.links.new(crevice_ao.outputs["Result"], comb_c.inputs["Red"])
+    nt.links.new(crevice_ao.outputs["Result"], comb_c.inputs["Green"])
+    nt.links.new(crevice_ao.outputs["Result"], comb_c.inputs["Blue"])
+
+    mix_crev = mix_rgba(nt, "MULTIPLY", 0.86, None, None)
+    nt.links.new(mix_heather.outputs[2], mix_crev.inputs[6])
+    nt.links.new(comb_c.outputs["Color"], mix_crev.inputs[7])
+    nt.links.new(mix_crev.outputs[2], bsdf.inputs["Base Color"])
+
+    bump_v = nt.nodes.new("ShaderNodeBump")
+    bump_v.inputs["Strength"].default_value = 0.52
+    bump_v.inputs["Distance"].default_value = 0.0032
+    nt.links.new(height_out, bump_v.inputs["Height"])
+
+    # Optional 4K knitted_fleece or workspace normal map blended underneath V-stitch height
+    fleece_img = None
+    if spec.get("normalMap"):
+        fleece_img = load_image_from_ref(spec["normalMap"], workspace_root, scene_base_dir, temp_dir, non_color=True)
+    if fleece_img is None:
+        pack_maps = resolve_cached_pbr_pack_maps(spec.get("materialPackRef") or "polyhaven:knitted_fleece@4k")
+        if "normal" in pack_maps:
+            try:
+                fleece_img = bpy.data.images.load(str(pack_maps["normal"]), check_existing=True)
+                fleece_img.colorspace_settings.name = "Non-Color"
+            except Exception:
+                fleece_img = None
+    if fleece_img is not None:
+        mapping_pbr = nt.nodes.new("ShaderNodeMapping")
+        mapping_pbr.inputs["Scale"].default_value = (12.0, 12.0, 12.0)
+        nt.links.new(uv_vec, mapping_pbr.inputs["Vector"])
+        tex_n = nt.nodes.new("ShaderNodeTexImage")
+        tex_n.image = fleece_img
+        if use_cyl:
+            tex_n.projection = "BOX"
+            tex_n.projection_blend = 0.25
+        nt.links.new(mapping_pbr.outputs["Vector"], tex_n.inputs["Vector"])
+        nmap = nt.nodes.new("ShaderNodeNormalMap")
+        nmap.inputs["Strength"].default_value = 0.48
+        nt.links.new(tex_n.outputs["Color"], nmap.inputs["Color"])
+        nt.links.new(nmap.outputs["Normal"], bump_v.inputs["Normal"])
+
+    nt.links.new(bump_v.outputs["Normal"], bsdf.inputs["Normal"])
+
+    if disp_scale > 1e-6:
+        disp = nt.nodes.new("ShaderNodeDisplacement")
+        disp.inputs["Midlevel"].default_value = 0.5
+        disp.inputs["Scale"].default_value = disp_scale
+        nt.links.new(height_out, disp.inputs["Height"])
+        nt.links.new(disp.outputs["Displacement"], out_node.inputs["Displacement"])
+
+    set_bsdf_input(bsdf, ["Roughness"], clamp(spec.get("roughness", 0.94), 0.5, 1.0))
+    set_bsdf_input(bsdf, ["Specular IOR Level"], 0.08)
+    set_bsdf_input(bsdf, ["Sheen Weight", "Sheen"], clamp(spec.get("sheen", 0.94), 0.0, 1.0))
+    set_bsdf_input(bsdf, ["Sheen Roughness"], clamp(spec.get("sheenRoughness", 0.60), 0.0, 1.0))
+    set_bsdf_input(
+        bsdf,
+        ["Sheen Tint"],
+        (
+            min(1.0, yarn_rgb[0] * 1.45 + 0.14),
+            min(1.0, yarn_rgb[1] * 1.42 + 0.12),
+            min(1.0, yarn_rgb[2] * 1.45 + 0.12),
+            1.0,
+        ),
+    )
+    return True
 
 
 def load_image_from_ref(ref: str, workspace_root: Path, scene_base_dir: Path | None, temp_dir: Path, non_color: bool = False):
@@ -334,11 +772,24 @@ def build_pbr_material(
         nt.links.new(tc.outputs["UV"], mp.inputs["Vector"])
         mapping_out = mp.outputs["Vector"]
 
-    def attach_tex(ref_key: str, target_names: list[str], non_color: bool = False, y_pos: int = 0, is_normal: bool = False):
+    # Procedural 3D textile weave (interlocking V-stitch knit, 2x2 ribbed knit, tartan plaid)
+    if isinstance(spec.get("weave"), dict):
+        if apply_procedural_weave(mat, bsdf, out_node, spec, workspace_root, scene_base_dir, temp_dir):
+            return mat
+
+    # Optional cached CC0 materialPackRef fallback when explicit map paths are omitted
+    pack_maps = resolve_cached_pbr_pack_maps(spec.get("materialPackRef") or "")
+
+    def attach_tex(ref_key: str, target_names: list[str], non_color: bool = False, y_pos: int = 0, is_normal: bool = False, pack_slot: str | None = None):
         src = spec.get(ref_key)
-        if not src:
-            return
-        img = load_image_from_ref(src, workspace_root, scene_base_dir, temp_dir, non_color=non_color)
+        img = load_image_from_ref(src, workspace_root, scene_base_dir, temp_dir, non_color=non_color) if src else None
+        if img is None and pack_slot and pack_slot in pack_maps:
+            try:
+                img = bpy.data.images.load(str(pack_maps[pack_slot]), check_existing=True)
+                if non_color:
+                    img.colorspace_settings.name = 'Non-Color'
+            except Exception:
+                img = None
         if img is None:
             return
         tex = nt.nodes.new("ShaderNodeTexImage")
@@ -357,18 +808,193 @@ def build_pbr_material(
         else:
             nt.links.new(tex.outputs["Color"], sock)
 
-    attach_tex("map", ["Base Color"], non_color=False, y_pos=260)
-    attach_tex("roughnessMap", ["Roughness"], non_color=True, y_pos=20)
+    attach_tex("map", ["Base Color"], non_color=False, y_pos=260, pack_slot="color")
+    attach_tex("roughnessMap", ["Roughness"], non_color=True, y_pos=20, pack_slot="roughness")
     attach_tex("metalnessMap", ["Metallic"], non_color=True, y_pos=-200)
-    attach_tex("normalMap", ["Normal"], non_color=True, y_pos=-420, is_normal=True)
+    attach_tex("normalMap", ["Normal"], non_color=True, y_pos=-420, is_normal=True, pack_slot="normal")
     attach_tex("emissiveMap", ["Emission Color", "Emission"], non_color=False, y_pos=-640)
+
+    # True geometric Displacement (4K PBR height map -> Cycles/EEVEE Displacement output)
+    disp_src = spec.get("displacementMap")
+    disp_img = load_image_from_ref(disp_src, workspace_root, scene_base_dir, temp_dir, non_color=True) if disp_src else None
+    if disp_img is None and "displacement" in pack_maps and spec.get("displacementScale", 0.0) > 0.0:
+        try:
+            disp_img = bpy.data.images.load(str(pack_maps["displacement"]), check_existing=True)
+            disp_img.colorspace_settings.name = 'Non-Color'
+        except Exception:
+            disp_img = None
+    if disp_img is not None:
+        if hasattr(mat, "displacement_method"):
+            try:
+                mat.displacement_method = 'BOTH'
+            except Exception:
+                pass
+        tex_d = nt.nodes.new("ShaderNodeTexImage")
+        tex_d.location = (-260, -860)
+        tex_d.image = disp_img
+        if mapping_out is not None:
+            nt.links.new(mapping_out, tex_d.inputs["Vector"])
+        disp_node = nt.nodes.new("ShaderNodeDisplacement")
+        disp_node.location = (180, -860)
+        disp_node.inputs["Scale"].default_value = clamp(spec.get("displacementScale", 0.008), 0.0, 0.25)
+        disp_node.inputs["Midlevel"].default_value = clamp(spec.get("displacementMidlevel", 0.5), 0.0, 1.0)
+        nt.links.new(tex_d.outputs["Color"], disp_node.inputs["Height"])
+        nt.links.new(disp_node.outputs["Displacement"], out_node.inputs["Displacement"])
 
     return mat
 
 
+_HAIR_GN_CACHE: dict[str, bpy.types.NodeTree] | None = None
+
+
+def load_builtin_hair_node_groups() -> dict[str, bpy.types.NodeTree]:
+    """Load Blender 4.2+/5.x built-in Hair Curves Geometry Nodes assets on demand."""
+    global _HAIR_GN_CACHE
+    if _HAIR_GN_CACHE is not None:
+        return _HAIR_GN_CACHE
+    loaded: dict[str, bpy.types.NodeTree] = {}
+    try:
+        hair_blend = Path(bpy.utils.resource_path("LOCAL")) / "datafiles" / "assets" / "nodes" / "procedural_hair_node_assets.blend"
+        if hair_blend.is_file():
+            wanted = ["Frizz Hair Curves", "Hair Curves Noise", "Set Hair Curve Profile"]
+            with bpy.data.libraries.load(str(hair_blend), link=False) as (src, dst):
+                dst.node_groups = [n for n in wanted if n in src.node_groups and n not in bpy.data.node_groups]
+            for n in wanted:
+                if n in bpy.data.node_groups:
+                    loaded[n] = bpy.data.node_groups[n]
+    except Exception:
+        pass
+    _HAIR_GN_CACHE = loaded
+    return loaded
+
+
+def set_gn_modifier_input(mod: bpy.types.Modifier, key: str, value) -> None:
+    """Version-proof Geometry Nodes modifier input setter (Blender 4.2-4.5 & 5.x)."""
+    props = getattr(mod, "properties", None)
+    inputs = getattr(props, "inputs", None) if props is not None else None
+    if inputs is not None:
+        try:
+            inputs[key] = value
+            return
+        except Exception:
+            try:
+                setattr(inputs, key, value)
+                return
+            except Exception:
+                pass
+    try:
+        mod[key] = value
+    except Exception:
+        pass
+
+
+def attach_hair_curves_micro_fuzz(obj: bpy.types.Object, fuzz_spec: dict, base_mat: bpy.types.Material | None) -> bool:
+    """Attach deterministic O(N) Blender 4.2+/5.x native Hair-Curve micro-fuzz for knit/wool/plush surfaces."""
+    if not hasattr(bpy.data, "hair_curves"):
+        return False
+    try:
+        strand_count = int(clamp(fuzz_spec.get("density", 8000), 100, 40000))
+        length = clamp(fuzz_spec.get("length", 0.006), 0.001, 0.5)
+        thickness = clamp(fuzz_spec.get("thickness", 0.00018), 0.00005, 0.05)
+        roughness = clamp(fuzz_spec.get("roughness", 0.35), 0.0, 1.0)
+        frizz = clamp(fuzz_spec.get("frizz", roughness * length * 0.65), 0.0, 0.05)
+        seed = int(clamp(fuzz_spec.get("seed", 1), 0, 999999))
+
+        rng = random.Random(seed)
+        mesh = obj.data
+        mesh.calc_loop_triangles()
+        tris = []
+        areas = []
+        for tri in mesh.loop_triangles:
+            v0 = mesh.vertices[tri.vertices[0]].co.copy()
+            v1 = mesh.vertices[tri.vertices[1]].co.copy()
+            v2 = mesh.vertices[tri.vertices[2]].co.copy()
+            n = tri.normal.normalized()
+            area = 0.5 * (v1 - v0).cross(v2 - v0).length
+            if area > 1e-9:
+                tris.append((v0, v1, v2, n))
+                areas.append(area)
+        if not tris:
+            return False
+
+        total_area = sum(areas)
+        cdf = []
+        acc = 0.0
+        for a in areas:
+            acc += a / total_area
+            cdf.append(acc)
+
+        n_pts = 4
+        positions: list[float] = []
+        radii: list[float] = []
+        sizes = [n_pts] * strand_count
+        for _ in range(strand_count):
+            ti = min(len(tris) - 1, bisect.bisect_left(cdf, rng.random()))
+            v0, v1, v2, n = tris[ti]
+            u, v_b = rng.random(), rng.random()
+            if u + v_b > 1.0:
+                u, v_b = 1.0 - u, 1.0 - v_b
+            cur = v0 + (v1 - v0) * u + (v2 - v0) * v_b
+            slen = length * rng.uniform(0.55, 1.35)
+            bend = Vector((rng.uniform(-1.0, 1.0), rng.uniform(-1.0, 1.0), rng.uniform(-1.0, 1.0)))
+            if bend.length > 1e-5:
+                bend.normalize()
+            for s in range(n_pts):
+                t = s / (n_pts - 1)
+                if s > 0:
+                    step_dir = (n * (1.0 - 0.55 * t) + bend * (0.75 * t)).normalized()
+                    cur = cur + step_dir * (slen / (n_pts - 1))
+                positions.extend((cur.x, cur.y, cur.z))
+                radii.append(thickness * (1.0 - 0.70 * t))
+
+        cdata = bpy.data.hair_curves.new(name=f"{obj.name}_MicroFuzz")
+        cdata.add_curves(sizes)
+        cdata.points.foreach_set("position", positions)
+        if "radius" not in cdata.attributes:
+            cdata.attributes.new("radius", "FLOAT", "POINT")
+        cdata.attributes["radius"].data.foreach_set("value", radii)
+        fuzz_obj = bpy.data.objects.new(name=f"{obj.name}_MicroFuzz", object_data=cdata)
+        bpy.context.collection.objects.link(fuzz_obj)
+        fuzz_obj.parent = obj
+
+        fuzz_mat = bpy.data.materials.new(name=f"{obj.name}_FuzzMat")
+        if bpy.app.version < (5, 0, 0):
+            fuzz_mat.use_nodes = True
+        bsdf = find_bsdf(fuzz_mat)
+        if bsdf is not None:
+            col = hex_to_linear_rgba(fuzz_spec.get("color"), "#f0e8dc", 1.0)
+            if not fuzz_spec.get("color") and base_mat is not None and base_mat.node_tree:
+                b_bsdf = find_bsdf(base_mat)
+                if b_bsdf is not None and b_bsdf.inputs.get("Base Color") is not None:
+                    base_c = tuple(b_bsdf.inputs["Base Color"].default_value)
+                    col = (min(1.0, base_c[0] * 1.38 + 0.10), min(1.0, base_c[1] * 1.35 + 0.09), min(1.0, base_c[2] * 1.38 + 0.10), 1.0)
+            set_bsdf_input(bsdf, ["Base Color"], col)
+            set_bsdf_input(bsdf, ["Roughness"], 0.78)
+            set_bsdf_input(bsdf, ["Sheen Weight", "Sheen"], 0.95)
+            set_bsdf_input(bsdf, ["Sheen Roughness"], 0.42)
+            set_bsdf_input(bsdf, ["Subsurface Weight", "Subsurface"], 0.85)
+            set_bsdf_input(bsdf, ["Subsurface Scale"], 0.008)
+        fuzz_obj.data.materials.append(fuzz_mat)
+
+        ng_map = load_builtin_hair_node_groups()
+        if "Frizz Hair Curves" in ng_map and frizz > 1e-5:
+            m_fr = fuzz_obj.modifiers.new("FrizzFuzz", "NODES")
+            m_fr.node_group = ng_map["Frizz Hair Curves"]
+            set_gn_modifier_input(m_fr, "Input_3", 0.65)
+            set_gn_modifier_input(m_fr, "Input_11", frizz)
+            set_gn_modifier_input(m_fr, "Input_2", 0.4)
+            set_gn_modifier_input(m_fr, "Input_8", seed + 13)
+        return True
+    except Exception:
+        return False
+
+
 def attach_procedural_fuzz(obj: bpy.types.Object, fuzz_spec: dict, base_mat: bpy.types.Material | None) -> None:
-    """Attach a deterministic fine-fiber hair particle system for wool/felt/velvet/plush surfaces."""
+    """Attach deterministic fine-fiber fuzz using Blender 4.2+/5.x native Hair Curves (with particle fallback)."""
     if obj.type != 'MESH' or not isinstance(fuzz_spec, dict) or not fuzz_spec.get("enabled"):
+        return
+    engine = str(fuzz_spec.get("engine") or "hair-curves").lower()
+    if engine != "particles" and attach_hair_curves_micro_fuzz(obj, fuzz_spec, base_mat):
         return
     try:
         density = int(clamp(fuzz_spec.get("density", 4000), 100, 40000))
@@ -405,7 +1031,7 @@ def attach_procedural_fuzz(obj: bpy.types.Object, fuzz_spec: dict, base_mat: bpy
             fuzz_mat = bpy.data.materials.new(name=f"{obj.name}_FuzzMat")
             if bpy.app.version < (5, 0, 0):
                 fuzz_mat.use_nodes = True
-            bsdf = fuzz_mat.node_tree.nodes.get("Principled BSDF")
+            bsdf = find_bsdf(fuzz_mat)
             if bsdf is not None:
                 set_bsdf_input(bsdf, ["Base Color"], hex_to_linear_rgba(fuzz_spec.get("color"), "#ffffff", 1.0))
                 set_bsdf_input(bsdf, ["Roughness"], 0.82)
@@ -416,7 +1042,841 @@ def attach_procedural_fuzz(obj: bpy.types.Object, fuzz_spec: dict, base_mat: bpy
         elif base_mat is not None and len(obj.data.materials) > 0:
             settings.material = 1
     except Exception:
-        # Never fail a render because of optional hair particle compatibility differences
+        pass
+
+
+def constrain_hair_to_head_envelope(pt: Vector, bvh: BVHTree | None, min_clear: float = 0.004, max_loft: float = 0.024) -> Vector:
+    """Bidirectionally clamp hair control point to [min_clear, max_loft] from scalp surface (zero skull clipping, zero spike blowouts)."""
+    if bvh is None:
+        return pt
+    loc, normal, _, dist = bvh.find_nearest(pt)
+    if loc is None:
+        return pt
+    signed = (pt - loc).dot(normal)
+    if signed < min_clear:
+        return loc + normal * min_clear
+    if dist > max_loft:
+        return loc + (pt - loc).normalized() * max_loft
+    return pt
+
+
+def _hc_attach_hair_particles(
+    obj: bpy.types.Object,
+    name: str,
+    parent_count: int = 800,
+    child_count: int = 12,
+    length: float = 0.012,
+    root_radius: float = 0.0005,
+    roughness: float = 0.48,
+    clump: float = 0.28,
+    brownian: float = 0.003,
+    seed: int = 42,
+    mat_index: int = 1,
+) -> None:
+    if obj.type != "MESH" or len(obj.data.polygons) == 0:
+        return
+    mod = obj.modifiers.new(name=name, type="PARTICLE_SYSTEM")
+    ps = mod.particle_system
+    ps.seed = int(seed)
+    s = ps.settings
+    s.type = "HAIR"
+    s.use_advanced_hair = True
+    if hasattr(s, "use_modifier_stack"):
+        s.use_modifier_stack = True
+    s.count = max(16, int(parent_count))
+    s.hair_length = float(length)
+    s.hair_step = 4
+    s.render_type = "PATH"
+    s.path_start = 0.0
+    s.path_end = 1.0
+    s.root_radius = float(root_radius)
+    s.tip_radius = float(root_radius) * 0.16
+    s.radius_scale = 1.0
+    s.child_type = "INTERPOLATED"
+    s.rendered_child_count = max(1, int(child_count))
+    s.child_percent = min(max(1, int(child_count)), 4)
+    s.clump_factor = float(clump)
+    s.roughness_1 = float(roughness) * 0.011
+    s.roughness_2 = float(roughness) * 0.016
+    s.roughness_endpoint = float(roughness) * 0.022
+    s.brownian_factor = float(brownian)
+    s.material = int(mat_index)
+    s.use_hair_bspline = True
+    obj.show_instancer_for_render = True
+
+
+def _hc_make_translucent_fuzz_mat(name: str, base_hex: str, trans_hex: str, trans_mix: float = 0.50) -> bpy.types.Material:
+    mat = bpy.data.materials.new(name=name)
+    nt = mat.node_tree
+    nt.nodes.clear()
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    mix = nt.nodes.new("ShaderNodeMixShader")
+    mix.inputs["Fac"].default_value = clamp(trans_mix, 0.0, 0.85)
+    nt.links.new(mix.outputs["Shader"], out.inputs["Surface"])
+
+    bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+    bsdf.inputs["Base Color"].default_value = hex_to_linear_rgba(base_hex, "#cccccc", 1.0)
+    bsdf.inputs["Roughness"].default_value = 0.72
+    set_bsdf_input(bsdf, ["Specular IOR Level", "Specular"], 0.24)
+    set_bsdf_input(bsdf, ["Sheen Weight", "Sheen"], 1.0)
+    set_bsdf_input(bsdf, ["Sheen Roughness"], 0.50)
+    set_bsdf_input(bsdf, ["Sheen Tint"], hex_to_linear_rgba(trans_hex, "#ffffff", 1.0))
+
+    trans = nt.nodes.new("ShaderNodeBsdfTranslucent")
+    trans.inputs["Color"].default_value = hex_to_linear_rgba(trans_hex, "#ffffff", 1.0)
+
+    nt.links.new(bsdf.outputs["BSDF"], mix.inputs[1])
+    nt.links.new(trans.outputs["BSDF"], mix.inputs[2])
+    return mat
+
+
+def _hc_make_craft_skin_mat(name: str, hc_meta: dict, use_vcol_blush: bool = True) -> bpy.types.Material:
+    craft_style = str(hc_meta.get("craftStyle") or "needle-felt")
+    imp = clamp(hc_meta.get("surfaceImperfection", 0.65), 0.0, 1.0)
+    skin_cfg = hc_meta.get("skin") or {}
+    head_local = hc_meta.get("headLocal") or {}
+    base_hex = skin_cfg.get("baseColor") or "#E6B792"
+    blush_hex = skin_cfg.get("blushColor") or "#DC6B56"
+    blush_str = clamp(skin_cfg.get("blushStrength", 0.52), 0.0, 1.0)
+
+    mat = bpy.data.materials.new(name=name)
+    nt = mat.node_tree
+    nt.nodes.clear()
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+    bsdf.subsurface_method = "RANDOM_WALK"
+    nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
+
+    tc = nt.nodes.new("ShaderNodeTexCoord")
+    mottle = nt.nodes.new("ShaderNodeTexNoise")
+    mottle.inputs["Scale"].default_value = 56.0 if craft_style == "needle-felt" else 28.0
+    mottle.inputs["Detail"].default_value = 9.0
+    mottle.inputs["Roughness"].default_value = 0.68
+    nt.links.new(tc.outputs["Object"], mottle.inputs["Vector"])
+
+    # Base skin + optional subtle warm/cool handmade mottling (immune to glTF vertex-color renaming!)
+    rgb_base = nt.nodes.new("ShaderNodeRGB")
+    rgb_base.outputs[0].default_value = hex_to_linear_rgba(base_hex, "#E6B792", 1.0)
+    base_sock = rgb_base.outputs[0]
+
+    if imp > 0.05 and craft_style != "designer-vinyl":
+        hsv = nt.nodes.new("ShaderNodeHueSaturation")
+        hsv.inputs["Value"].default_value = 0.90
+        hsv.inputs["Saturation"].default_value = 1.06
+        nt.links.new(base_sock, hsv.inputs["Color"])
+        cmix = nt.nodes.new("ShaderNodeMix")
+        cmix.data_type = "RGBA"
+        mf = nt.nodes.new("ShaderNodeMath"); mf.operation = "MULTIPLY"; mf.inputs[1].default_value = 0.22 * imp
+        nt.links.new(mottle.outputs["Fac"], mf.inputs[0])
+        nt.links.new(mf.outputs["Value"], cmix.inputs["Factor"])
+        nt.links.new(base_sock, cmix.inputs["A"])
+        nt.links.new(hsv.outputs["Color"], cmix.inputs["B"])
+        base_sock = cmix.outputs["Result"]
+
+    # Procedural object-space Gaussian cheek + nose-tip airbrushed blush (works identically after glTF round-trip!)
+    if use_vcol_blush and blush_str > 0.01:
+        hc_c = head_local.get("center") or [0.0, 0.0, 0.0]
+        rx = max(0.05, float(head_local.get("rx", 0.16)))
+        ry = max(0.05, float(head_local.get("ry", 0.15)))
+        rz = max(0.05, float(head_local.get("rz", 0.16)))
+        # Center object coordinates around head_c
+        vsub = nt.nodes.new("ShaderNodeVectorMath"); vsub.operation = "SUBTRACT"
+        vsub.inputs[1].default_value = (float(hc_c[0]), float(hc_c[1]), float(hc_c[2]))
+        nt.links.new(tc.outputs["Object"], vsub.inputs[0])
+        sep = nt.nodes.new("ShaderNodeSeparateXYZ")
+        nt.links.new(vsub.outputs["Vector"], sep.inputs["Vector"])
+        abs_x = nt.nodes.new("ShaderNodeMath"); abs_x.operation = "ABSOLUTE"
+        nt.links.new(sep.outputs["X"], abs_x.inputs[0])
+
+        def _g3(cx_sock, cx_v, s_x, cy_v, s_y, cz_v, s_z):
+            sx = nt.nodes.new("ShaderNodeMath"); sx.operation = "SUBTRACT"; sx.inputs[1].default_value = cx_v
+            nt.links.new(cx_sock, sx.inputs[0])
+            dx = nt.nodes.new("ShaderNodeMath"); dx.operation = "DIVIDE"; dx.inputs[1].default_value = s_x
+            nt.links.new(sx.outputs["Value"], dx.inputs[0])
+            qx = nt.nodes.new("ShaderNodeMath"); qx.operation = "POWER"; qx.inputs[1].default_value = 2.0
+            nt.links.new(dx.outputs["Value"], qx.inputs[0])
+
+            sy = nt.nodes.new("ShaderNodeMath"); sy.operation = "SUBTRACT"; sy.inputs[1].default_value = cy_v
+            nt.links.new(sep.outputs["Y"], sy.inputs[0])
+            dy = nt.nodes.new("ShaderNodeMath"); dy.operation = "DIVIDE"; dy.inputs[1].default_value = s_y
+            nt.links.new(sy.outputs["Value"], dy.inputs[0])
+            qy = nt.nodes.new("ShaderNodeMath"); qy.operation = "POWER"; qy.inputs[1].default_value = 2.0
+            nt.links.new(dy.outputs["Value"], qy.inputs[0])
+
+            sz = nt.nodes.new("ShaderNodeMath"); sz.operation = "SUBTRACT"; sz.inputs[1].default_value = cz_v
+            nt.links.new(sep.outputs["Z"], sz.inputs[0])
+            dz = nt.nodes.new("ShaderNodeMath"); dz.operation = "DIVIDE"; dz.inputs[1].default_value = s_z
+            nt.links.new(sz.outputs["Value"], dz.inputs[0])
+            qz = nt.nodes.new("ShaderNodeMath"); qz.operation = "POWER"; qz.inputs[1].default_value = 2.0
+            nt.links.new(dz.outputs["Value"], qz.inputs[0])
+
+            a1 = nt.nodes.new("ShaderNodeMath"); a1.operation = "ADD"
+            nt.links.new(qx.outputs["Value"], a1.inputs[0]); nt.links.new(qy.outputs["Value"], a1.inputs[1])
+            a2 = nt.nodes.new("ShaderNodeMath"); a2.operation = "ADD"
+            nt.links.new(a1.outputs["Value"], a2.inputs[0]); nt.links.new(qz.outputs["Value"], a2.inputs[1])
+            neg = nt.nodes.new("ShaderNodeMath"); neg.operation = "MULTIPLY"; neg.inputs[1].default_value = -1.0
+            nt.links.new(a2.outputs["Value"], neg.inputs[0])
+            ex = nt.nodes.new("ShaderNodeMath"); ex.operation = "EXPONENT"
+            nt.links.new(neg.outputs["Value"], ex.inputs[0])
+            return ex.outputs["Value"]
+
+        cheek_g = _g3(abs_x.outputs["Value"], rx * 0.46, rx * 0.30, -ry * 0.78, ry * 0.56, -rz * 0.20, rz * 0.22)
+        nose_g = _g3(abs_x.outputs["Value"], 0.0, rx * 0.18, -ry * 0.96, ry * 0.34, -rz * 0.16, rz * 0.15)
+        cs = nt.nodes.new("ShaderNodeMath"); cs.operation = "MULTIPLY"; cs.inputs[1].default_value = blush_str
+        nt.links.new(cheek_g, cs.inputs[0])
+        ns = nt.nodes.new("ShaderNodeMath"); ns.operation = "MULTIPLY"; ns.inputs[1].default_value = blush_str * 0.45
+        nt.links.new(nose_g, ns.inputs[0])
+        bt = nt.nodes.new("ShaderNodeMath"); bt.operation = "MAXIMUM"
+        nt.links.new(cs.outputs["Value"], bt.inputs[0]); nt.links.new(ns.outputs["Value"], bt.inputs[1])
+
+        bmix = nt.nodes.new("ShaderNodeMix"); bmix.data_type = "RGBA"
+        bmix.inputs["B"].default_value = hex_to_linear_rgba(blush_hex, "#DC6B56", 1.0)
+        nt.links.new(bt.outputs["Value"], bmix.inputs["Factor"])
+        nt.links.new(base_sock, bmix.inputs["A"])
+        nt.links.new(bmix.outputs["Result"], bsdf.inputs["Base Color"])
+    else:
+        nt.links.new(base_sock, bsdf.inputs["Base Color"])
+
+    if craft_style == "needle-felt":
+        f1 = nt.nodes.new("ShaderNodeTexNoise")
+        f1.inputs["Scale"].default_value = 180.0; f1.inputs["Detail"].default_value = 10.0; f1.inputs["Roughness"].default_value = 0.74
+        nt.links.new(tc.outputs["Object"], f1.inputs["Vector"])
+        f2 = nt.nodes.new("ShaderNodeTexNoise")
+        f2.inputs["Scale"].default_value = 460.0; f2.inputs["Detail"].default_value = 7.0; f2.inputs["Roughness"].default_value = 0.68
+        nt.links.new(tc.outputs["Object"], f2.inputs["Vector"])
+        fa = nt.nodes.new("ShaderNodeMath"); fa.operation = "ADD"
+        nt.links.new(f1.outputs["Fac"], fa.inputs[0]); nt.links.new(f2.outputs["Fac"], fa.inputs[1])
+        bmp = nt.nodes.new("ShaderNodeBump")
+        bmp.inputs["Strength"].default_value = 0.14 + 0.08 * imp
+        bmp.inputs["Distance"].default_value = 0.0022
+        nt.links.new(fa.outputs["Value"], bmp.inputs["Height"])
+        nt.links.new(bmp.outputs["Normal"], bsdf.inputs["Normal"])
+        bsdf.inputs["Roughness"].default_value = 0.90
+        set_bsdf_input(bsdf, ["Specular IOR Level", "Specular"], 0.10)
+        set_bsdf_input(bsdf, ["Subsurface Weight", "Subsurface"], clamp(skin_cfg.get("subsurface", 0.30), 0.1, 0.6))
+        set_bsdf_input(bsdf, ["Subsurface Scale"], 0.013)
+        set_bsdf_input(bsdf, ["Subsurface Radius"], (1.0, 0.38, 0.22))
+        set_bsdf_input(bsdf, ["Sheen Weight", "Sheen"], 0.92)
+        set_bsdf_input(bsdf, ["Sheen Roughness"], 0.65)
+        set_bsdf_input(bsdf, ["Sheen Tint"], hex_to_linear_rgba("#FFEDD9", "#ffffff", 1.0))
+    elif craft_style == "matte-clay":
+        clay_n = nt.nodes.new("ShaderNodeTexWave")
+        clay_n.wave_type = "RINGS"
+        clay_n.inputs["Scale"].default_value = 26.0
+        clay_n.inputs["Distortion"].default_value = 6.5
+        clay_n.inputs["Detail"].default_value = 4.0
+        nt.links.new(tc.outputs["Object"], clay_n.inputs["Vector"])
+        bmp = nt.nodes.new("ShaderNodeBump")
+        bmp.inputs["Strength"].default_value = 0.05 + 0.07 * imp
+        bmp.inputs["Distance"].default_value = 0.0014
+        nt.links.new(clay_n.outputs["Fac"], bmp.inputs["Height"])
+        nt.links.new(bmp.outputs["Normal"], bsdf.inputs["Normal"])
+        bsdf.inputs["Roughness"].default_value = 0.76
+        set_bsdf_input(bsdf, ["Specular IOR Level", "Specular"], 0.22)
+        set_bsdf_input(bsdf, ["Subsurface Weight", "Subsurface"], 0.24)
+        set_bsdf_input(bsdf, ["Subsurface Scale"], 0.011)
+        set_bsdf_input(bsdf, ["Subsurface Radius"], (1.0, 0.40, 0.24))
+        set_bsdf_input(bsdf, ["Sheen Weight", "Sheen"], 0.35)
+    else:  # designer-vinyl (soft satin-matte designer toy finish, NOT shiny plastic!)
+        bsdf.inputs["Roughness"].default_value = 0.54
+        set_bsdf_input(bsdf, ["Specular IOR Level", "Specular"], 0.24)
+        set_bsdf_input(bsdf, ["Coat Weight"], 0.05)
+        set_bsdf_input(bsdf, ["Coat Roughness"], 0.35)
+        set_bsdf_input(bsdf, ["Subsurface Weight", "Subsurface"], 0.14)
+        set_bsdf_input(bsdf, ["Subsurface Scale"], 0.009)
+        set_bsdf_input(bsdf, ["Sheen Weight", "Sheen"], 0.24)
+    return mat
+
+
+def _hc_make_clear_optical_lens_mat(name: str) -> bpy.types.Material:
+    """Crystal-clear thin spectacle lens (Transparent + faint Fresnel Glossy sheen, ZERO milky internal reflection!)."""
+    mat = bpy.data.materials.new(name=name)
+    nt = mat.node_tree
+    nt.nodes.clear()
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    mix = nt.nodes.new("ShaderNodeMixShader")
+    trans = nt.nodes.new("ShaderNodeBsdfTransparent")
+    trans.inputs["Color"].default_value = (1.0, 1.0, 1.0, 1.0)
+    gloss = nt.nodes.new("ShaderNodeBsdfGlossy")
+    gloss.inputs["Color"].default_value = hex_to_linear_rgba("#F2F7FF", "#ffffff", 1.0)
+    gloss.inputs["Roughness"].default_value = 0.04
+    lw = nt.nodes.new("ShaderNodeLayerWeight")
+    lw.inputs["Blend"].default_value = 0.12
+    mul = nt.nodes.new("ShaderNodeMath"); mul.operation = "MULTIPLY"; mul.inputs[1].default_value = 0.14
+    nt.links.new(lw.outputs["Fresnel"], mul.inputs[0])
+    nt.links.new(mul.outputs["Value"], mix.inputs["Fac"])
+    nt.links.new(trans.outputs["BSDF"], mix.inputs[1])
+    nt.links.new(gloss.outputs["BSDF"], mix.inputs[2])
+    nt.links.new(mix.outputs["Shader"], out.inputs["Surface"])
+    return mat
+
+
+def _hc_make_plush_felt_mat(name: str, base_hex: str) -> bpy.types.Material:
+    """Soft tactile matte wool-felt material for Peter Pan scalloped collars & stitched accents."""
+    mat = bpy.data.materials.new(name=name)
+    nt = mat.node_tree
+    nt.nodes.clear()
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+    nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
+    tc = nt.nodes.new("ShaderNodeTexCoord")
+    n = nt.nodes.new("ShaderNodeTexNoise"); n.inputs["Scale"].default_value = 210.0; n.inputs["Detail"].default_value = 8.0
+    nt.links.new(tc.outputs["Object"], n.inputs["Vector"])
+    bmp = nt.nodes.new("ShaderNodeBump"); bmp.inputs["Strength"].default_value = 0.24; bmp.inputs["Distance"].default_value = 0.0028
+    nt.links.new(n.outputs["Fac"], bmp.inputs["Height"])
+    nt.links.new(bmp.outputs["Normal"], bsdf.inputs["Normal"])
+    c = hex_to_linear_rgba(base_hex, "#F5E9D4", 1.0)
+    bsdf.inputs["Base Color"].default_value = c
+    bsdf.inputs["Roughness"].default_value = 0.94
+    set_bsdf_input(bsdf, ["Specular IOR Level", "Specular"], 0.08)
+    set_bsdf_input(bsdf, ["Sheen Weight", "Sheen"], 0.92)
+    set_bsdf_input(bsdf, ["Sheen Roughness"], 0.65)
+    set_bsdf_input(bsdf, ["Sheen Tint"], c)
+    return mat
+
+
+def _hc_make_vstitch_knit_mat(name: str, base_hex: str, dark_hex: str, heather_hex: str, use_uv: bool = True, stitch_scale: float = 34.0, displacement_scale: float = 0.0022) -> bpy.types.Material:
+    mat = bpy.data.materials.new(name=name)
+    nt = mat.node_tree
+    nt.nodes.clear()
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+    nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
+
+    tc = nt.nodes.new("ShaderNodeTexCoord")
+    sep = nt.nodes.new("ShaderNodeSeparateXYZ")
+    if use_uv:
+        nt.links.new(tc.outputs["UV"], sep.inputs["Vector"])
+        u_arc = nt.nodes.new("ShaderNodeMath"); u_arc.operation = "MULTIPLY"; u_arc.inputs[1].default_value = stitch_scale * 0.44
+        nt.links.new(sep.outputs["X"], u_arc.inputs[0])
+        z_src = sep.outputs["Y"]
+    else:
+        nt.links.new(tc.outputs["Object"], sep.inputs["Vector"])
+        ang = nt.nodes.new("ShaderNodeMath"); ang.operation = "ARCTAN2"
+        nt.links.new(sep.outputs["X"], ang.inputs[0])
+        ny = nt.nodes.new("ShaderNodeMath"); ny.operation = "MULTIPLY"; ny.inputs[1].default_value = -1.0
+        nt.links.new(sep.outputs["Y"], ny.inputs[0])
+        nt.links.new(ny.outputs["Value"], ang.inputs[1])
+        u_arc = nt.nodes.new("ShaderNodeMath"); u_arc.operation = "MULTIPLY"; u_arc.inputs[1].default_value = 0.16 * stitch_scale
+        nt.links.new(ang.outputs["Value"], u_arc.inputs[0])
+        z_src = sep.outputs["Z"]
+
+    u_fr = nt.nodes.new("ShaderNodeMath"); u_fr.operation = "FRACT"
+    nt.links.new(u_arc.outputs["Value"], u_fr.inputs[0])
+    u_sub = nt.nodes.new("ShaderNodeMath"); u_sub.operation = "SUBTRACT"; u_sub.inputs[1].default_value = 0.5
+    nt.links.new(u_fr.outputs["Value"], u_sub.inputs[0])
+    u_tri = nt.nodes.new("ShaderNodeMath"); u_tri.operation = "ABSOLUTE"
+    nt.links.new(u_sub.outputs["Value"], u_tri.inputs[0])
+
+    z_sc = nt.nodes.new("ShaderNodeMath"); z_sc.operation = "MULTIPLY"; z_sc.inputs[1].default_value = stitch_scale * 1.45
+    nt.links.new(z_src, z_sc.inputs[0])
+    chev_s = nt.nodes.new("ShaderNodeMath"); chev_s.operation = "MULTIPLY"; chev_s.inputs[1].default_value = 1.75
+    nt.links.new(u_tri.outputs["Value"], chev_s.inputs[0])
+    z_chev = nt.nodes.new("ShaderNodeMath"); z_chev.operation = "ADD"
+    nt.links.new(z_sc.outputs["Value"], z_chev.inputs[0]); nt.links.new(chev_s.outputs["Value"], z_chev.inputs[1])
+
+    u_ang = nt.nodes.new("ShaderNodeMath"); u_ang.operation = "MULTIPLY"; u_ang.inputs[1].default_value = math.pi * 2.0
+    nt.links.new(u_arc.outputs["Value"], u_ang.inputs[0])
+    u_cos = nt.nodes.new("ShaderNodeMath"); u_cos.operation = "COSINE"
+    nt.links.new(u_ang.outputs["Value"], u_cos.inputs[0])
+    u_rib = nt.nodes.new("ShaderNodeMapRange"); u_rib.inputs["From Min"].default_value = -1.0; u_rib.inputs["From Max"].default_value = 1.0
+    nt.links.new(u_cos.outputs["Value"], u_rib.inputs["Value"])
+
+    z_ang = nt.nodes.new("ShaderNodeMath"); z_ang.operation = "MULTIPLY"; z_ang.inputs[1].default_value = math.pi * 2.0
+    nt.links.new(z_chev.outputs["Value"], z_ang.inputs[0])
+    z_cos = nt.nodes.new("ShaderNodeMath"); z_cos.operation = "COSINE"
+    nt.links.new(z_ang.outputs["Value"], z_cos.inputs[0])
+    z_rib = nt.nodes.new("ShaderNodeMapRange"); z_rib.inputs["From Min"].default_value = -1.0; z_rib.inputs["From Max"].default_value = 1.0
+    nt.links.new(z_cos.outputs["Value"], z_rib.inputs["Value"])
+
+    loop_m = nt.nodes.new("ShaderNodeMath"); loop_m.operation = "MULTIPLY"
+    nt.links.new(u_rib.outputs["Result"], loop_m.inputs[0]); nt.links.new(z_rib.outputs["Result"], loop_m.inputs[1])
+    rib_w = nt.nodes.new("ShaderNodeMath"); rib_w.operation = "MULTIPLY"; rib_w.inputs[1].default_value = 0.35
+    nt.links.new(u_rib.outputs["Result"], rib_w.inputs[0])
+    loop_h = nt.nodes.new("ShaderNodeMath"); loop_h.operation = "ADD"
+    nt.links.new(loop_m.outputs["Value"], loop_h.inputs[0]); nt.links.new(rib_w.outputs["Value"], loop_h.inputs[1])
+
+    yarn_f = nt.nodes.new("ShaderNodeTexNoise")
+    yarn_f.inputs["Scale"].default_value = 280.0; yarn_f.inputs["Detail"].default_value = 10.0; yarn_f.inputs["Roughness"].default_value = 0.80
+    nt.links.new(tc.outputs["Object"], yarn_f.inputs["Vector"])
+    heather = nt.nodes.new("ShaderNodeTexNoise")
+    heather.inputs["Scale"].default_value = 46.0; heather.inputs["Detail"].default_value = 8.0
+    nt.links.new(tc.outputs["Object"], heather.inputs["Vector"])
+
+    col1 = nt.nodes.new("ShaderNodeMix"); col1.data_type = "RGBA"
+    col1.inputs["A"].default_value = hex_to_linear_rgba(dark_hex, "#1A2E44", 1.0)
+    col1.inputs["B"].default_value = hex_to_linear_rgba(base_hex, "#325372", 1.0)
+    vc = nt.nodes.new("ShaderNodeClamp")
+    nt.links.new(loop_h.outputs["Value"], vc.inputs["Value"])
+    nt.links.new(vc.outputs["Result"], col1.inputs["Factor"])
+
+    col2 = nt.nodes.new("ShaderNodeMix"); col2.data_type = "RGBA"
+    col2.inputs["B"].default_value = hex_to_linear_rgba(heather_hex, "#5880A3", 1.0)
+    hf = nt.nodes.new("ShaderNodeMath"); hf.operation = "MULTIPLY"; hf.inputs[1].default_value = 0.38
+    nt.links.new(heather.outputs["Fac"], hf.inputs[0])
+    nt.links.new(hf.outputs["Value"], col2.inputs["Factor"])
+    nt.links.new(col1.outputs["Result"], col2.inputs["A"])
+    nt.links.new(col2.outputs["Result"], bsdf.inputs["Base Color"])
+
+    b_add = nt.nodes.new("ShaderNodeMath"); b_add.operation = "ADD"
+    fw = nt.nodes.new("ShaderNodeMath"); fw.operation = "MULTIPLY"; fw.inputs[1].default_value = 0.34
+    nt.links.new(yarn_f.outputs["Fac"], fw.inputs[0])
+    nt.links.new(loop_h.outputs["Value"], b_add.inputs[0]); nt.links.new(fw.outputs["Value"], b_add.inputs[1])
+
+    bmp = nt.nodes.new("ShaderNodeBump"); bmp.inputs["Strength"].default_value = 0.80; bmp.inputs["Distance"].default_value = 0.0058
+    nt.links.new(b_add.outputs["Value"], bmp.inputs["Height"])
+    nt.links.new(bmp.outputs["Normal"], bsdf.inputs["Normal"])
+
+    if displacement_scale > 1e-5:
+        disp = nt.nodes.new("ShaderNodeDisplacement")
+        disp.inputs["Midlevel"].default_value = 0.5
+        disp.inputs["Scale"].default_value = clamp(displacement_scale, 0.0, 0.01)
+        nt.links.new(b_add.outputs["Value"], disp.inputs["Height"])
+        nt.links.new(disp.outputs["Displacement"], out.inputs["Displacement"])
+        if hasattr(mat, "displacement_method"):
+            try:
+                mat.displacement_method = "BUMP"
+            except Exception:
+                pass
+
+    bsdf.inputs["Roughness"].default_value = 0.96
+    set_bsdf_input(bsdf, ["Specular IOR Level", "Specular"], 0.08)
+    set_bsdf_input(bsdf, ["Sheen Weight", "Sheen"], 1.0)
+    set_bsdf_input(bsdf, ["Sheen Roughness"], 0.68)
+    set_bsdf_input(bsdf, ["Sheen Tint"], hex_to_linear_rgba(heather_hex, "#ffffff", 1.0))
+    return mat
+
+
+def _hc_make_hair_felt_mat(name: str, base_hex: str, hi_hex: str) -> bpy.types.Material:
+    mat = bpy.data.materials.new(name=name)
+    nt = mat.node_tree
+    nt.nodes.clear()
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+    nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
+
+    tc = nt.nodes.new("ShaderNodeTexCoord")
+    n1 = nt.nodes.new("ShaderNodeTexNoise"); n1.inputs["Scale"].default_value = 95.0; n1.inputs["Detail"].default_value = 12.0; n1.inputs["Roughness"].default_value = 0.84
+    nt.links.new(tc.outputs["Object"], n1.inputs["Vector"])
+    n2 = nt.nodes.new("ShaderNodeTexNoise"); n2.inputs["Scale"].default_value = 280.0; n2.inputs["Detail"].default_value = 8.0; n2.inputs["Roughness"].default_value = 0.80
+    nt.links.new(tc.outputs["Object"], n2.inputs["Vector"])
+
+    cm = nt.nodes.new("ShaderNodeMix"); cm.data_type = "RGBA"
+    cm.inputs["A"].default_value = hex_to_linear_rgba(base_hex, "#261710", 1.0)
+    cm.inputs["B"].default_value = hex_to_linear_rgba(hi_hex, "#7D5236", 1.0)
+    f = nt.nodes.new("ShaderNodeMath"); f.operation = "MULTIPLY"; f.inputs[1].default_value = 0.52
+    nt.links.new(n1.outputs["Fac"], f.inputs[0])
+    nt.links.new(f.outputs["Value"], cm.inputs["Factor"])
+    nt.links.new(cm.outputs["Result"], bsdf.inputs["Base Color"])
+
+    bs = nt.nodes.new("ShaderNodeMath"); bs.operation = "ADD"
+    nt.links.new(n1.outputs["Fac"], bs.inputs[0]); nt.links.new(n2.outputs["Fac"], bs.inputs[1])
+    bmp = nt.nodes.new("ShaderNodeBump"); bmp.inputs["Strength"].default_value = 0.76; bmp.inputs["Distance"].default_value = 0.0056
+    nt.links.new(bs.outputs["Value"], bmp.inputs["Height"])
+    nt.links.new(bmp.outputs["Normal"], bsdf.inputs["Normal"])
+
+    bsdf.inputs["Roughness"].default_value = 0.96
+    set_bsdf_input(bsdf, ["Specular IOR Level", "Specular"], 0.12)
+    set_bsdf_input(bsdf, ["Sheen Weight", "Sheen"], 1.0)
+    set_bsdf_input(bsdf, ["Sheen Roughness"], 0.56)
+    set_bsdf_input(bsdf, ["Sheen Tint"], hex_to_linear_rgba(hi_hex, "#7D5236", 1.0))
+    set_bsdf_input(bsdf, ["Subsurface Weight", "Subsurface"], 0.24)
+    set_bsdf_input(bsdf, ["Subsurface Scale"], 0.011)
+    set_bsdf_input(bsdf, ["Subsurface Radius"], (1.0, 0.55, 0.28))
+    return mat
+
+
+def _hc_make_soulful_eye_mat(name: str, iris_hex: str) -> bpy.types.Material:
+    mat = bpy.data.materials.new(name=name)
+    nt = mat.node_tree
+    nt.nodes.clear()
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+    nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
+
+    tc = nt.nodes.new("ShaderNodeTexCoord")
+    sep = nt.nodes.new("ShaderNodeSeparateXYZ")
+    nt.links.new(tc.outputs["Generated"], sep.inputs["Vector"])
+    dx = nt.nodes.new("ShaderNodeMath"); dx.operation = "SUBTRACT"; dx.inputs[1].default_value = 0.5
+    nt.links.new(sep.outputs["X"], dx.inputs[0])
+    dz = nt.nodes.new("ShaderNodeMath"); dz.operation = "SUBTRACT"; dz.inputs[1].default_value = 0.5
+    nt.links.new(sep.outputs["Z"], dz.inputs[0])
+    x2 = nt.nodes.new("ShaderNodeMath"); x2.operation = "POWER"; x2.inputs[1].default_value = 2.0
+    nt.links.new(dx.outputs["Value"], x2.inputs[0])
+    z2 = nt.nodes.new("ShaderNodeMath"); z2.operation = "POWER"; z2.inputs[1].default_value = 2.0
+    nt.links.new(dz.outputs["Value"], z2.inputs[0])
+    r2 = nt.nodes.new("ShaderNodeMath"); r2.operation = "ADD"
+    nt.links.new(x2.outputs["Value"], r2.inputs[0]); nt.links.new(z2.outputs["Value"], r2.inputs[1])
+    r = nt.nodes.new("ShaderNodeMath"); r.operation = "SQRT"
+    nt.links.new(r2.outputs["Value"], r.inputs[0])
+
+    ramp = nt.nodes.new("ShaderNodeValToRGB")
+    e0 = ramp.color_ramp.elements[0]; e0.position = 0.18; e0.color = hex_to_linear_rgba("#040202", "#040202", 1.0)
+    e1 = ramp.color_ramp.elements[1]; e1.position = 0.30; e1.color = hex_to_linear_rgba(iris_hex, "#6E361B", 1.0)
+    e2 = ramp.color_ramp.elements.new(0.43); e2.color = hex_to_linear_rgba("#1C0C06", "#1C0C06", 1.0)
+    e3 = ramp.color_ramp.elements.new(0.49); e3.color = hex_to_linear_rgba("#DDD2C5", "#DDD2C5", 1.0)
+    nt.links.new(r.outputs["Value"], ramp.inputs["Fac"])
+    nt.links.new(ramp.outputs["Color"], bsdf.inputs["Base Color"])
+
+    set_bsdf_input(bsdf, ["Emission Color"], hex_to_linear_rgba(iris_hex, "#6E361B", 1.0))
+    set_bsdf_input(bsdf, ["Emission Strength"], 0.14)
+    bsdf.inputs["Roughness"].default_value = 0.016
+    set_bsdf_input(bsdf, ["Specular IOR Level", "Specular"], 0.96)
+    set_bsdf_input(bsdf, ["Coat Weight"], 1.0)
+    set_bsdf_input(bsdf, ["Coat Roughness"], 0.005)
+    return mat
+
+
+def apply_handcrafted_cycles_upgrades(oid: str, imported_objs: list[bpy.types.Object], hc_meta: dict) -> None:
+    """
+    Upgrade forged `handcrafted` GLB meshes in-place for Cycles offline renders:
+    - Tactile needle-felt / matte-clay / designer-vinyl skin + translucent peach velvet rim fuzz
+    - Dual-layer hair particles (dense felt body + translucent spun-gold backlit halo)
+    - Short wool micro-fuzz on eyebrows
+    - Pole-free V-stitch chunky knit + wool pilling wisps on torso, sleeves, and collar
+    - Clean optical glasses lenses & shadow-free cornea catchlights
+    """
+    craft_style = str(hc_meta.get("craftStyle") or "needle-felt")
+    use_halo = bool(hc_meta.get("translucentHalo", craft_style == "needle-felt"))
+    use_brow_fuzz = bool(hc_meta.get("browFuzz", craft_style == "needle-felt"))
+    hair_cfg = hc_meta.get("hair") or {}
+    g_cfg = hc_meta.get("garment") or {}
+    eye_cfg = hc_meta.get("eyes") or {}
+
+    face_mat = _hc_make_craft_skin_mat(f"{oid}_HC_FaceCycles", hc_meta, use_vcol_blush=True)
+    limb_mat = _hc_make_craft_skin_mat(f"{oid}_HC_LimbCycles", hc_meta, use_vcol_blush=False)
+    face_fuzz_mat = _hc_make_translucent_fuzz_mat(f"{oid}_HC_FaceFuzz", "#F5D2B8", "#FFEBD4", trans_mix=0.64)
+    eye_mat = _hc_make_soulful_eye_mat(f"{oid}_HC_EyeCycles", eye_cfg.get("irisColor") or "#6E361B")
+    hair_mat = _hc_make_hair_felt_mat(f"{oid}_HC_HairCycles", hair_cfg.get("baseColor") or "#261710", hair_cfg.get("highlightColor") or "#7D5236")
+    hair_halo_mat = _hc_make_translucent_fuzz_mat(f"{oid}_HC_HairHalo", hair_cfg.get("highlightColor") or "#5D3724", "#EE9F4D", trans_mix=0.52)
+
+    g_base = g_cfg.get("baseColor") or "#325372"
+    g_dark = g_cfg.get("darkColor") or "#1A2E44"
+    g_heather = g_cfg.get("heatherColor") or "#5880A3"
+    g_collar = g_cfg.get("collarColor") or g_dark
+    g_collar_style = str(g_cfg.get("collarStyle") or "ribbed-mock")
+
+    is_knit = craft_style == "needle-felt"
+    torso_mat = _hc_make_vstitch_knit_mat(f"{oid}_HC_TorsoKnit", g_base, g_dark, g_heather, use_uv=True, stitch_scale=34.0) if is_knit else None
+    collar_mat = (
+        _hc_make_plush_felt_mat(f"{oid}_HC_CollarCream", g_collar)
+        if g_collar_style == "scalloped-peter-pan"
+        else (_hc_make_vstitch_knit_mat(f"{oid}_HC_CollarKnit", g_collar, g_dark, g_heather, use_uv=False, stitch_scale=44.0) if is_knit else None)
+    )
+    garment_halo_mat = _hc_make_translucent_fuzz_mat(f"{oid}_HC_GarmentHalo", g_base, g_heather, trans_mix=0.46)
+    collar_halo_mat = _hc_make_translucent_fuzz_mat(f"{oid}_HC_CollarHalo", g_collar, "#FFF8EC", trans_mix=0.50) if g_collar_style == "scalloped-peter-pan" else garment_halo_mat
+    lens_clear_mat = _hc_make_clear_optical_lens_mat(f"{oid}_HC_ClearLens")
+
+    for idx, imp in enumerate(imported_objs):
+        if imp.type != "MESH":
+            continue
+        bn = strip_blender_dup_suffix(imp.name).lower()
+
+        # Guarantee non-Basis shape keys stay at 0.0 unless explicitly driven by timeline morphWeights!
+        if imp.data.shape_keys:
+            for kb in imp.data.shape_keys.key_blocks:
+                if kb.name != "Basis":
+                    kb.value = 0.0
+
+        if bn == "handcrafted_head":
+            imp.data.materials.clear()
+            imp.data.materials.append(face_mat)
+            if craft_style == "needle-felt" and use_halo:
+                imp.data.materials.append(face_fuzz_mat)
+                _hc_attach_hair_particles(imp, "HC_FaceMicroFuzz", parent_count=820, child_count=6, length=0.0028, root_radius=0.00014, roughness=0.45, clump=0.0, brownian=0.0006, seed=130, mat_index=2)
+        elif bn.startswith(("handcrafted_ear_", "handcrafted_neck", "handcrafted_hand", "handcrafted_finger", "handcrafted_thumb", "handcrafted_upperlid", "handcrafted_lowerlid")):
+            imp.data.materials.clear()
+            imp.data.materials.append(limb_mat)
+        elif bn.startswith("handcrafted_eyeball_"):
+            imp.data.materials.clear()
+            imp.data.materials.append(eye_mat)
+        elif bn.startswith("handcrafted_catch"):
+            imp.visible_shadow = False
+            imp.visible_diffuse = False
+            imp.visible_glossy = False
+        elif bn.startswith("handcrafted_tear_"):
+            imp.visible_shadow = False
+            imp.visible_diffuse = False
+        elif bn.startswith("handcrafted_glasseslens_"):
+            imp.visible_shadow = False
+            imp.visible_diffuse = False
+            imp.data.materials.clear()
+            imp.data.materials.append(lens_clear_mat)
+        elif bn.startswith("handcrafted_brow_"):
+            if craft_style != "designer-vinyl":
+                imp.data.materials.clear()
+                imp.data.materials.append(hair_mat)
+                if use_brow_fuzz:
+                    _hc_attach_hair_particles(imp, f"HC_BrowFuzz_{idx}", parent_count=95, child_count=6, length=0.0038, root_radius=0.00032, roughness=0.45, clump=0.20, brownian=0.0012, seed=170 + idx, mat_index=1)
+        elif bn == "handcrafted_haircrown":
+            if craft_style != "designer-vinyl":
+                imp.data.materials.clear()
+                imp.data.materials.append(hair_mat)
+                if craft_style == "needle-felt":
+                    imp.data.materials.append(hair_halo_mat)
+                    _hc_attach_hair_particles(imp, "HC_CrownBody", parent_count=1150, child_count=16, length=0.013, root_radius=0.00058, roughness=0.46, clump=0.42, brownian=0.0036, seed=201, mat_index=1)
+                    if use_halo:
+                        _hc_attach_hair_particles(imp, "HC_CrownHalo", parent_count=640, child_count=12, length=0.022, root_radius=0.00028, roughness=0.72, clump=0.14, brownian=0.0080, seed=202, mat_index=2)
+        elif bn.startswith("handcrafted_hairlock_"):
+            if craft_style != "designer-vinyl":
+                imp.data.materials.clear()
+                imp.data.materials.append(hair_mat)
+                if craft_style == "needle-felt":
+                    imp.data.materials.append(hair_halo_mat)
+                    _hc_attach_hair_particles(imp, f"HC_LockBody_{idx}", parent_count=200, child_count=12, length=0.012, root_radius=0.00048, roughness=0.56, clump=0.28, brownian=0.0038, seed=220 + idx, mat_index=1)
+                    if use_halo:
+                        _hc_attach_hair_particles(imp, f"HC_LockHalo_{idx}", parent_count=75, child_count=8, length=0.018, root_radius=0.00026, roughness=0.70, clump=0.12, brownian=0.0062, seed=260 + idx, mat_index=2)
+        elif bn in ("handcrafted_torso", "handcrafted_sleeve_l", "handcrafted_sleeve_r") and is_knit and torso_mat is not None:
+            imp.data.materials.clear()
+            imp.data.materials.append(torso_mat)
+            imp.data.materials.append(garment_halo_mat)
+            p_cnt = 980 if bn == "handcrafted_torso" else 360
+            _hc_attach_hair_particles(imp, f"HC_KnitFuzz_{idx}", parent_count=p_cnt, child_count=10, length=0.0060, root_radius=0.00044, roughness=0.62, clump=0.22, brownian=0.0022, seed=310 + idx, mat_index=1)
+            if use_halo:
+                _hc_attach_hair_particles(imp, f"HC_KnitPilling_{idx}", parent_count=max(140, p_cnt // 3), child_count=6, length=0.014, root_radius=0.00026, roughness=0.80, clump=0.10, brownian=0.0052, seed=340 + idx, mat_index=2)
+        elif bn.startswith("handcrafted_collar") and is_knit and collar_mat is not None:
+            imp.data.materials.clear()
+            imp.data.materials.append(collar_mat)
+            imp.data.materials.append(collar_halo_mat)
+            _hc_attach_hair_particles(imp, f"HC_CollarFuzz_{idx}", parent_count=120, child_count=6, length=0.0040, root_radius=0.00032, roughness=0.50, seed=380 + idx, mat_index=2)
+
+    for mat in bpy.data.materials:
+        strip_metal_unsafe_ao_nodes(mat)
+
+
+def attach_hair_groom(
+    oid: str,
+    anchor: bpy.types.Object,
+    imported_objs: list[bpy.types.Object],
+    groom_spec: dict,
+    workspace_root: Path,
+    scene_base_dir: Path | None,
+    temp_dir: Path | None = None,
+) -> None:
+    """Instantiate O(N) envelope-clumped Blender 5.3 Hair Curves, handcrafted stop-motion halos, and sidecar garment weaves/fuzz on a character GLB."""
+    if not isinstance(groom_spec, dict):
+        return
+    try:
+        merged = dict(groom_spec)
+        sidecar: dict = {}
+        groom_ref = groom_spec.get("groomPath")
+        if isinstance(groom_ref, str) and groom_ref.strip():
+            gfile = resolve_jailed_path(workspace_root, groom_ref.strip(), scene_base_dir)
+            if gfile is not None:
+                sidecar = json.loads(gfile.read_text(encoding="utf-8"))
+                if isinstance(sidecar.get("hairGroom"), dict):
+                    merged = {**sidecar["hairGroom"], **groom_spec}
+
+        # Built-in `handcrafted` stop-motion / clay / vinyl pathway (uses translucent wool halos & V-stitch knit upgrades!)
+        if sidecar.get("archetype") == "handcrafted" or isinstance(sidecar.get("handcrafted"), dict):
+            hc_meta = sidecar.get("handcrafted") if isinstance(sidecar.get("handcrafted"), dict) else {}
+            apply_handcrafted_cycles_upgrades(oid, imported_objs, hc_meta)
+            return
+
+        if not groom_spec.get("enabled") or not hasattr(bpy.data, "hair_curves"):
+            return
+
+        # Apply sidecar garment procedural 3D weave & micro-fuzz to matching garment meshes inside imported GLB
+        sidecar_garments = sidecar.get("garments") if isinstance(sidecar.get("garments"), list) else []
+        if sidecar_garments:
+            by_id = {str(g.get("id") or "").lower(): g for g in sidecar_garments if isinstance(g, dict)}
+            for imp in imported_objs:
+                if imp.type != 'MESH':
+                    continue
+                base_name = strip_blender_dup_suffix(imp.name).lower()
+                g_cfg = by_id.get(base_name)
+                if g_cfg is None:
+                    continue
+                if isinstance(g_cfg.get("weave"), dict):
+                    gmat = build_pbr_material(
+                        f"{oid}_{imp.name}_WeaveMat",
+                        {
+                            "color": g_cfg.get("baseColor") or "#345078",
+                            "materialPackRef": g_cfg.get("materialPackRef"),
+                            "displacementScale": g_cfg.get("displacementScale", 0.0046),
+                            "sheen": g_cfg.get("sheen", 0.92),
+                            "weave": g_cfg["weave"],
+                        },
+                        workspace_root,
+                        scene_base_dir,
+                        temp_dir or Path(tempfile.gettempdir()),
+                    )
+                    imp.data.materials.clear()
+                    imp.data.materials.append(gmat)
+                    sub = imp.modifiers.new(name="Pi3DWeaveSubdiv", type='SUBSURF')
+                    sub.levels = 1
+                    sub.render_levels = 2
+                if isinstance(g_cfg.get("fuzz"), dict) and g_cfg["fuzz"].get("enabled"):
+                    base_m = imp.data.materials[0] if len(imp.data.materials) > 0 else None
+                    attach_procedural_fuzz(imp, g_cfg["fuzz"], base_m)
+
+        # Hide lightweight WebGL preview hair cap when native Cycles Hair Curves activate
+        cap_mesh_obj = None
+        for imp in imported_objs:
+            if imp.type == 'MESH' and "hairpreviewcap" in imp.name.lower():
+                cap_mesh_obj = imp
+                imp.hide_render = True
+                imp.hide_viewport = True
+
+        # Find source scalp / head mesh to root curves onto
+        source_mesh_obj = cap_mesh_obj
+        target_sub = str(merged.get("targetSubNode") or "head").lower()
+        if source_mesh_obj is None:
+            for imp in imported_objs:
+                if imp.type == 'MESH' and (target_sub in imp.name.lower() or "body" in imp.name.lower()):
+                    source_mesh_obj = imp
+                    break
+        if source_mesh_obj is None:
+            source_mesh_obj = next((imp for imp in imported_objs if imp.type == 'MESH'), None)
+        if source_mesh_obj is None:
+            return
+
+        style = str(merged.get("style") or "short-layered")
+        strand_count = int(clamp(merged.get("strandCount", 12000), 500, 40000))
+        clump_strength = clamp(merged.get("clump", 0.82), 0.0, 1.0)
+        radius = clamp(merged.get("radius", 0.0006), 0.0001, 0.005)
+        seed = int(clamp(merged.get("seed", 42), 0, 999999))
+
+        rng = random.Random(seed)
+        mesh = source_mesh_obj.data
+        mesh.calc_loop_triangles()
+        all_z = [v.co.z for v in mesh.vertices]
+        if not all_z:
+            return
+        max_z, min_z = max(all_z), min(all_z)
+        crown_cut = max_z - max(0.06, (max_z - min_z) * (0.85 if cap_mesh_obj else 0.14))
+
+        tris = []
+        areas = []
+        for tri in mesh.loop_triangles:
+            v0 = mesh.vertices[tri.vertices[0]].co.copy()
+            v1 = mesh.vertices[tri.vertices[1]].co.copy()
+            v2 = mesh.vertices[tri.vertices[2]].co.copy()
+            if (v0.z + v1.z + v2.z) / 3.0 < crown_cut:
+                continue
+            n = tri.normal.normalized()
+            area = 0.5 * (v1 - v0).cross(v2 - v0).length
+            if area > 1e-9:
+                tris.append((v0, v1, v2, n))
+                areas.append(area)
+        if not tris:
+            return
+
+        total_area = sum(areas)
+        cdf = []
+        acc = 0.0
+        for a in areas:
+            acc += a / total_area
+            cdf.append(acc)
+
+        bm_head = bmesh.new()
+        bm_head.from_mesh(mesh)
+        head_bvh = BVHTree.FromBMesh(bm_head)
+        bm_head.free()
+        max_loft = 0.055 if style in ("bob-bangs", "long-straight", "ponytail") else 0.020
+
+        n_pts = 9 if style == "bob-bangs" else 7
+        strand_len_base = 0.14 if style == "bob-bangs" else 0.065 if style == "short-layered" else 0.24
+        positions: list[float] = []
+        radii: list[float] = []
+        sizes = [n_pts] * strand_count
+        for _ in range(strand_count):
+            ti = min(len(tris) - 1, bisect.bisect_left(cdf, rng.random()))
+            v0, v1, v2, n = tris[ti]
+            u, v_b = rng.random(), rng.random()
+            if u + v_b > 1.0:
+                u, v_b = 1.0 - u, 1.0 - v_b
+            cur = v0 + (v1 - v0) * u + (v2 - v0) * v_b
+            slen = strand_len_base * rng.uniform(0.75, 1.18)
+            step = slen / (n_pts - 1)
+            for s in range(n_pts):
+                t = s / (n_pts - 1)
+                if s > 0:
+                    arch = max(0.0, 1.0 - t * 2.4)
+                    dir_v = (n * (0.28 * arch) + Vector((0.0, 0.0, -0.95))).normalized()
+                    cur = constrain_hair_to_head_envelope(cur + dir_v * step, head_bvh, min_clear=0.003, max_loft=max_loft)
+                positions.extend((cur.x, cur.y, cur.z))
+                radii.append(radius * (1.0 - 0.80 * (t ** 1.25)))
+
+        # O(N) spatial hash clumping for cohesive sculpted hair locks
+        if clump_strength > 0.01:
+            cell = 0.015
+            stride = n_pts * 3
+            csum: dict[tuple[int, int, int], list[float]] = {}
+            ccnt: dict[tuple[int, int, int], int] = {}
+            keys = []
+            for i in range(strand_count):
+                b = i * stride
+                k = (int(math.floor(positions[b] / cell)), int(math.floor(positions[b + 1] / cell)), int(math.floor(positions[b + 2] / cell)))
+                keys.append(k)
+                if k not in csum:
+                    csum[k] = [0.0] * stride
+                    ccnt[k] = 0
+                acc_v = csum[k]
+                for j in range(stride):
+                    acc_v[j] += positions[b + j]
+                ccnt[k] += 1
+            cavg = {k: [v / ccnt[k] for v in vec] for k, vec in csum.items()}
+            for i in range(strand_count):
+                if (i % 23) == 0:
+                    continue
+                b = i * stride
+                avg = cavg[keys[i]]
+                for s in range(1, n_pts):
+                    t = s / (n_pts - 1)
+                    w = clump_strength * (t ** 1.05)
+                    off = s * 3
+                    positions[b + off] += (avg[off] - positions[b + off]) * w
+                    positions[b + off + 1] += (avg[off + 1] - positions[b + off + 1]) * w
+                    positions[b + off + 2] += (avg[off + 2] - positions[b + off + 2]) * w
+
+        cdata = bpy.data.hair_curves.new(name=f"{oid}_HairCurves")
+        cdata.add_curves(sizes)
+        cdata.points.foreach_set("position", positions)
+        if "radius" not in cdata.attributes:
+            cdata.attributes.new("radius", "FLOAT", "POINT")
+        cdata.attributes["radius"].data.foreach_set("value", radii)
+        hair_obj = bpy.data.objects.new(name=f"{oid}_HairCurves", object_data=cdata)
+        bpy.context.collection.objects.link(hair_obj)
+        hair_obj.parent = source_mesh_obj
+
+        # Principled Hair BSDF (Chiang Melanin model)
+        hmat = bpy.data.materials.new(name=f"{oid}_HairBSDF")
+        if bpy.app.version < (5, 0, 0):
+            hmat.use_nodes = True
+        hnt = hmat.node_tree
+        hnt.nodes.clear()
+        hout = hnt.nodes.new("ShaderNodeOutputMaterial")
+        hb = hnt.nodes.new("ShaderNodeBsdfHairPrincipled")
+        hb.model = "CHIANG"
+        hb.parametrization = "MELANIN"
+        hb.inputs["Melanin"].default_value = clamp(merged.get("melanin", 0.95), 0.0, 1.0)
+        hb.inputs["Melanin Redness"].default_value = clamp(merged.get("melaninRedness", 0.16), 0.0, 1.0)
+        hb.inputs["Roughness"].default_value = clamp(merged.get("roughness", 0.25), 0.05, 1.0)
+        hb.inputs["Radial Roughness"].default_value = 0.40
+        hb.inputs["Coat"].default_value = clamp(merged.get("coat", 0.35), 0.0, 1.0)
+        hb.inputs["Random Color"].default_value = 0.22
+        hnt.links.new(hb.outputs["BSDF"], hout.inputs["Surface"])
+        hair_obj.data.materials.append(hmat)
+
+        ng_map = load_builtin_hair_node_groups()
+        noise_amt = clamp(merged.get("noise", 0.0015), 0.0, 0.02)
+        frizz_amt = clamp(merged.get("frizz", 0.0010), 0.0, 0.02)
+        if "Hair Curves Noise" in ng_map and noise_amt > 1e-5:
+            mn = hair_obj.modifiers.new("WaveNoise", "NODES")
+            mn.node_group = ng_map["Hair Curves Noise"]
+            set_gn_modifier_input(mn, "Input_3", 0.25)
+            set_gn_modifier_input(mn, "Input_14", noise_amt)
+            set_gn_modifier_input(mn, "Input_11", 16.0)
+            set_gn_modifier_input(mn, "Input_8", seed + 7)
+        if "Frizz Hair Curves" in ng_map and frizz_amt > 1e-5:
+            mf = hair_obj.modifiers.new("FlyawayFrizz", "NODES")
+            mf.node_group = ng_map["Frizz Hair Curves"]
+            set_gn_modifier_input(mf, "Input_3", 0.12)
+            set_gn_modifier_input(mf, "Input_11", frizz_amt)
+            set_gn_modifier_input(mf, "Input_2", 0.35)
+            set_gn_modifier_input(mf, "Input_8", seed + 11)
+    except Exception:
         pass
 
 
@@ -843,13 +2303,127 @@ def apply_camera_state(cam_obj: bpy.types.Object, cam_state: dict, scene_doc: di
         if focus_dist is None:
             focus_dist = (three_vec_to_blender(target) - three_vec_to_blender(pos)).length
         cam_obj.data.dof.focus_distance = max(0.05, float(focus_dist))
-        aperture = cam_state.get("aperture")
-        if aperture is None:
-            aperture = dof_cfg.get("aperture", 0.02)
-        fstop = clamp(0.056 / max(float(aperture), 0.002), 0.95, 16.0)
+        dof_fstop = dof_cfg.get("fstop")
+        if dof_fstop is not None:
+            fstop = clamp(float(dof_fstop), 0.95, 16.0)
+        else:
+            aperture = cam_state.get("aperture")
+            if aperture is None:
+                aperture = dof_cfg.get("aperture", 0.02)
+            fstop = clamp(0.056 / max(float(aperture), 0.002), 0.95, 16.0)
         cam_obj.data.dof.aperture_fstop = fstop
+        cam_obj.data.dof.aperture_blades = int(clamp(dof_cfg.get("blades", 7), 0, 12))
     else:
         cam_obj.data.dof.use_dof = False
+
+
+def setup_cinema_lighting_preset(scene_doc: dict) -> list[bpy.types.Object]:
+    """Optional calibrated style-neutral cinema lighting rig synthesized in Blender (`stopmotion-warm-cool`, `vinyl-studio-rim`, `clay-softbox`)."""
+    render_cfg = scene_doc.get("render") or {}
+    preset = str(render_cfg.get("lightingPreset") or "none")
+    if preset not in ("stopmotion-warm-cool", "vinyl-studio-rim", "clay-softbox"):
+        return []
+
+    cam_cfg = scene_doc.get("camera") or {}
+    tgt_three = cam_cfg.get("target") or [0.0, 1.0, 0.0]
+    tgt_b = three_vec_to_blender(tgt_three)
+
+    def add_area(name: str, offset_b: tuple[float, float, float], color_hex: str, energy: float, size: float) -> bpy.types.Object:
+        ld = bpy.data.lights.new(name=name, type="AREA")
+        ld.shape = "DISK"
+        ld.size = float(size)
+        ld.color = hex_to_linear_rgba(color_hex, "#ffffff", 1.0)[:3]
+        ld.energy = float(energy)
+        lo = bpy.data.objects.new(name=name, object_data=ld)
+        bpy.context.collection.objects.link(lo)
+        lo.location = tgt_b + Vector(offset_b)
+        direction = tgt_b - lo.location
+        lo.rotation_mode = "QUATERNION"
+        lo.rotation_quaternion = (direction if direction.length > 1e-5 else Vector((0, 0, -1))).to_track_quat("-Z", "Y")
+        return lo
+
+    if preset == "stopmotion-warm-cool":
+        return [
+            add_area("__pi3d_preset_key_warm", (1.02, -1.28, 0.62), "#FFD19D", 82.0, 0.72),
+            add_area("__pi3d_preset_rim_amber", (0.72, 0.96, 0.68), "#FF9A36", 285.0, 0.58),
+            add_area("__pi3d_preset_rim_cool", (-1.42, 0.88, 0.44), "#5D96E0", 62.0, 1.12),
+            add_area("__pi3d_preset_bounce_warm", (-0.48, -1.10, -0.30), "#FFE3C2", 12.0, 1.00),
+        ]
+    if preset == "vinyl-studio-rim":
+        return [
+            add_area("__pi3d_preset_key_soft", (0.85, -1.45, 0.80), "#FFF4E8", 68.0, 1.05),
+            add_area("__pi3d_preset_rim_ice", (-1.20, 0.95, 0.55), "#5EB4FF", 150.0, 0.85),
+            add_area("__pi3d_preset_rim_gold", (1.15, 0.85, 0.48), "#FFAE4C", 135.0, 0.75),
+        ]
+    # clay-softbox
+    return [
+        add_area("__pi3d_preset_softbox_top", (0.45, -1.15, 1.05), "#FFF0DC", 90.0, 1.45),
+        add_area("__pi3d_preset_softbox_fill", (-1.25, -0.85, 0.40), "#D8E6F8", 38.0, 1.35),
+        add_area("__pi3d_preset_softbox_rim", (0.65, 1.15, 0.72), "#FFC178", 120.0, 0.85),
+    ]
+
+
+def setup_compositor_postfx(scene_doc: dict) -> None:
+    """Wire Blender 4.2 & 5.3 compatible subtle Fog Glow / Bloom halation when `render.bloom.enabled` is true."""
+    bloom = (scene_doc.get("render") or {}).get("bloom") or {}
+    if not bloom.get("enabled"):
+        return
+    try:
+        scene = bpy.context.scene
+        threshold = clamp(bloom.get("threshold", 1.35), 0.1, 5.0)
+        strength = clamp(bloom.get("strength", 0.22), 0.0, 1.5)
+        radius = clamp(bloom.get("radius", 0.55), 0.1, 2.0)
+
+        if hasattr(scene, "compositing_node_group") and bpy.app.version >= (5, 0, 0):
+            ng = bpy.data.node_groups.new("Pi3DCompositor", "CompositorNodeTree")
+            ng.interface.new_socket(name="Image", in_out="OUTPUT", socket_type="NodeSocketColor")
+            scene.compositing_node_group = ng
+            rl = ng.nodes.new("CompositorNodeRLayers")
+            gl = ng.nodes.new("CompositorNodeGlare")
+            if "Type" in gl.inputs:
+                try_set_enum(gl.inputs["Type"], "default_value", ["Fog Glow", "Bloom", "FOG_GLOW"])
+            if "Quality" in gl.inputs:
+                try_set_enum(gl.inputs["Quality"], "default_value", ["MEDIUM", "Medium", "HIGH", "High"])
+            if "Threshold" in gl.inputs:
+                gl.inputs["Threshold"].default_value = threshold
+            if "Strength" in gl.inputs:
+                gl.inputs["Strength"].default_value = strength
+            if "Size" in gl.inputs:
+                gl.inputs["Size"].default_value = clamp(radius, 0.1, 1.0)
+            out_n = ng.nodes.new("NodeGroupOutput")
+            ng.links.new(rl.outputs["Image"], gl.inputs["Image"])
+            ng.links.new(gl.outputs["Image"], out_n.inputs["Image"])
+        else:
+            scene.use_nodes = True
+            nt = scene.node_tree
+            nt.nodes.clear()
+            rl = nt.nodes.new("CompositorNodeRLayers")
+            gl = nt.nodes.new("CompositorNodeGlare")
+            try_set_enum(gl, "glare_type", ["FOG_GLOW", "BLOOM"])
+            gl.threshold = threshold
+            gl.mix = clamp(strength - 1.0, -0.95, 0.2)
+            gl.size = int(clamp(round(radius * 7), 6, 9))
+            comp = nt.nodes.new("CompositorNodeComposite")
+            nt.links.new(rl.outputs["Image"], gl.inputs["Image"])
+            nt.links.new(gl.outputs["Image"], comp.inputs["Image"])
+    except Exception:
+        pass
+
+
+def apply_stop_motion_boil(step_idx: int, sm_cfg: dict) -> None:
+    """Apply subtle deterministic per-step particle hair seed micro-boil for handcrafted stop-motion cadence."""
+    boil = clamp(sm_cfg.get("subtleBoil", 0.0), 0.0, 1.0)
+    if boil <= 1e-4:
+        return
+    base_seed = int(sm_cfg.get("seed", 17))
+    for obj in bpy.data.objects:
+        if obj.type != "MESH":
+            continue
+        for ps in getattr(obj, "particle_systems", []):
+            if getattr(ps.settings, "type", "") == "HAIR":
+                ps.seed = (base_seed + step_idx * 31 + hash(obj.name) % 997) & 0x7FFFFFFF
+                if hasattr(ps.settings, "brownian_factor"):
+                    ps.settings.brownian_factor = max(0.0005, ps.settings.brownian_factor * (1.0 + 0.08 * boil * (((step_idx % 3) - 1))))
 
 
 def try_set_enum(obj, attr: str, candidates: list[str]) -> str | None:
@@ -867,10 +2441,18 @@ def configure_render_engine(args: argparse.Namespace, scene_doc: dict) -> None:
     scene.render.resolution_x = int(clamp(args.width, 160, 3840))
     scene.render.resolution_y = int(clamp(args.height, 120, 2160))
     scene.render.resolution_percentage = 100
+    if hasattr(scene.render.image_settings, "media_type"):
+        scene.render.image_settings.media_type = 'IMAGE'
     scene.render.image_settings.file_format = 'PNG'
     scene.render.image_settings.color_mode = 'RGBA' if args.transparent == "1" else 'RGB'
     scene.render.image_settings.color_depth = '8'
     scene.render.use_file_extension = True
+    if hasattr(scene.render, "hair_type"):
+        try:
+            scene.render.hair_type = 'STRIP'
+            scene.render.hair_subdiv = 2
+        except Exception:
+            pass
 
     # Color management: AgX / ACES / Khronos PBR Neutral / Standard (try_set_enum avoids dynamic OCIO enum_items quirks)
     tm = ((scene_doc.get("environment") or {}).get("toneMapping") or "aces").lower()
@@ -936,6 +2518,10 @@ def configure_render_engine(args: argparse.Namespace, scene_doc: dict) -> None:
                 pass
         if chosen_device == "CPU":
             scene.cycles.device = 'CPU'
+        if chosen_device == "METAL":
+            # Guard every loaded material against Blender 5.x Metal ShaderNodeAmbientOcclusion radiance blowup
+            for mat in bpy.data.materials:
+                strip_metal_unsafe_ao_nodes(mat)
         log_progress(f"engine=cycles device={chosen_device} samples={samples} denoise={int(denoise)}")
     else:
         chosen_eevee = try_set_enum(scene.render, "engine", ["BLENDER_EEVEE_NEXT", "BLENDER_EEVEE"]) or "BLENDER_EEVEE"
@@ -1012,20 +2598,48 @@ def build_scene_objects(
                 for imp in imported:
                     if imp.parent is None:
                         imp.parent = anchor
-                    glb_subnode_rest[f"{oid}::{imp.name}"] = (
+                    rest_euler = (
+                        imp.rotation_quaternion.to_euler('XYZ')
+                        if imp.rotation_mode == 'QUATERNION'
+                        else imp.rotation_euler.copy()
+                    )
+                    rest_tuple = (
                         imp.location.copy(),
-                        imp.rotation_euler.copy(),
+                        rest_euler,
                         imp.scale.copy(),
                     )
-                    # Optional material overrides (e.g. fuzz/subsurface/sheen) on imported GLB meshes
+                    glb_subnode_rest[f"{oid}::{imp.name}"] = rest_tuple
+                    base_imp_name = strip_blender_dup_suffix(imp.name)
+                    if base_imp_name != imp.name:
+                        glb_subnode_rest.setdefault(f"{oid}::{base_imp_name}", rest_tuple)
+                    # Sanitize Metal-unsafe ShaderNodeAmbientOcclusion on imported GLB materials
+                    if imp.type == 'MESH':
+                        for slot in imp.material_slots:
+                            strip_metal_unsafe_ao_nodes(slot.material)
+                    # Optional material overrides (e.g. weave/fuzz/subsurface/sheen) on imported GLB meshes
                     if imp.type == 'MESH' and isinstance(mat_spec, dict):
+                        if isinstance(mat_spec.get("weave"), dict):
+                            wmat = build_pbr_material(
+                                f"{oid}_{imp.name}_WeaveMat",
+                                mat_spec,
+                                workspace_root,
+                                scene_base_dir,
+                                temp_dir,
+                            )
+                            imp.data.materials.clear()
+                            imp.data.materials.append(wmat)
+                            sub_lvl = int(clamp(mat_spec.get("subdivisionLevel", 2), 0, 4))
+                            if sub_lvl > 0:
+                                sub = imp.modifiers.new(name="Pi3DSubdiv", type='SUBSURF')
+                                sub.levels = min(sub_lvl, 2)
+                                sub.render_levels = sub_lvl
                         if isinstance(mat_spec.get("fuzz"), dict) and mat_spec["fuzz"].get("enabled"):
                             base_m = imp.data.materials[0] if len(imp.data.materials) > 0 else None
                             attach_procedural_fuzz(imp, mat_spec["fuzz"], base_m)
                         if any(k in mat_spec for k in ("subsurface", "sheen", "sheenColor", "sheenRoughness")):
                             for slot in imp.material_slots:
                                 if slot.material and slot.material.node_tree:
-                                    bsdf = next((n for n in slot.material.node_tree.nodes if n.type == 'BSDF_PRINCIPLED'), None)
+                                    bsdf = find_bsdf(slot.material)
                                     if bsdf is not None:
                                         if "subsurface" in mat_spec:
                                             set_bsdf_input(bsdf, ["Subsurface Weight", "Subsurface"], clamp(mat_spec["subsurface"], 0.0, 1.0))
@@ -1040,6 +2654,8 @@ def build_scene_objects(
                                             set_bsdf_input(bsdf, ["Sheen Roughness"], clamp(mat_spec["sheenRoughness"], 0.0, 1.0))
                                         if mat_spec.get("sheenColor"):
                                             set_bsdf_input(bsdf, ["Sheen Tint"], hex_to_linear_rgba(mat_spec["sheenColor"], "#ffffff", 1.0))
+                if isinstance(spec.get("hairGroom"), dict) and (spec["hairGroom"].get("enabled") or spec["hairGroom"].get("groomPath")):
+                    attach_hair_groom(oid, anchor, imported, spec["hairGroom"], workspace_root, scene_base_dir, temp_dir)
         else:
             mesh = create_primitive_mesh(oid, otype, geom)
             bobj = bpy.data.objects.new(name=oid, object_data=mesh)
@@ -1056,6 +2672,13 @@ def build_scene_objects(
                 image_src=img_src,
             )
             bobj.data.materials.append(mat)
+            if isinstance(mat_spec, dict) and (mat_spec.get("displacementMap") or mat_spec.get("weave") or mat_spec.get("subdivisionLevel")):
+                default_sub = 2 if (mat_spec.get("displacementMap") or mat_spec.get("weave")) else 0
+                sub_lvl = int(clamp(mat_spec.get("subdivisionLevel", default_sub), 0, 4))
+                if sub_lvl > 0:
+                    sub = bobj.modifiers.new(name="Pi3DSubdiv", type='SUBSURF')
+                    sub.levels = min(sub_lvl, 2)
+                    sub.render_levels = sub_lvl
             if isinstance(mat_spec, dict) and isinstance(mat_spec.get("fuzz"), dict) and mat_spec["fuzz"].get("enabled"):
                 attach_procedural_fuzz(bobj, mat_spec["fuzz"], mat)
             obj_map[oid] = bobj
@@ -1289,14 +2912,15 @@ def apply_evaluated_frame(
             continue
         oid, sub_name = key.split("::", 1)
         for imp in glb_children_map.get(oid, []):
-            if imp.name != sub_name:
+            if imp.name != sub_name and strip_blender_dup_suffix(imp.name) != sub_name:
                 continue
-            rest = glb_subnode_rest.get(key)
+            rest = glb_subnode_rest.get(f"{oid}::{imp.name}") or glb_subnode_rest.get(key)
             if rest is not None:
                 pos_off = three_vec_to_blender(tf.get("position") or [0.0, 0.0, 0.0])
                 rot = tf.get("rotation") or [0.0, 0.0, 0.0]
                 scl = tf.get("scale") or [1.0, 1.0, 1.0]
                 imp.location = rest[0] + pos_off
+                imp.rotation_mode = 'XYZ'
                 imp.rotation_euler = Euler((rest[1].x + rot[0], rest[1].y - rot[2], rest[1].z + rot[1]), 'XYZ')
                 imp.scale = Vector((rest[2].x * scl[0], rest[2].y * scl[2], rest[2].z * scl[1]))
 
@@ -1312,7 +2936,13 @@ def apply_evaluated_frame(
             for imp in glb_children_map.get(oid, []):
                 if imp.type != 'MESH' or not imp.data.shape_keys:
                     continue
-                if mesh_filter and imp.name != mesh_filter and imp.data.name != mesh_filter:
+                if (
+                    mesh_filter
+                    and imp.name != mesh_filter
+                    and strip_blender_dup_suffix(imp.name) != mesh_filter
+                    and imp.data.name != mesh_filter
+                    and strip_blender_dup_suffix(imp.data.name) != mesh_filter
+                ):
                     continue
                 kb = imp.data.shape_keys.key_blocks.get(morph_name)
                 if kb is not None:
@@ -1387,8 +3017,10 @@ def main() -> int:
 
     try:
         configure_render_engine(args, scene_doc)
+        setup_compositor_postfx(scene_doc)
         setup_world(scene_doc, workspace_root, scene_base_dir, transparent=(args.transparent == "1"))
         light_map = setup_lights(scene_doc)
+        setup_cinema_lighting_preset(scene_doc)
         cam_obj = setup_camera(scene_doc)
         obj_map, glb_children_map, glb_subnode_rest, glb_actions_map, glb_action_targets = build_scene_objects(
             scene_doc, workspace_root, scene_base_dir, temp_dir
@@ -1463,6 +3095,11 @@ def main() -> int:
         total = len(frames_to_render)
         rendered_paths: list[Path] = []
         resume = args.resume == "1"
+        sm_cfg = (scene_doc.get("render") or {}).get("stopMotion") or {}
+        sm_enabled = bool(sm_cfg.get("enabled"))
+        sm_step = max(1, min(4, int(sm_cfg.get("stepFrames", 2)))) if sm_enabled else 1
+        last_step_bucket = -1
+        last_rendered_step_file: Path | None = None
 
         for idx, entry in enumerate(frames_to_render):
             frame_file = out_dir / f"frame_{idx + 1:04d}.png"
@@ -1471,8 +3108,18 @@ def main() -> int:
                 pct = int(round(((idx + 1) / total) * 100))
                 log_progress(f"frame {idx + 1}/{total} ({pct}%) [resumed]")
                 continue
+            step_bucket = idx // sm_step
+            if sm_enabled and sm_step > 1 and step_bucket == last_step_bucket and last_rendered_step_file is not None and last_rendered_step_file.is_file():
+                shutil.copy2(last_rendered_step_file, frame_file)
+                rendered_paths.append(frame_file)
+                pct = int(round(((idx + 1) / total) * 100))
+                log_progress(f"frame {idx + 1}/{total} ({pct}%) [held]")
+                continue
+            step_entry = frames_to_render[step_bucket * sm_step] if sm_enabled and sm_step > 1 else entry
+            if sm_enabled:
+                apply_stop_motion_boil(step_bucket, sm_cfg)
             apply_evaluated_frame(
-                entry,
+                step_entry,
                 scene_doc,
                 cam_obj,
                 obj_map,
@@ -1485,6 +3132,8 @@ def main() -> int:
             bpy.context.scene.render.filepath = str(frame_file)
             bpy.ops.render.render(write_still=True)
             rendered_paths.append(frame_file)
+            last_step_bucket = step_bucket
+            last_rendered_step_file = frame_file
             pct = int(round(((idx + 1) / total) * 100))
             log_progress(f"frame {idx + 1}/{total} ({pct}%)")
 

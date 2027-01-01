@@ -3,6 +3,8 @@
  * Manages drafts, revision CAS, human-lock protection, candidate resolution, and `pi-video` handoff metadata.
  */
 import { createHash, randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { basename } from 'node:path';
 import type { HostedToolResult } from '@chengzhiyi/pi-web-protocol';
 import {
   buildWorldInspectionReport,
@@ -51,6 +53,19 @@ import {
   type OfflineRenderJobView,
   type RenderBackendStatus,
 } from '../render/backend.ts';
+import {
+  inspectCachedPack,
+  listCuratedPackStatuses,
+  resolvePacksRoot,
+  syncAssetPack,
+  type PbrMapSlot,
+} from '../packs/cache.ts';
+import { findCuratedPack, parsePackRef } from '../packs/registry.ts';
+import {
+  ARKIT_CORE_SHAPE_KEYS,
+  GAME_ENGINE_TO_PI3D_BONE_MAP,
+  normalizeCharacterForgeSpec,
+} from '../forge/character-spec.ts';
 
 export interface Scene3DLookRenderRequest {
   scene: Scene3DDocument;
@@ -824,6 +839,14 @@ export class Scene3DStore {
         return this.runRenderOfflineTool(input, execContext);
       }
 
+      case 'material_pack': {
+        return this.runMaterialPackTool(input, guard);
+      }
+
+      case 'character_forge': {
+        return this.runCharacterForgeTool(input);
+      }
+
       default:
         throw new Scene3DError(`未知的工具动作：${action}`, 400, 'unknown_action');
     }
@@ -1034,6 +1057,227 @@ export class Scene3DStore {
     }
 
     throw new Scene3DError(`不支持的 scene3d_render mode: ${mode}`, 400, 'invalid_input');
+  }
+
+  private async runMaterialPackTool(
+    input: Record<string, unknown>,
+    guard: () => void,
+  ): Promise<{ text: string; details: Record<string, unknown> }> {
+    const mode = typeof input.mode === 'string' ? input.mode : 'list';
+    const packsRoot = resolvePacksRoot();
+
+    if (mode === 'list') {
+      const packs = await listCuratedPackStatuses(packsRoot);
+      const lines = [
+        `CC0 Asset & 4K PBR Pack Cache (${packsRoot}):`,
+        ...packs.map(
+          (p) =>
+            `- ${p.id} [${p.kind}, ${p.license}, default=${p.defaultResolution}]: ${p.cached ? 'cached (offline-ready)' : 'not-cached'} — ${p.label}`,
+        ),
+      ];
+      return {
+        text: lines.join('\n'),
+        details: { packsRoot, packs },
+      };
+    }
+
+    const packRef = typeof input.packRef === 'string' ? input.packRef.trim() : '';
+    if (!packRef) {
+      throw new Scene3DError('material_pack status / sync 模式必须提供 packRef（例如 polyhaven:knitted_fleece@4k）', 400, 'invalid_input');
+    }
+    const resolution = typeof input.resolution === 'string' && input.resolution.trim() ? input.resolution.trim() : undefined;
+
+    if (mode === 'status') {
+      let status;
+      try {
+        status = await inspectCachedPack(packRef, { packsRoot, resolution });
+      } catch (err) {
+        throw new Scene3DError(err instanceof Error ? err.message : String(err), 400, 'invalid_input');
+      }
+      return {
+        text: `Pack ${status.ref}: ${status.cached ? 'cached' : 'not-cached'} (${status.cacheDir})`,
+        details: { ...status },
+      };
+    }
+
+    if (mode === 'sync') {
+      let status;
+      try {
+        status = await syncAssetPack(packRef, {
+          packsRoot,
+          resolution,
+          offlineOnly: input.offlineOnly === true,
+        });
+      } catch (err) {
+        throw new Scene3DError(err instanceof Error ? err.message : String(err), 400, 'pack_sync_failed');
+      }
+
+      const workspaceMaps: Record<string, string> = {};
+      let materialSnippet: Record<string, unknown> | undefined;
+      if (typeof input.copyToWorkspaceDir === 'string' && input.copyToWorkspaceDir.trim()) {
+        const cleanDir = sanitizeWorkspaceDir(input.copyToWorkspaceDir.trim());
+        const slotToMaterialField: Record<PbrMapSlot, string> = {
+          color: 'map',
+          normal: 'normalMap',
+          roughness: 'roughnessMap',
+          displacement: 'displacementMap',
+          ao: 'aoMap',
+        };
+        const parsed = parsePackRef(packRef, resolution);
+        const curated = findCuratedPack(parsed.source, parsed.assetId);
+        materialSnippet = {
+          ...(curated?.recommendedMaterial ?? {}),
+          materialPackRef: status.ref,
+        };
+        for (const [slot, absFile] of Object.entries(status.maps) as Array<[PbrMapSlot, string]>) {
+          const fname = basename(absFile);
+          const relDest = `${cleanDir}/${fname}`;
+          const bytes = await readFile(absFile);
+          const existing = await this.io.readBinaryIfExists(relDest);
+          await this.io.saveBinary(relDest, bytes.toString('base64'), existing?.hash ?? null, guard);
+          workspaceMaps[slot] = relDest;
+          materialSnippet[slotToMaterialField[slot]] = relDest;
+        }
+      }
+
+      const lines = [
+        `Synced CC0 pack ${status.ref} (${status.license}) -> ${status.cacheDir}`,
+        ...(Object.keys(workspaceMaps).length > 0
+          ? [`Copied PBR maps to workspace: ${Object.values(workspaceMaps).join(', ')}`]
+          : []),
+      ];
+      return {
+        text: lines.join('\n'),
+        details: {
+          ...status,
+          ...(Object.keys(workspaceMaps).length > 0 ? { workspaceMaps, materialSnippet } : {}),
+        },
+      };
+    }
+
+    throw new Scene3DError(`不支持的 scene3d_material_pack mode: ${mode}`, 400, 'invalid_input');
+  }
+
+  private async runCharacterForgeTool(
+    input: Record<string, unknown>,
+  ): Promise<HostedToolResult | { text: string; details: Record<string, unknown> }> {
+    const mode = typeof input.mode === 'string' ? input.mode : 'status';
+    const backend = this.backends.get('blender-cycles');
+
+    if (mode === 'status') {
+      const blender = await backend.detect();
+      const mpfb = await inspectCachedPack('mpfb:v2.0.18');
+      const stylized = await inspectCachedPack('blender-studio:human-base-meshes');
+      const snowRig = await inspectCachedPack('blender-studio:snow-v5');
+      const rainRig = await inspectCachedPack('blender-studio:rain-v4');
+      const ellieRig = await inspectCachedPack('blender-studio:ellie-v1');
+      const lines = [
+        '3D Character Forge Status:',
+        `- Blender (>= 4.2): ${blender.available ? `ready (${blender.version ?? 'ok'})` : `unavailable — ${blender.reason ?? ''}`}`,
+        '- Handcrafted Stop-Motion / Clay / Vinyl Engine (`archetype: "handcrafted"`): ready (built-in, zero external download; presets: `needle-felt`, `matte-clay`, `designer-vinyl`)',
+        `- MPFB2 Parametric Engine (mpfb:v2.0.18): ${mpfb.cached ? 'cached' : 'not-cached (sync via scene3d_material_pack)'}`,
+        `- Blender Studio CC0 Stylized Base Meshes: ${stylized.cached ? 'cached' : 'not-cached (optional, sync via scene3d_material_pack)'}`,
+        `- Blender Studio CC-BY Rigs: snow-v5=${snowRig.cached ? 'cached' : 'not-cached'}, rain-v4=${rainRig.cached ? 'cached' : 'not-cached'}, ellie-v1=${ellieRig.cached ? 'cached' : 'not-cached'}`,
+        `- Canonical Rig Standard: pi3d-biped-v1 (${Object.keys(GAME_ENGINE_TO_PI3D_BONE_MAP).length} mapped slots + 5-finger bones)`,
+        `- Core Shape Keys: ${ARKIT_CORE_SHAPE_KEYS.length} ARKit blendshapes`,
+      ];
+      return {
+        text: lines.join('\n'),
+        details: {
+          blender,
+          handcraftedPresets: ['needle-felt', 'matte-clay', 'designer-vinyl'],
+          packs: { mpfb, stylized, snowRig, rainRig, ellieRig },
+          rigStandard: 'pi3d-biped-v1',
+          boneMap: GAME_ENGINE_TO_PI3D_BONE_MAP,
+          shapeKeys: ARKIT_CORE_SHAPE_KEYS,
+        },
+      };
+    }
+
+    if (mode === 'job_status' || mode === 'cancel') {
+      const jobId = typeof input.jobId === 'string' ? input.jobId.trim() : '';
+      if (!jobId) {
+        throw new Scene3DError('character_forge job_status / cancel 模式必须提供 jobId', 400, 'invalid_input');
+      }
+      const waitMs =
+        typeof input.waitMs === 'number' && Number.isFinite(input.waitMs)
+          ? Math.max(0, Math.min(25_000, Math.round(input.waitMs)))
+          : 0;
+      const view = mode === 'cancel' ? await backend.cancelJob!(jobId) : await backend.getJobStatus!(jobId, waitMs);
+      return this.formatOfflineJobToolResult(view);
+    }
+
+    if (mode === 'forge') {
+      const detected = await backend.detect();
+      if (!detected.available) {
+        return {
+          text: `Blender (>= 4.2) is required to forge 3D characters: ${detected.reason ?? 'not installed'}.\n${detected.help ? `Install guide: ${detected.help}` : ''}`,
+          details: { available: false, blender: detected },
+        };
+      }
+      if (!backend.startForgeCharacterJob) {
+        throw new Scene3DError('Blender backend does not expose forge_character command.', 501, 'unsupported_backend');
+      }
+
+      const spec = normalizeCharacterForgeSpec(input.spec);
+      if (spec.customBasePath) {
+        spec.customBasePath = assertRelativePath(spec.customBasePath, new Set(['.glb', '.gltf', '.blend']));
+      }
+      if (spec.customHeadPath) {
+        spec.customHeadPath = assertRelativePath(spec.customHeadPath, new Set(['.glb', '.gltf', '.blend']));
+      }
+      const rawOut =
+        typeof input.outputPath === 'string' && input.outputPath.trim()
+          ? input.outputPath.trim()
+          : `assets/characters/character-${randomUUID().slice(0, 6)}.glb`;
+      const outputPath = assertRelativePath(
+        rawOut.toLowerCase().endsWith('.glb') ? rawOut : `${rawOut}.glb`,
+        new Set(['.glb']),
+      );
+      const groomOutputPath =
+        typeof input.groomOutputPath === 'string' && input.groomOutputPath.trim()
+          ? assertRelativePath(input.groomOutputPath.trim(), new Set(['.json']))
+          : `${outputPath.slice(0, -4)}.groom.json`;
+
+      const waitMs =
+        typeof input.waitMs === 'number' && Number.isFinite(input.waitMs)
+          ? Math.max(0, Math.min(25_000, Math.round(input.waitMs)))
+          : 25_000;
+
+      const view = await backend.startForgeCharacterJob({
+        spec: spec as unknown as Record<string, unknown>,
+        outputPath,
+        groomOutputPath,
+        waitMs,
+      });
+
+      const sceneObjectSnippet = {
+        id: `char-${outputPath.split('/').pop()?.replace(/\.glb$/i, '') ?? 'hero'}`,
+        type: 'glb' as const,
+        geometry: { assetPath: outputPath },
+        position: [0, 0, 0] as [number, number, number],
+        rotation: [0, 0, 0] as [number, number, number],
+        scale: [1, 1, 1] as [number, number, number],
+        hairGroom: {
+          ...spec.hair,
+          groomPath: groomOutputPath,
+        },
+      };
+
+      const formatted = this.formatOfflineJobToolResult(view);
+      return {
+        ...formatted,
+        details: {
+          ...(formatted.details as Record<string, unknown>),
+          spec,
+          outputPath,
+          groomOutputPath,
+          sceneObjectSnippet,
+        },
+      };
+    }
+
+    throw new Scene3DError(`不支持的 scene3d_character_forge mode: ${mode}`, 400, 'invalid_input');
   }
 
   private recordOfflineExportIfDone(
@@ -1815,12 +2059,15 @@ export class Scene3DStore {
         obj.geometry.imageSrc = rewriteMap.get(obj.geometry.imageSrc)!;
       }
       if (obj.material) {
-        for (const slot of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'emissiveMap'] as const) {
+        for (const slot of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'emissiveMap', 'displacementMap'] as const) {
           const val = obj.material[slot];
           if (val && rewriteMap.has(val)) {
             obj.material[slot] = rewriteMap.get(val)!;
           }
         }
+      }
+      if (obj.hairGroom?.groomPath && rewriteMap.has(obj.hairGroom.groomPath)) {
+        obj.hairGroom.groomPath = rewriteMap.get(obj.hairGroom.groomPath)!;
       }
     }
 
