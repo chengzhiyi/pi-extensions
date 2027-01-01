@@ -469,3 +469,99 @@ test('studio-rig packs (direct .blend sync), ambientCG filename discovery, proce
     assert.doesNotMatch(py, /写给三岁|dad-laika|daughter-laika|cinema-studio|pi-ops/i);
   }
 });
+
+test('handcrafted stop-motion/clay/vinyl forge spec, cinema lightingPreset, DOF fstop/blades, and stopMotion cadence', async () => {
+  // 1. Auto-selects `handcrafted` when `craftStyle` is supplied without explicit archetype
+  const feltSpec = normalizeCharacterForgeSpec({
+    craftStyle: 'needle-felt',
+    age: 'toddler',
+    heightMeters: 0.82,
+    headToBodyRatio: 2.8,
+    handcrafted: {
+      collarStyle: 'scalloped-peter-pan',
+      surfaceImperfection: 0.72,
+      translucentHalo: true,
+      catchlightShape: 'softbox',
+      browFuzz: true,
+      mouthDimples: true,
+      hairAccent: { enabled: true, color: '#D24034', stitchColor: '#FAF0DE', side: 'right' },
+      expressionRest: { eyeOpen: 0.96, smile: 0.45, tender: 0.0, wetness: 0.0 },
+    },
+  });
+  assert.equal(feltSpec.archetype, 'handcrafted');
+  assert.equal(feltSpec.handcrafted?.craftStyle, 'needle-felt');
+  assert.equal(feltSpec.handcrafted?.collarStyle, 'scalloped-peter-pan');
+  assert.equal(feltSpec.handcrafted?.catchlightShape, 'softbox');
+  assert.equal(feltSpec.handcrafted?.translucentHalo, true);
+  assert.equal(feltSpec.handcrafted?.browFuzz, true);
+  assert.equal(feltSpec.handcrafted?.mouthDimples, true);
+  assert.equal(feltSpec.handcrafted?.hairAccent?.enabled, true);
+  assert.equal(feltSpec.hair.style, 'feathered-bob');
+
+  // 2. Designer-vinyl preset defaults to hairless smooth mascot idiom
+  const vinylSpec = normalizeCharacterForgeSpec({
+    archetype: 'handcrafted',
+    craftStyle: 'designer-vinyl',
+    heightMeters: 0.65,
+    headToBodyRatio: 2.2,
+  });
+  assert.equal(vinylSpec.archetype, 'handcrafted');
+  assert.equal(vinylSpec.handcrafted?.craftStyle, 'designer-vinyl');
+  assert.equal(vinylSpec.hair.style, 'none');
+  assert.equal(vinylSpec.handcrafted?.translucentHalo, false);
+  assert.equal(vinylSpec.handcrafted?.mouthDimples, false);
+
+  // 3. Matte-clay preset defaults cleanly
+  const claySpec = normalizeCharacterForgeSpec({
+    archetype: 'handcrafted',
+    craftStyle: 'matte-clay',
+    age: 'adult',
+  });
+  assert.equal(claySpec.handcrafted?.craftStyle, 'matte-clay');
+  assert.equal(claySpec.hair.style, 'tousled-layered');
+  assert.equal(claySpec.handcrafted?.collarStyle, 'ribbed-mock');
+
+  // 4. Scene render settings normalize cinema lightingPreset, DOF fstop/blades, stopMotion cadence, and handcrafted hair styles
+  const sceneDoc = normalizeScene({
+    schema: 'pi3d/v1',
+    title: 'Handcrafted Cinema Render Contract',
+    render: {
+      backend: 'blender-cycles',
+      lightingPreset: 'stopmotion-warm-cool',
+      dof: { enabled: true, fstop: 2.4, blades: 7, focusDistance: 2.1 },
+      bloom: { enabled: true, threshold: 1.35, strength: 0.22, radius: 0.55 },
+      stopMotion: { enabled: true, stepFrames: 2, subtleBoil: 0.18, seed: 42 },
+    },
+    objects: [
+      {
+        id: 'hero-felt',
+        type: 'glb',
+        geometry: { assetPath: 'assets/characters/hero.glb' },
+        position: [0, 0, 0],
+        rotation: [0, 0, 0],
+        scale: [1, 1, 1],
+        hairGroom: { enabled: true, style: 'feathered-bob', groomPath: 'assets/characters/hero.groom.json' },
+      },
+    ],
+  });
+  assert.equal(sceneDoc.render?.lightingPreset, 'stopmotion-warm-cool');
+  assert.equal(sceneDoc.render?.dof?.fstop, 2.4);
+  assert.equal(sceneDoc.render?.dof?.blades, 7);
+  assert.equal(sceneDoc.render?.stopMotion?.enabled, true);
+  assert.equal(sceneDoc.render?.stopMotion?.stepFrames, 2);
+  assert.equal(sceneDoc.render?.stopMotion?.subtleBoil, 0.18);
+  assert.equal(sceneDoc.objects[0]?.hairGroom?.style, 'feathered-bob');
+
+  // 5. Verify Blender scripts expose handcrafted forge & cinema presets cleanly (zero episode/character leakage)
+  const bridgePy = await readFile(new URL('../src/render/blender-bridge.py', import.meta.url), 'utf8');
+  const forgePy = await readFile(new URL('../src/render/blender-forge.py', import.meta.url), 'utf8');
+  assert.match(forgePy, /def forge_handcrafted_character/);
+  assert.match(forgePy, /def _hc_create_biped_armature/);
+  assert.match(bridgePy, /def apply_handcrafted_cycles_upgrades/);
+  assert.match(bridgePy, /def setup_cinema_lighting_preset/);
+  assert.match(bridgePy, /def setup_compositor_postfx/);
+  assert.match(bridgePy, /def apply_stop_motion_boil/);
+  for (const py of [bridgePy, forgePy]) {
+    assert.doesNotMatch(py, /dengdou|灯豆|写给三岁|dad-laika|daughter-laika|cinema-studio|pi-ops/i);
+  }
+});
