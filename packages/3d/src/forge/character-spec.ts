@@ -8,7 +8,51 @@
 import type { BipedSemanticSlot } from '../contract/animation.ts';
 import type { Scene3DHairGroomSpec, Scene3DMaterialFuzz, Scene3DMaterialWeave } from '../contract/types.ts';
 
-export type CharacterArchetype = 'mpfb' | 'stylized-base' | 'studio-rig' | 'custom-mesh';
+export type CharacterArchetype = 'handcrafted' | 'mpfb' | 'stylized-base' | 'studio-rig' | 'custom-mesh';
+
+export type HandcraftedStylePreset = 'needle-felt' | 'matte-clay' | 'designer-vinyl';
+
+export type HandcraftedCollarStyle = 'ribbed-mock' | 'scalloped-peter-pan' | 'crew' | 'none';
+
+export type CatchlightShape = 'softbox' | 'round';
+
+export interface HandcraftedHairAccentSpec {
+  enabled: boolean;
+  color: string;
+  stitchColor: string;
+  side: 'left' | 'right';
+}
+
+export interface HandcraftedExpressionRestSpec {
+  eyeOpen: number;
+  smile: number;
+  tender: number;
+  browAsymmetry: number;
+  lookX: number;
+  lookY: number;
+  wetness: number;
+}
+
+export interface HandcraftedCharacterOptions {
+  /** Zero-uncanny-valley tactile craft preset: needle-felted stop-motion, matte sculpted clay, or satin designer vinyl. */
+  craftStyle: HandcraftedStylePreset;
+  /** Garment collar silhouette (`ribbed-mock`, `scalloped-peter-pan`, `crew`, or `none`). */
+  collarStyle: HandcraftedCollarStyle;
+  /** Subtle handmade surface imperfection (`0..1`: felt needle-poke mottling or clay finger-grain). */
+  surfaceImperfection: number;
+  /** Enable translucent spun-gold backlit wool halo on hair/garment silhouettes in Cycles. */
+  translucentHalo: boolean;
+  /** Primary eye cornea catchlight geometry (`softbox` cinema reflection or `round`). */
+  catchlightShape: CatchlightShape;
+  /** Attach subtle short wool micro-fuzz onto eyebrows in Cycles (`needle-felt` default `true`). */
+  browFuzz: boolean;
+  /** Sculpt gentle inward mouth-corner dimples onto the head mesh so lips seat organically. */
+  mouthDimples: boolean;
+  /** Optional generic stitched felt hairclip/pin accent. */
+  hairAccent?: HandcraftedHairAccentSpec;
+  /** Resting micro-expression bias (layered underneath animated ARKit Shape Keys). */
+  expressionRest: HandcraftedExpressionRestSpec;
+}
 
 export type CharacterAgePreset = 'toddler' | 'child' | 'teen' | 'young-adult' | 'adult' | 'senior';
 
@@ -56,8 +100,10 @@ export interface CharacterAccessorySpec {
 }
 
 export interface CharacterForgeSpec {
-  /** Base mesh engine: MPFB2 CC0 parametric human, Blender Studio CC0 stylized base, Blender Studio CC-BY production rig, or custom workspace mesh. */
+  /** Base mesh engine: built-in zero-uncanny-valley handcrafted stop-motion/vinyl forge, MPFB2 CC0 parametric human, Blender Studio CC0 stylized base, Blender Studio CC-BY production rig, or external sculpted custom mesh. */
   archetype: CharacterArchetype;
+  /** Handcrafted stop-motion / clay / vinyl craft options (active when `archetype === 'handcrafted'`). */
+  handcrafted?: HandcraftedCharacterOptions;
   /** Curated Blender Studio rig pack reference when `archetype === 'studio-rig'` (e.g. `blender-studio:snow-v5`, `blender-studio:rain-v4`, `blender-studio:ellie-v1`). */
   studioRigPackRef?: string;
   /** Workspace-relative `.glb`/`.blend` path when `archetype === 'custom-mesh'`. */
@@ -211,10 +257,20 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 export function normalizeCharacterForgeSpec(raw: unknown): CharacterForgeSpec {
   const src = isRecord(raw) ? raw : {};
 
+  const hasCraftHint =
+    typeof src.craftStyle === 'string' ||
+    isRecord(src.handcrafted);
+
   const archetype: CharacterArchetype =
-    src.archetype === 'stylized-base' || src.archetype === 'studio-rig' || src.archetype === 'custom-mesh'
+    src.archetype === 'handcrafted' ||
+    src.archetype === 'stylized-base' ||
+    src.archetype === 'studio-rig' ||
+    src.archetype === 'custom-mesh' ||
+    src.archetype === 'mpfb'
       ? src.archetype
-      : 'mpfb';
+      : hasCraftHint
+        ? 'handcrafted'
+        : 'mpfb';
 
   const age =
     typeof src.age === 'string' && src.age in AGE_PRESETS
@@ -253,17 +309,104 @@ export function normalizeCharacterForgeSpec(raw: unknown): CharacterForgeSpec {
   const rawEyes = isRecord(src.eyes) ? src.eyes : {};
   const rawHair = isRecord(src.hair) ? src.hair : {};
 
+  const rawCraft = isRecord(src.handcrafted) ? src.handcrafted : {};
+  const rawStyleToken = typeof rawCraft.craftStyle === 'string' ? rawCraft.craftStyle : src.craftStyle;
+  const craftStyle: HandcraftedStylePreset =
+    rawStyleToken === 'matte-clay' || rawStyleToken === 'designer-vinyl' ? rawStyleToken : 'needle-felt';
+
+  const defaultHairStyle =
+    archetype === 'handcrafted'
+      ? craftStyle === 'designer-vinyl'
+        ? 'none'
+        : age < 0.25
+          ? 'feathered-bob'
+          : 'tousled-layered'
+      : gender < 0.45
+        ? 'bob-bangs'
+        : 'short-layered';
+
   const hairStyle =
     rawHair.style === 'bob-bangs' ||
     rawHair.style === 'short-layered' ||
     rawHair.style === 'long-straight' ||
     rawHair.style === 'ponytail' ||
     rawHair.style === 'curly-short' ||
+    rawHair.style === 'tousled-layered' ||
+    rawHair.style === 'feathered-bob' ||
+    rawHair.style === 'none' ||
     rawHair.style === 'custom'
       ? rawHair.style
-      : gender < 0.45
-        ? 'bob-bangs'
-        : 'short-layered';
+      : defaultHairStyle;
+
+  const rawCollar = rawCraft.collarStyle ?? src.collarStyle;
+  const collarStyle: HandcraftedCollarStyle =
+    rawCollar === 'ribbed-mock' ||
+    rawCollar === 'scalloped-peter-pan' ||
+    rawCollar === 'crew' ||
+    rawCollar === 'none'
+      ? rawCollar
+      : craftStyle === 'designer-vinyl'
+        ? 'crew'
+        : age < 0.25
+          ? 'scalloped-peter-pan'
+          : 'ribbed-mock';
+
+  const rawAccent = isRecord(rawCraft.hairAccent)
+    ? rawCraft.hairAccent
+    : isRecord(src.hairAccent)
+      ? src.hairAccent
+      : undefined;
+  const hairAccent: HandcraftedHairAccentSpec | undefined = rawAccent
+    ? {
+        enabled: rawAccent.enabled !== false,
+        color: safeHex(rawAccent.color, '#D24034'),
+        stitchColor: safeHex(rawAccent.stitchColor, '#FAF0DE'),
+        side: rawAccent.side === 'left' ? 'left' : 'right',
+      }
+    : undefined;
+
+  const rawExpr = isRecord(rawCraft.expressionRest)
+    ? rawCraft.expressionRest
+    : isRecord(src.expressionRest)
+      ? src.expressionRest
+      : {};
+  const handcrafted: HandcraftedCharacterOptions | undefined =
+    archetype === 'handcrafted'
+      ? {
+          craftStyle,
+          collarStyle,
+          surfaceImperfection: clampNum(
+            rawCraft.surfaceImperfection ?? src.surfaceImperfection,
+            0,
+            1,
+            craftStyle === 'designer-vinyl' ? 0.12 : 0.65,
+          ),
+          translucentHalo:
+            typeof (rawCraft.translucentHalo ?? src.translucentHalo) === 'boolean'
+              ? Boolean(rawCraft.translucentHalo ?? src.translucentHalo)
+              : craftStyle === 'needle-felt',
+          catchlightShape:
+            (rawCraft.catchlightShape ?? src.catchlightShape) === 'round' ? 'round' : 'softbox',
+          browFuzz:
+            typeof (rawCraft.browFuzz ?? src.browFuzz) === 'boolean'
+              ? Boolean(rawCraft.browFuzz ?? src.browFuzz)
+              : craftStyle === 'needle-felt',
+          mouthDimples:
+            typeof (rawCraft.mouthDimples ?? src.mouthDimples) === 'boolean'
+              ? Boolean(rawCraft.mouthDimples ?? src.mouthDimples)
+              : craftStyle !== 'designer-vinyl',
+          ...(hairAccent ? { hairAccent } : {}),
+          expressionRest: {
+            eyeOpen: clampNum(rawExpr.eyeOpen, 0.1, 1.05, age < 0.25 ? 0.96 : 0.84),
+            smile: clampNum(rawExpr.smile, -0.5, 1.0, age < 0.25 ? 0.45 : 0.30),
+            tender: clampNum(rawExpr.tender, 0, 1.0, age < 0.25 ? 0.0 : 0.28),
+            browAsymmetry: clampNum(rawExpr.browAsymmetry, -1, 1, age < 0.25 ? 0.0 : 0.25),
+            lookX: clampNum(rawExpr.lookX, -1, 1, 0.0),
+            lookY: clampNum(rawExpr.lookY, -1, 1, 0.0),
+            wetness: clampNum(rawExpr.wetness, 0, 1, age < 0.25 ? 0.0 : 0.38),
+          },
+        }
+      : undefined;
 
   const rawGarments = Array.isArray(src.garments) ? src.garments : [];
   const garments: CharacterGarmentSpec[] = [];
@@ -365,6 +508,7 @@ export function normalizeCharacterForgeSpec(raw: unknown): CharacterForgeSpec {
 
   return {
     archetype,
+    ...(handcrafted ? { handcrafted } : {}),
     ...(studioRigPackRef ? { studioRigPackRef } : {}),
     ...(customBasePath ? { customBasePath } : {}),
     ...(customHeadPath ? { customHeadPath } : {}),

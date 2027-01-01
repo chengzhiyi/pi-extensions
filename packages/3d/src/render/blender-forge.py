@@ -3,15 +3,18 @@
 Deterministic, style-neutral headless Blender (>= 4.2 / 5.x) character forging script for `@chengzhiyi/pi-3d`.
 
 - Runs strictly headless (`--background --factory-startup --disable-autoexec`).
-- Supports dual open-source CC0 base-mesh archetypes (zero commercial image-to-3D dependencies):
-  1. `mpfb`: MPFB2 CC0 parametric quad-topology human (`hm08`) + smooth head-to-body ratio stylization
-     + canonical `pi3d-biped-v1` 53-bone five-finger skeleton + ARKit/FACS core shape keys.
-  2. `stylized-base` / `custom-mesh`: Blender Studio CC0 stylized quad base meshes (cached in
-     `~/.pi-3d/packs/blender-studio/`) or a workspace-jailed custom `.glb`/`.blend` base mesh.
-- Builds two-layer physical eyes, anatomically zoned Random-Walk SSS skin, layered volumetric
-  garments (with cached CC0 4K PBR + Data-Transfer bone weights), lightweight WebGL hair preview cap,
-  and a `.groom.json` sidecar so `blender-bridge.py` activates native Blender 5.3 Hair Curves,
-  True Displacement, and Micro-Fuzz automatically during Cycles/EEVEE offline renders.
+- Supports style-neutral open-source character forging & import pathways (zero commercial image-to-3D dependencies):
+  1. `handcrafted` (built-in, zero external download): zero-uncanny-valley stop-motion / designer-toy
+     presets (`needle-felt`, `matte-clay`, `designer-vinyl`) with sculpted cheek/orbital/dimple head mesh,
+     soulful bead eyes + softbox catchlights + 3D curved eyelids, feathered overlapping hair locks,
+     continuous pole-free raglan sleeves, articulated 5-finger hands, canonical `pi3d-biped-v1` armature,
+     and 16 ARKit core shape keys.
+  2. `mpfb`: MPFB2 CC0 parametric quad-topology human (`hm08`) + smooth head-to-body ratio stylization
+     + canonical `pi3d-biped-v1` skeleton + ARKit/FACS core shape keys.
+  3. `stylized-base` / `studio-rig` / `custom-mesh`: Blender Studio cached rigs/base meshes
+     (`~/.pi-3d/packs/blender-studio/`) or a workspace-jailed artist-sculpted `.glb`/`.blend` character/head.
+- Emits a `.groom.json` sidecar so `blender-bridge.py` activates native Blender Cycles translucent backlit
+  wool halos, Hair Curves, pole-free V-stitch knit displacement, brow fuzz, and Micro-Fuzz automatically.
 - Strictly jails all workspace reads/writes inside the current working directory.
 """
 
@@ -24,7 +27,7 @@ from pathlib import Path
 
 import bmesh
 import bpy
-from mathutils import Matrix, Vector
+from mathutils import Euler, Matrix, Vector
 
 # Canonical MPFB2 game_engine -> pi3d-biped-v1 semantic slot mapping
 GAME_ENGINE_TO_PI3D_BONE = {
@@ -559,6 +562,7 @@ def add_arkit_shape_keys(body_obj: bpy.types.Object, landmarks: dict) -> list[st
     created = []
     for sk_name in ARKIT_TO_MPFB_EXPRESSION.keys():
         kb = body_obj.shape_key_add(name=sk_name, from_mix=False)
+        kb.value = 0.0
         created.append(sk_name)
         for i, v in enumerate(body_obj.data.vertices):
             p = v.co.copy()
@@ -1131,6 +1135,1020 @@ def forge_custom_or_stylized_character(spec: dict, workspace_root: Path, packs_d
     return landmarks, bone_names, shape_keys
 
 
+def _hc_set_smooth(mesh: bpy.types.Mesh) -> None:
+    if len(mesh.polygons) > 0:
+        mesh.polygons.foreach_set("use_smooth", [True] * len(mesh.polygons))
+
+
+def _hc_make_mat(
+    name: str,
+    hex_col: str,
+    roughness: float = 0.90,
+    specular: float = 0.12,
+    sheen: float = 0.85,
+    subsurface: float = 0.0,
+    subsurface_scale: float = 0.011,
+    metallic: float = 0.0,
+    coat: float = 0.0,
+    coat_rough: float = 0.05,
+    emission_hex: str | None = None,
+    emission_strength: float = 0.0,
+    alpha: float = 1.0,
+) -> bpy.types.Material:
+    mat = bpy.data.materials.new(name=name)
+    bsdf = find_bsdf(mat)
+    if bsdf is not None:
+        bsdf.inputs["Base Color"].default_value = srgb_hex(hex_col, "#cccccc", 1.0)
+        bsdf.inputs["Roughness"].default_value = clamp(roughness, 0.01, 1.0)
+        if "Specular IOR Level" in bsdf.inputs:
+            bsdf.inputs["Specular IOR Level"].default_value = clamp(specular, 0.0, 1.0)
+        if "Metallic" in bsdf.inputs:
+            bsdf.inputs["Metallic"].default_value = clamp(metallic, 0.0, 1.0)
+        if "Sheen Weight" in bsdf.inputs:
+            bsdf.inputs["Sheen Weight"].default_value = clamp(sheen, 0.0, 1.0)
+        if "Sheen Roughness" in bsdf.inputs:
+            bsdf.inputs["Sheen Roughness"].default_value = 0.65
+        if subsurface > 0.001 and "Subsurface Weight" in bsdf.inputs:
+            bsdf.inputs["Subsurface Weight"].default_value = clamp(subsurface, 0.0, 1.0)
+            if "Subsurface Scale" in bsdf.inputs:
+                bsdf.inputs["Subsurface Scale"].default_value = clamp(subsurface_scale, 0.001, 0.08)
+            if "Subsurface Radius" in bsdf.inputs:
+                bsdf.inputs["Subsurface Radius"].default_value = (1.0, 0.38, 0.22)
+        if coat > 0.001 and "Coat Weight" in bsdf.inputs:
+            bsdf.inputs["Coat Weight"].default_value = clamp(coat, 0.0, 1.0)
+            if "Coat Roughness" in bsdf.inputs:
+                bsdf.inputs["Coat Roughness"].default_value = clamp(coat_rough, 0.005, 1.0)
+        if emission_hex and emission_strength > 0.0 and "Emission Color" in bsdf.inputs:
+            bsdf.inputs["Emission Color"].default_value = srgb_hex(emission_hex, "#ffffff", 1.0)
+            if "Emission Strength" in bsdf.inputs:
+                bsdf.inputs["Emission Strength"].default_value = float(emission_strength)
+        if alpha < 0.999 and "Alpha" in bsdf.inputs:
+            bsdf.inputs["Alpha"].default_value = clamp(alpha, 0.0, 1.0)
+            if hasattr(mat, "blend_method"):
+                mat.blend_method = "BLEND"
+    return mat
+
+
+def _hc_bind_to_bone(obj: bpy.types.Object, rig_obj: bpy.types.Object, bone_name: str) -> None:
+    """Bind a handcrafted mesh rigidly to a canonical pi3d-biped-v1 bone via clean Armature vertex group."""
+    if obj.type != "MESH" or bone_name not in rig_obj.data.bones:
+        return
+    vg = obj.vertex_groups.get(bone_name) or obj.vertex_groups.new(name=bone_name)
+    all_idx = [v.index for v in obj.data.vertices]
+    if all_idx:
+        vg.add(all_idx, 1.0, "REPLACE")
+    arm_mod = obj.modifiers.new("Armature", "ARMATURE")
+    arm_mod.object = rig_obj
+    obj.parent = rig_obj
+
+
+def _hc_make_sphere(name: str, mat: bpy.types.Material, loc=(0, 0, 0), scale=(1, 1, 1), rot=(0, 0, 0), u_seg: int = 28, v_seg: int = 18) -> bpy.types.Object:
+    mesh = bpy.data.meshes.new(f"{name}_mesh")
+    bm = bmesh.new()
+    bmesh.ops.create_uvsphere(bm, u_segments=u_seg, v_segments=v_seg, radius=1.0)
+    sx, sy, sz = scale
+    rot_m = Euler(rot, "XYZ").to_matrix()
+    t_vec = Vector(loc)
+    for v in bm.verts:
+        p = Vector((v.co.x * sx, v.co.y * sy, v.co.z * sz))
+        v.co = (rot_m @ p) + t_vec
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+    bm.to_mesh(mesh)
+    bm.free()
+    _hc_set_smooth(mesh)
+    obj = bpy.data.objects.new(name, mesh)
+    bpy.context.collection.objects.link(obj)
+    obj.data.materials.append(mat)
+    return obj
+
+
+def _hc_make_capsule(name: str, mat: bpy.types.Material, radius: float, length: float, loc=(0, 0, 0), rot=(0, 0, 0), scale=(1, 1, 1), segs: int = 20) -> bpy.types.Object:
+    mesh = bpy.data.meshes.new(f"{name}_mesh")
+    bm = bmesh.new()
+    bmesh.ops.create_uvsphere(bm, u_segments=segs, v_segments=max(10, segs // 2), radius=radius)
+    half = max(0.001, length * 0.5)
+    for v in bm.verts:
+        v.co.z += half if v.co.z >= 0.0 else -half
+    sx, sy, sz = scale
+    rot_m = Euler(rot, "XYZ").to_matrix()
+    t_vec = Vector(loc)
+    for v in bm.verts:
+        p = Vector((v.co.x * sx, v.co.y * sy, v.co.z * sz))
+        v.co = (rot_m @ p) + t_vec
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+    bm.to_mesh(mesh)
+    bm.free()
+    _hc_set_smooth(mesh)
+    obj = bpy.data.objects.new(name, mesh)
+    bpy.context.collection.objects.link(obj)
+    obj.data.materials.append(mat)
+    return obj
+
+
+def _hc_make_lathe(name: str, mat: bpy.types.Material, profile: list[tuple[float, float]], segs: int = 44, scale=(1, 1, 1), loc=(0, 0, 0)) -> bpy.types.Object:
+    mesh = bpy.data.meshes.new(f"{name}_mesh")
+    bm = bmesh.new()
+    uv_layer = bm.loops.layers.uv.new("UVMap")
+    cols = []
+    for i in range(segs):
+        a = 2.0 * math.pi * i / segs
+        x_dir, y_dir = math.sin(a), -math.cos(a)
+        col = [bm.verts.new((r * x_dir * scale[0] + loc[0], r * y_dir * scale[1] + loc[1], z * scale[2] + loc[2])) for (r, z) in profile]
+        cols.append(col)
+    for i in range(segs):
+        inext = (i + 1) % segs
+        u0, u1 = i / segs, (i + 1) / segs
+        for j in range(len(profile) - 1):
+            v0, v1 = profile[j][1], profile[j + 1][1]
+            try:
+                f = bm.faces.new((cols[i][j], cols[inext][j], cols[inext][j + 1], cols[i][j + 1]))
+                for lp, uv in zip(f.loops, [(u0, v0), (u1, v0), (u1, v1), (u0, v1)]):
+                    lp[uv_layer].uv = uv
+            except ValueError:
+                pass
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+    bm.to_mesh(mesh)
+    bm.free()
+    _hc_set_smooth(mesh)
+    obj = bpy.data.objects.new(name, mesh)
+    bpy.context.collection.objects.link(obj)
+    obj.data.materials.append(mat)
+    return obj
+
+
+def _hc_make_torus(name: str, mat: bpy.types.Material, major: float, minor: float, loc=(0, 0, 0), rot=(0, 0, 0), scale=(1, 1, 1), u_seg: int = 40, v_seg: int = 14) -> bpy.types.Object:
+    mesh = bpy.data.meshes.new(f"{name}_mesh")
+    bm = bmesh.new()
+    rot_m = Euler(rot, "XYZ").to_matrix()
+    t_vec = Vector(loc)
+    rings = []
+    for i in range(u_seg):
+        u = 2.0 * math.pi * i / u_seg
+        cu, su = math.cos(u), math.sin(u)
+        ring = []
+        for j in range(v_seg):
+            v = 2.0 * math.pi * j / v_seg
+            cv, sv = math.cos(v), math.sin(v)
+            p = Vector((((major + minor * cv) * cu) * scale[0], ((major + minor * cv) * su) * scale[1], (minor * sv) * scale[2]))
+            ring.append(bm.verts.new((rot_m @ p) + t_vec))
+        rings.append(ring)
+    for i in range(u_seg):
+        inext = (i + 1) % u_seg
+        for j in range(v_seg):
+            jnext = (j + 1) % v_seg
+            bm.faces.new((rings[i][j], rings[inext][j], rings[inext][jnext], rings[i][jnext]))
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+    bm.to_mesh(mesh)
+    bm.free()
+    _hc_set_smooth(mesh)
+    obj = bpy.data.objects.new(name, mesh)
+    bpy.context.collection.objects.link(obj)
+    obj.data.materials.append(mat)
+    return obj
+
+
+def _hc_make_tube_mesh(name: str, mat: bpy.types.Material, points: list[tuple[float, float, float]], radii: list[float], ring_segs: int = 20, catmull_sub: int = 3) -> bpy.types.Object:
+    """Continuous smooth tapered MESH tube with pole-free cylindrical UVs (ideal for seamless raglan sleeves & curves)."""
+    mesh = bpy.data.meshes.new(f"{name}_mesh")
+    bm = bmesh.new()
+    uv_layer = bm.loops.layers.uv.new("UVMap")
+    raw = [Vector(p) for p in points]
+    pts: list[Vector] = []
+    rads: list[float] = []
+    for i in range(len(raw) - 1):
+        p0 = raw[max(0, i - 1)]
+        p1 = raw[i]
+        p2 = raw[i + 1]
+        p3 = raw[min(len(raw) - 1, i + 2)]
+        r1, r2 = radii[i], radii[i + 1]
+        steps = catmull_sub if i < len(raw) - 2 else catmull_sub + 1
+        for k in range(steps):
+            t = k / catmull_sub
+            t2, t3 = t * t, t * t * t
+            pos = 0.5 * ((2.0 * p1) + (-p0 + p2) * t + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2 + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3)
+            pts.append(pos)
+            rads.append(r1 * (1.0 - t) + r2 * t)
+
+    n = len(pts)
+    tangents = []
+    for i in range(n):
+        tv = (pts[1] - pts[0]) if i == 0 else ((pts[-1] - pts[-2]) if i == n - 1 else (pts[i + 1] - pts[i - 1]))
+        tangents.append(tv.normalized() if tv.length > 1e-6 else Vector((0, 0, -1)))
+
+    ref = Vector((0, 0, 1)) if abs(tangents[0].z) < 0.9 else Vector((1, 0, 0))
+    normal = tangents[0].cross(ref).normalized()
+    binormal = tangents[0].cross(normal).normalized()
+
+    v_coords = [0.0]
+    for i in range(1, n):
+        v_coords.append(v_coords[-1] + (pts[i] - pts[i - 1]).length)
+
+    rings = []
+    for i in range(n):
+        if i > 0:
+            rot_q = tangents[i - 1].rotation_difference(tangents[i])
+            normal = (rot_q @ normal).normalized()
+            binormal = tangents[i].cross(normal).normalized()
+        ring = []
+        r = max(0.0004, rads[i])
+        for j in range(ring_segs):
+            ang = 2.0 * math.pi * j / ring_segs
+            off = normal * (math.cos(ang) * r) + binormal * (math.sin(ang) * r)
+            ring.append(bm.verts.new(pts[i] + off))
+        rings.append(ring)
+
+    for i in range(n - 1):
+        v0, v1 = v_coords[i], v_coords[i + 1]
+        for j in range(ring_segs):
+            jnext = (j + 1) % ring_segs
+            f = bm.faces.new((rings[i][j], rings[i][jnext], rings[i + 1][jnext], rings[i + 1][j]))
+            for lp, uv in zip(f.loops, [(j / ring_segs, v0), ((j + 1) / ring_segs, v0), ((j + 1) / ring_segs, v1), (j / ring_segs, v1)]):
+                lp[uv_layer].uv = uv
+
+    v_s = bm.verts.new(pts[0] - tangents[0] * (rads[0] * 0.35))
+    v_e = bm.verts.new(pts[-1] + tangents[-1] * (rads[-1] * 0.30))
+    for j in range(ring_segs):
+        jnext = (j + 1) % ring_segs
+        bm.faces.new((v_s, rings[0][jnext], rings[0][j]))
+        bm.faces.new((v_e, rings[-1][j], rings[-1][jnext]))
+
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+    bm.to_mesh(mesh)
+    bm.free()
+    _hc_set_smooth(mesh)
+    obj = bpy.data.objects.new(name, mesh)
+    bpy.context.collection.objects.link(obj)
+    obj.data.materials.append(mat)
+    return obj
+
+
+def _hc_make_sculpted_lock(name: str, mat: bpy.types.Material, points: list[tuple[float, float, float]], widths: list[float], thicknesses: list[float], head_center: Vector, ring_segs: int = 12) -> bpy.types.Object:
+    mesh = bpy.data.meshes.new(f"{name}_mesh")
+    bm = bmesh.new()
+    pts = [Vector(p) for p in points]
+    n = len(pts)
+    rings = []
+    for i in range(n):
+        tv = (pts[1] - pts[0]) if i == 0 else ((pts[-1] - pts[-2]) if i == n - 1 else (pts[i + 1] - pts[i - 1]))
+        tangent = tv.normalized() if tv.length > 1e-6 else Vector((0, 0, -1))
+        rad_out = (pts[i] - head_center).normalized() if (pts[i] - head_center).length > 1e-5 else Vector((0, -1, 0))
+        side = tangent.cross(rad_out)
+        if side.length < 1e-5:
+            side = Vector((1, 0, 0))
+        side.normalize()
+        normal_out = side.cross(tangent).normalized()
+        w, th = widths[i], thicknesses[i]
+        ring = []
+        for j in range(ring_segs):
+            ang = 2.0 * math.pi * j / ring_segs
+            ca, sa = math.cos(ang), math.sin(ang)
+            r_out_scale = 1.08 if sa > 0 else 0.58
+            ring.append(bm.verts.new(pts[i] + side * (ca * w) + normal_out * (sa * th * r_out_scale)))
+        rings.append(ring)
+
+    for i in range(n - 1):
+        for j in range(ring_segs):
+            jnext = (j + 1) % ring_segs
+            bm.faces.new((rings[i][j], rings[i][jnext], rings[i + 1][jnext], rings[i + 1][j]))
+
+    v_s = bm.verts.new(pts[0] - (pts[1] - pts[0]).normalized() * (thicknesses[0] * 0.40))
+    v_e = bm.verts.new(pts[-1] + (pts[-1] - pts[-2]).normalized() * (thicknesses[-1] * 0.50))
+    for j in range(ring_segs):
+        jnext = (j + 1) % ring_segs
+        bm.faces.new((v_s, rings[0][jnext], rings[0][j]))
+        bm.faces.new((v_e, rings[-1][j], rings[-1][jnext]))
+
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+    bm.to_mesh(mesh)
+    bm.free()
+    _hc_set_smooth(mesh)
+    obj = bpy.data.objects.new(name, mesh)
+    bpy.context.collection.objects.link(obj)
+    obj.data.materials.append(mat)
+    return obj
+
+
+def _hc_make_lid_shell(name: str, mat: bpy.types.Material, center: Vector, radius: float, is_upper: bool, open_amt: float, joy: float, sad: float, side: int, is_child: bool) -> bpy.types.Object:
+    mesh = bpy.data.meshes.new(f"{name}_mesh")
+    bm = bmesh.new()
+    r_out = radius * 1.075
+    r_in = radius * 1.015
+    u_seg, v_seg = 24, 10
+    rings_out, rings_in = [], []
+    for iv in range(v_seg + 1):
+        t = iv / v_seg
+        theta = (t * math.pi * 0.49) if is_upper else (math.pi - t * math.pi * 0.49)
+        st, ct = math.sin(theta), math.cos(theta)
+        ro, ri = [], []
+        for iu in range(u_seg + 1):
+            phi = -math.pi * 0.75 + (iu / u_seg) * (math.pi * 1.50)
+            sx, sy = math.sin(phi), -math.cos(phi)
+            ro.append(bm.verts.new((r_out * st * sx, r_out * st * sy, r_out * ct)))
+            ri.append(bm.verts.new((r_in * st * sx, r_in * st * sy, r_in * ct)))
+        rings_out.append(ro)
+        rings_in.append(ri)
+    for iv in range(v_seg):
+        for iu in range(u_seg):
+            bm.faces.new((rings_out[iv][iu], rings_out[iv][iu + 1], rings_out[iv + 1][iu + 1], rings_out[iv + 1][iu]))
+            bm.faces.new((rings_in[iv][iu], rings_in[iv + 1][iu], rings_in[iv + 1][iu + 1], rings_in[iv][iu + 1]))
+    for iu in range(u_seg):
+        bm.faces.new((rings_out[v_seg][iu], rings_out[v_seg][iu + 1], rings_in[v_seg][iu + 1], rings_in[v_seg][iu]))
+
+    if is_upper:
+        rot_e = Euler((0.08 - open_amt * (0.98 if is_child else 0.90) + sad * 0.24, side * sad * 0.25, 0.0), "XYZ")
+    else:
+        rot_e = Euler(((0.94 if is_child else 0.85) - joy * (0.18 if is_child else 0.30) - (1.0 - open_amt) * 0.22, 0.0, 0.0), "XYZ")
+    rot_m = rot_e.to_matrix()
+    for v in bm.verts:
+        v.co = (rot_m @ v.co) + center
+
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+    bm.to_mesh(mesh)
+    bm.free()
+    _hc_set_smooth(mesh)
+    obj = bpy.data.objects.new(name, mesh)
+    bpy.context.collection.objects.link(obj)
+    obj.data.materials.append(mat)
+    return obj
+
+
+def _hc_create_biped_armature(dims: dict) -> bpy.types.Object:
+    """Create canonical `pi3d-biped-v1` armature with 5-finger bones sized accurately to handcrafted proportions."""
+    arm_data = bpy.data.armatures.new("Pi3DHandcraftedRig")
+    rig_obj = bpy.data.objects.new("Character_Armature", arm_data)
+    bpy.context.collection.objects.link(rig_obj)
+    bpy.context.view_layer.objects.active = rig_obj
+    bpy.ops.object.mode_set(mode="EDIT")
+    eb = arm_data.edit_bones
+
+    def add_bone(name: str, head_pt, tail_pt, parent_name: str | None = None):
+        b = eb.new(name)
+        b.head = Vector(head_pt)
+        t = Vector(tail_pt)
+        if (t - b.head).length < 1e-4:
+            t = b.head + Vector((0, 0, 0.02))
+        b.tail = t
+        if parent_name and parent_name in eb:
+            b.parent = eb[parent_name]
+        return b
+
+    pelvis_z = dims["pelvis_z"]
+    torso_top_z = dims["torso_top_z"]
+    neck_z = dims["neck_z"]
+    head_c = dims["head_c"]
+    head_top = dims["head_top"]
+    sho_x = dims["sho_x"]
+    sho_z = dims["sho_z"]
+    elb_x = dims["elb_x"]
+    elb_z = dims["elb_z"]
+    wri_x = dims["wri_x"]
+    wri_z = dims["wri_z"]
+    hip_x = dims["hip_x"]
+    knee_z = dims["knee_z"]
+    foot_z = dims["foot_z"]
+
+    add_bone("root", (0, 0, 0), (0, 0, max(0.05, pelvis_z * 0.35)))
+    add_bone("pelvis", (0, 0, pelvis_z), (0, 0, pelvis_z + (torso_top_z - pelvis_z) * 0.28), "root")
+    add_bone("spine", (0, 0, pelvis_z + (torso_top_z - pelvis_z) * 0.28), (0, 0, pelvis_z + (torso_top_z - pelvis_z) * 0.62), "pelvis")
+    add_bone("spine_mid", (0, 0, pelvis_z + (torso_top_z - pelvis_z) * 0.62), (0, 0, torso_top_z * 0.96), "spine")
+    add_bone("chest", (0, 0, torso_top_z * 0.96), (0, 0, neck_z), "spine_mid")
+    add_bone("neck", (0, 0, neck_z), (0, 0, head_c.z - dims["head_rz"] * 0.55), "chest")
+    add_bone("head", (0, 0, head_c.z - dims["head_rz"] * 0.55), (0, 0, head_top), "neck")
+
+    for side, s in (("l", 1.0), ("r", -1.0)):
+        add_bone(f"shoulder_{side}", (s * sho_x * 0.35, 0, sho_z + 0.01), (s * sho_x, 0, sho_z), "chest")
+        add_bone(f"upper_arm_{side}", (s * sho_x, 0, sho_z), (s * elb_x, -0.01, elb_z), f"shoulder_{side}")
+        add_bone(f"elbow_{side}", (s * elb_x, -0.01, elb_z), (s * wri_x, -0.02, wri_z), f"upper_arm_{side}")
+        hand_tip = (s * (wri_x + dims["hand_len"] * 0.25), -0.025, wri_z - dims["hand_len"])
+        add_bone(f"hand_{side}", (s * wri_x, -0.02, wri_z), hand_tip, f"elbow_{side}")
+        for fi, fname in enumerate(("thumb", "index", "middle", "ring", "pinky")):
+            off_x = (fi - 2) * dims["hand_len"] * 0.14 * s
+            fh = (s * wri_x + off_x, -0.022, wri_z - dims["hand_len"] * 0.55)
+            ft = (s * wri_x + off_x, -0.026, wri_z - dims["hand_len"] * 1.05)
+            add_bone(f"{fname}_01_{side}", fh, ft, f"hand_{side}")
+
+        add_bone(f"hip_{side}", (s * hip_x, 0, pelvis_z), (s * hip_x, 0, knee_z), "pelvis")
+        add_bone(f"knee_{side}", (s * hip_x, 0, knee_z), (s * hip_x, 0, foot_z), f"hip_{side}")
+        add_bone(f"foot_{side}", (s * hip_x, 0, foot_z), (s * hip_x, -dims["foot_len"] * 0.65, foot_z * 0.35), f"knee_{side}")
+        add_bone(f"toe_{side}", (s * hip_x, -dims["foot_len"] * 0.65, foot_z * 0.35), (s * hip_x, -dims["foot_len"], 0.0), f"foot_{side}")
+
+    bpy.ops.object.mode_set(mode="OBJECT")
+    return rig_obj
+
+
+def forge_handcrafted_character(spec: dict, packs_dir: Path) -> tuple[dict, list[str], list[str], dict]:
+    """
+    Build a 100% style-neutral, zero-uncanny-valley handcrafted stop-motion / matte-clay / designer-vinyl
+    character with canonical `pi3d-biped-v1` armature, 16 ARKit shape keys, soulful bead eyes + softbox
+    catchlights + slim 3D curved eyelids, feathered hair locks, continuous pole-free raglan sleeves,
+    and articulated 5-finger hands. Zero external downloads required.
+    """
+    hc = spec.get("handcrafted") if isinstance(spec.get("handcrafted"), dict) else {}
+    craft_style = hc.get("craftStyle") or "needle-felt"
+    collar_style = hc.get("collarStyle") or ("crew" if craft_style == "designer-vinyl" else "ribbed-mock")
+    surface_imp = clamp(hc.get("surfaceImperfection", 0.65), 0.0, 1.0)
+    catchlight_shape = hc.get("catchlightShape") or "softbox"
+    mouth_dimples = bool(hc.get("mouthDimples", craft_style != "designer-vinyl"))
+    expr = hc.get("expressionRest") if isinstance(hc.get("expressionRest"), dict) else {}
+
+    age = clamp(spec.get("age", 0.45), 0.05, 1.0)
+    is_child = age < 0.25
+    target_h = clamp(spec.get("heightMeters", 0.82 if is_child else 1.66), 0.40, 2.30)
+    target_ratio = clamp(spec.get("headToBodyRatio", 2.8 if is_child else 4.6), 2.0, 8.5)
+    ff = spec.get("facialFeatures") if isinstance(spec.get("facialFeatures"), dict) else {}
+    skin_spec = spec.get("skin") if isinstance(spec.get("skin"), dict) else {}
+    eye_spec = spec.get("eyes") if isinstance(spec.get("eyes"), dict) else {}
+    hair_spec = spec.get("hair") if isinstance(spec.get("hair"), dict) else {}
+    garments = spec.get("garments") if isinstance(spec.get("garments"), list) else []
+
+    primary_g = next((g for g in garments if isinstance(g, dict) and g.get("kind") in ("sweater", "cardigan", "dress")), None)
+    trouser_g = next((g for g in garments if isinstance(g, dict) and g.get("kind") == "trousers"), None)
+    collar_g = next((g for g in garments if isinstance(g, dict) and g.get("kind") == "collar"), None)
+
+    sweater_hex = (primary_g or {}).get("baseColor") or ("#E5A63E" if is_child else "#325372")
+    sweater_dark = (primary_g or {}).get("darkColor") or ("#B67617" if is_child else "#1A2E44")
+    sweater_heather = ((primary_g or {}).get("weave") or {}).get("heatherColor") or ("#F8CC6E" if is_child else "#5880A3")
+    pants_hex = (trouser_g or {}).get("baseColor") or (sweater_hex if is_child else "#363D48")
+    collar_hex = (collar_g or {}).get("baseColor") or ("#F5E9D4" if collar_style == "scalloped-peter-pan" else sweater_dark)
+    skin_hex = skin_spec.get("baseColor") or ("#F0C3A4" if is_child else "#E6B792")
+    blush_hex = skin_spec.get("blushColor") or ("#EC7668" if is_child else "#DC6B56")
+    lip_hex = skin_spec.get("lipColor") or ("#BD6A60" if is_child else "#A86657")
+    iris_hex = eye_spec.get("irisOuterColor") or ("#7C3D1F" if is_child else "#6E361B")
+
+    hair_mel = clamp(hair_spec.get("melanin", 0.88 if not is_child else 0.78), 0.0, 1.0)
+    hair_hex = (spec.get("grade") or {}).get("hairColor") or ("#3B2116" if hair_mel < 0.82 else "#261710")
+    hair_hi_hex = "#8F5D3E" if hair_mel < 0.82 else "#7D5236"
+    hair_style = hair_spec.get("style") or ("none" if craft_style == "designer-vinyl" else ("feathered-bob" if is_child else "tousled-layered"))
+
+    # Derive cohesive stop-motion / designer-toy proportions strictly from heightMeters & headToBodyRatio
+    head_h = clamp(target_h / target_ratio, target_h * 0.14, target_h * 0.48)
+    head_rz = head_h * 0.50
+    head_rx = head_rz * (1.09 if is_child or craft_style == "designer-vinyl" else 0.92)
+    head_ry = head_rz * (1.02 if is_child or craft_style == "designer-vinyl" else 0.88)
+
+    body_below_head = max(0.18, target_h - head_h)
+    foot_h = max(0.025, body_below_head * 0.065)
+    leg_h = body_below_head * (0.36 if is_child else 0.47)
+    pelvis_z = foot_h + leg_h
+    torso_h = max(0.12, body_below_head - leg_h - head_rz * 0.14)
+    torso_top_z = pelvis_z + torso_h
+    neck_z = torso_top_z - torso_h * 0.02
+    head_c = Vector((0.0, 0.0, target_h - head_rz))
+
+    torso_r = head_rx * (0.84 if is_child else 1.24)
+    hip_x = torso_r * 0.44
+    sho_x = torso_r * 0.96
+    sho_z = torso_top_z - torso_h * 0.16
+    arm_len = torso_h * (0.84 if is_child else 0.94)
+    arm_drop = math.radians(clamp(spec.get("relaxedArmDropDeg", 70.0), 10.0, 82.0))
+    elb_x = sho_x + math.cos(arm_drop) * arm_len * 0.52
+    elb_z = sho_z - math.sin(arm_drop) * arm_len * 0.52
+    wri_x = sho_x + math.cos(arm_drop) * arm_len * 0.94
+    wri_z = sho_z - math.sin(arm_drop) * arm_len * 0.94
+    hand_len = head_rz * (0.48 if is_child else 0.56)
+
+    dims = {
+        "pelvis_z": pelvis_z,
+        "torso_top_z": torso_top_z,
+        "neck_z": neck_z,
+        "head_c": head_c,
+        "head_top": target_h,
+        "head_rx": head_rx,
+        "head_ry": head_ry,
+        "head_rz": head_rz,
+        "sho_x": sho_x,
+        "sho_z": sho_z,
+        "elb_x": elb_x,
+        "elb_z": elb_z,
+        "wri_x": wri_x,
+        "wri_z": wri_z,
+        "hand_len": hand_len,
+        "hip_x": hip_x,
+        "knee_z": foot_h + leg_h * 0.50,
+        "foot_z": foot_h,
+        "foot_len": head_ry * 0.58,
+    }
+
+    rig_obj = _hc_create_biped_armature(dims)
+
+    # Craft-preset optical baseline for WebGL2 GLB preview (Cycles bridge upgrades further via .groom.json!)
+    if craft_style == "designer-vinyl":
+        skin_rough, skin_sheen, skin_sss, skin_coat = 0.54, 0.22, 0.12, 0.06
+        garment_rough, garment_sheen = 0.56, 0.24
+    elif craft_style == "matte-clay":
+        skin_rough, skin_sheen, skin_sss, skin_coat = 0.78, 0.35, 0.22, 0.04
+        garment_rough, garment_sheen = 0.82, 0.38
+    else:  # needle-felt
+        skin_rough, skin_sheen, skin_sss, skin_coat = 0.90, 0.90, clamp(skin_spec.get("subsurface", 0.30), 0.1, 0.6), 0.0
+        garment_rough, garment_sheen = 0.95, 1.0
+
+    face_mat = _hc_make_mat("HC_FaceSkin", skin_hex, roughness=skin_rough, sheen=skin_sheen, subsurface=skin_sss, coat=skin_coat)
+    limb_mat = _hc_make_mat("HC_LimbSkin", skin_hex, roughness=skin_rough, sheen=skin_sheen, subsurface=skin_sss * 0.9, coat=skin_coat)
+    torso_mat = _hc_make_mat("HC_GarmentTorso", sweater_hex, roughness=garment_rough, sheen=garment_sheen)
+    sleeve_mat = _hc_make_mat("HC_GarmentSleeve", sweater_hex, roughness=garment_rough, sheen=garment_sheen)
+    collar_mat = _hc_make_mat("HC_GarmentCollar", collar_hex, roughness=garment_rough, sheen=garment_sheen)
+    pants_mat = _hc_make_mat("HC_GarmentPants", pants_hex, roughness=garment_rough, sheen=garment_sheen * 0.85)
+    shoe_mat = _hc_make_mat("HC_Shoes", "#4A3A32" if not is_child else "#F5E9D4", roughness=0.88, sheen=0.75)
+    hair_mat = _hc_make_mat("HC_HairWool", hair_hex, roughness=0.92 if craft_style != "designer-vinyl" else 0.42, sheen=0.95 if craft_style == "needle-felt" else 0.30, subsurface=0.18)
+    brow_mat = _hc_make_mat("HC_BrowWool", hair_hex, roughness=0.90, sheen=0.85)
+    lip_mat = _hc_make_mat("HC_Lips", lip_hex, roughness=0.92 if craft_style != "designer-vinyl" else 0.45, sheen=0.75)
+    eye_mat = _hc_make_mat("HC_BeadEye", iris_hex, roughness=0.02, specular=0.96, sheen=0.0, coat=1.0, coat_rough=0.008)
+    cl_main_mat = _hc_make_mat("HC_CatchlightMain", "#FFF7E8", roughness=0.03, emission_hex="#FFF7E8", emission_strength=3.8)
+    cl_sub_mat = _hc_make_mat("HC_CatchlightSub", "#CFE6FF", roughness=0.03, emission_hex="#CFE6FF", emission_strength=2.0)
+
+    # 1. Grounded Hips, Legs & Shoes (feet grounded cleanly at Z=0!)
+    hips = _hc_make_sphere("Handcrafted_Hips", pants_mat, loc=(0, 0, pelvis_z), scale=(torso_r * 0.90, torso_r * 0.78, torso_h * 0.24))
+    _hc_bind_to_bone(hips, rig_obj, "pelvis")
+
+    thigh_r = torso_r * 0.34
+    shin_r = torso_r * 0.28
+    for side, s in (("l", 1.0), ("r", -1.0)):
+        thigh = _hc_make_capsule(f"Handcrafted_Thigh_{side}", pants_mat, thigh_r, max(0.02, leg_h * 0.46), loc=(s * hip_x, 0, pelvis_z - leg_h * 0.25))
+        _hc_bind_to_bone(thigh, rig_obj, f"hip_{side}")
+        shin = _hc_make_capsule(f"Handcrafted_Shin_{side}", pants_mat, shin_r, max(0.02, leg_h * 0.46), loc=(s * hip_x, 0, foot_h + leg_h * 0.25))
+        _hc_bind_to_bone(shin, rig_obj, f"knee_{side}")
+        shoe = _hc_make_sphere(f"Handcrafted_Shoe_{side}", shoe_mat, loc=(s * hip_x, -dims["foot_len"] * 0.22, foot_h * 0.50), scale=(shin_r * 1.10, dims["foot_len"] * 0.58, foot_h * 0.50))
+        _hc_bind_to_bone(shoe, rig_obj, f"foot_{side}")
+
+    # 2. Dropped-Shoulder Knit Torso + Collar + Continuous Pole-Free Raglan Sleeves + 5-Finger Hands
+    torso_prof = [
+        (0.001, pelvis_z - torso_h * 0.06),
+        (torso_r * 0.96, pelvis_z + torso_h * 0.06),
+        (torso_r * 1.04, pelvis_z + torso_h * 0.34),
+        (torso_r * 1.06, pelvis_z + torso_h * 0.62),
+        (torso_r * 1.02, pelvis_z + torso_h * 0.78),
+        (torso_r * 0.86, pelvis_z + torso_h * 0.89),
+        (torso_r * 0.62, pelvis_z + torso_h * 0.96),
+        (torso_r * 0.46, torso_top_z),
+        (0.001, torso_top_z + torso_h * 0.02),
+    ]
+    torso_obj = _hc_make_lathe("Handcrafted_Torso", torso_mat, torso_prof, segs=56, scale=(1.04, 0.86, 1.0))
+    sub_t = torso_obj.modifiers.new("SmoothTorso", "SUBSURF")
+    sub_t.levels = 1
+    sub_t.render_levels = 1
+    bpy.context.view_layer.objects.active = torso_obj
+    try:
+        bpy.ops.object.modifier_apply(modifier=sub_t.name)
+    except Exception:
+        pass
+    _hc_bind_to_bone(torso_obj, rig_obj, "spine_mid")
+
+    if collar_style == "ribbed-mock":
+        c1 = _hc_make_torus("Handcrafted_CollarLow", collar_mat, torso_r * 0.48, torso_r * 0.14, loc=(0, -torso_r * 0.03, torso_top_z - torso_h * 0.02), scale=(1.04, 0.94, 1.05))
+        c2 = _hc_make_torus("Handcrafted_CollarHigh", collar_mat, torso_r * 0.42, torso_r * 0.12, loc=(0, -torso_r * 0.04, torso_top_z + torso_h * 0.05), scale=(1.02, 0.95, 1.0))
+        _hc_bind_to_bone(c1, rig_obj, "chest")
+        _hc_bind_to_bone(c2, rig_obj, "chest")
+    elif collar_style == "scalloped-peter-pan":
+        for i in range(10):
+            ang = (i / 10.0) * math.pi * 2.0 + 0.30
+            petal = _hc_make_sphere(
+                f"Handcrafted_CollarPetal_{i}",
+                collar_mat,
+                loc=(math.sin(ang) * torso_r * 0.62, -math.cos(ang) * torso_r * 0.56, torso_top_z + torso_h * 0.015),
+                scale=(torso_r * 0.27, torso_r * 0.26, torso_r * 0.090),
+                rot=(-0.26, 0, ang),
+                u_seg=22,
+                v_seg=12,
+            )
+            _hc_bind_to_bone(petal, rig_obj, "chest")
+    elif collar_style == "crew":
+        c1 = _hc_make_torus("Handcrafted_CollarCrew", collar_mat, torso_r * 0.46, torso_r * 0.11, loc=(0, -torso_r * 0.03, torso_top_z - torso_h * 0.01), scale=(1.03, 0.94, 1.0))
+        _hc_bind_to_bone(c1, rig_obj, "chest")
+
+    slv_r_root = torso_r * 0.31
+    slv_r_mid = torso_r * 0.27
+    slv_r_end = torso_r * 0.22
+    for side, s in (("l", 1.0), ("r", -1.0)):
+        slv_pts = [
+            (s * sho_x * 0.58, 0.004, sho_z - torso_h * 0.03),
+            (s * sho_x * 0.92, -0.004, sho_z - torso_h * 0.08),
+            (s * elb_x, -0.014, elb_z),
+            (s * wri_x, -0.022, wri_z),
+        ]
+        slv = _hc_make_tube_mesh(f"Handcrafted_Sleeve_{side}", sleeve_mat, slv_pts, [slv_r_root, slv_r_mid * 1.04, slv_r_mid, slv_r_end], ring_segs=26)
+        sub_s = slv.modifiers.new("SmoothSleeve", "SUBSURF")
+        sub_s.levels = 1
+        sub_s.render_levels = 1
+        bpy.context.view_layer.objects.active = slv
+        try:
+            bpy.ops.object.modifier_apply(modifier=sub_s.name)
+        except Exception:
+            pass
+        _hc_bind_to_bone(slv, rig_obj, f"upper_arm_{side}")
+
+        # Articulated chubby 5-finger felt/clay/vinyl hand at wrist
+        palm = _hc_make_sphere(f"Handcrafted_HandPalm_{side}", limb_mat, loc=(s * wri_x, -0.022, wri_z - hand_len * 0.36), scale=(hand_len * 0.34, hand_len * 0.22, hand_len * 0.38), u_seg=18, v_seg=14)
+        _hc_bind_to_bone(palm, rig_obj, f"hand_{side}")
+        for fi, (fx_r, fl_r, fr_r) in enumerate([(0.24, 0.36, 0.095), (0.08, 0.40, 0.098), (-0.08, 0.38, 0.095), (-0.23, 0.32, 0.085)]):
+            fg = _hc_make_capsule(
+                f"Handcrafted_Finger_{side}_{fi}",
+                limb_mat,
+                hand_len * fr_r,
+                hand_len * fl_r,
+                loc=(s * wri_x + s * fx_r * hand_len, -0.026, wri_z - hand_len * 0.72),
+                rot=(0.32, 0, 0),
+                segs=12,
+            )
+            _hc_bind_to_bone(fg, rig_obj, f"hand_{side}")
+        thb = _hc_make_capsule(
+            f"Handcrafted_Thumb_{side}",
+            limb_mat,
+            hand_len * 0.105,
+            hand_len * 0.28,
+            loc=(s * wri_x - s * hand_len * 0.30, -0.028, wri_z - hand_len * 0.44),
+            rot=(0.25, s * 0.48, 0),
+            segs=12,
+        )
+        _hc_bind_to_bone(thb, rig_obj, f"hand_{side}")
+
+    # Short soft neck
+    neck_mesh = _hc_make_capsule("Handcrafted_Neck", limb_mat, torso_r * 0.27, max(0.02, head_rz * 0.34), loc=(0, -0.004, torso_top_z + head_rz * 0.14))
+    _hc_bind_to_bone(neck_mesh, rig_obj, "neck")
+
+    # 3. Sculpted Zero-Uncanny-Valley Head Mesh (cheek fullness, recessed sockets, seamless button nose, subtle mouth-corner dimples!)
+    cheek_full = clamp(ff.get("cheekFullness", 0.65 if is_child else 0.35), 0.0, 1.0)
+    nose_soft = clamp(ff.get("noseSoftness", 0.65 if is_child else 0.45), 0.0, 1.0)
+
+    def sculpt_head_local(nx: float, ny: float, nz: float) -> Vector:
+        if craft_style == "designer-vinyl":
+            # Smooth iconic bean/pill designer vinyl silhouette
+            bean = 1.0 + 0.08 * math.exp(-(((nz + 0.20) * 2.5) ** 2)) - 0.04 * max(0.0, nz)
+            x, y, z = nx * head_rx * bean, ny * head_ry, nz * head_rz
+            front = max(0.0, -ny)
+            if front > 0.1:
+                nt = math.exp(-((x / (head_rx * 0.10)) ** 2 + ((z + head_rz * 0.16) / (head_rz * 0.08)) ** 2))
+                y -= head_ry * 0.045 * nt * (front ** 1.5)
+            return Vector((x, y, z))
+
+        if is_child:
+            cheek = 1.0 + (0.08 + 0.06 * cheek_full) * math.exp(-(((nz + 0.28) * 2.45) ** 2)) - 0.05 * max(0.0, nz)
+            x, y, z = nx * head_rx * cheek, ny * head_ry * (1.0 - 0.02 * max(0.0, nz)), nz * head_rz
+        else:
+            jaw = 1.0 - 0.13 * max(0.0, -nz - 0.12) + (0.035 + 0.04 * cheek_full) * math.exp(-(((nz + 0.24) * 2.8) ** 2))
+            x, y, z = nx * head_rx * jaw, ny * head_ry * (1.0 - 0.035 * max(0.0, -nz)), nz * head_rz * (1.0 + 0.015 * nz)
+
+        front = max(0.0, -ny)
+        if front > 0.04:
+            ck_z = -head_rz * (0.24 if is_child else 0.15)
+            ck_x = head_rx * 0.43
+            ck_f = math.exp(-(((abs(x) - ck_x) / (head_rx * 0.31)) ** 2 + ((z - ck_z) / (head_rz * 0.24)) ** 2))
+            y -= head_ry * (0.08 + 0.04 * cheek_full) * ck_f * front
+
+            # Recessed soft orbital sockets so slim 3D eyelids seat seamlessly
+            ex_l = head_rx * (0.35 if is_child else 0.33)
+            ez_l = head_rz * (-0.10 if is_child else 0.01)
+            er_l = head_rx * (0.22 if is_child else 0.19)
+            sock = math.exp(-(((abs(x) - ex_l) / er_l) ** 2 + ((z - ez_l) / (er_l * 0.90)) ** 2))
+            y += head_ry * 0.10 * sock * front
+
+            # Seamless organic button nose
+            nz_tip = -head_rz * (0.24 if is_child else 0.135)
+            nw = head_rx * (0.095 + 0.02 * nose_soft)
+            nh = head_rz * (0.090 + 0.02 * nose_soft)
+            ntip = math.exp(-((x / nw) ** 2 + ((z - nz_tip) / nh) ** 2))
+            nbridge = math.exp(-((x / (nw * 0.78)) ** 2 + ((z - (nz_tip + head_rz * 0.11)) / (head_rz * 0.13)) ** 2))
+            y -= head_ry * ((0.105 if is_child else 0.132) * ntip + (0.028 if is_child else 0.042) * nbridge) * (front ** 1.5)
+
+            # Soft sculpted chin & mouth pillow
+            chin_z = -head_rz * 0.78
+            chin = math.exp(-((x / (head_rx * 0.32)) ** 2 + ((z - chin_z) / (head_rz * 0.19)) ** 2))
+            y -= head_ry * 0.045 * chin * front
+
+            mz = -head_rz * (0.46 if is_child else 0.42)
+            mpad = math.exp(-((x / (head_rx * 0.23)) ** 2 + ((z - mz) / (head_rz * 0.11)) ** 2))
+            y -= head_ry * 0.025 * mpad * front
+
+            # Subtle inward mouth-corner dimples so lips seat organically into felt/clay!
+            if mouth_dimples:
+                dm_x = head_rx * (0.16 if is_child else 0.19)
+                dimple = math.exp(-(((abs(x) - dm_x) / (head_rx * 0.065)) ** 2 + ((z - mz) / (head_rz * 0.055)) ** 2))
+                y += head_ry * 0.024 * dimple * front
+
+        return Vector((x, y, z))
+
+    def head_surf_front_y_local(x_q: float, z_q: float) -> float:
+        nz = clamp(z_q / max(1e-5, head_rz), -0.96, 0.96)
+        nx = clamp(x_q / max(1e-5, head_rx * 1.05), -0.95, 0.95)
+        ny = -math.sqrt(max(0.01, 1.0 - nx * nx - nz * nz))
+        return sculpt_head_local(nx, ny, nz).y
+
+    head_mesh = bpy.data.meshes.new("Handcrafted_Head_mesh")
+    bm = bmesh.new()
+    bmesh.ops.create_uvsphere(bm, u_segments=72, v_segments=56, radius=1.0)
+    for v in bm.verts:
+        v.co = sculpt_head_local(v.co.x, v.co.y, v.co.z) + head_c
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+    bm.to_mesh(head_mesh)
+    bm.free()
+    _hc_set_smooth(head_mesh)
+    head_obj = bpy.data.objects.new("Handcrafted_Head", head_mesh)
+    bpy.context.collection.objects.link(head_obj)
+    head_obj.data.materials.append(face_mat)
+
+    # Bake object-space blush vertex colors onto Head for instant WebGL2 preview charm!
+    attr = head_mesh.color_attributes.new(name="SkinZoneColor", type="BYTE_COLOR", domain="CORNER")
+    base_v = Vector(srgb_hex(skin_hex)[:3])
+    blush_v = Vector(srgb_hex(blush_hex)[:3])
+    blush_str = clamp(skin_spec.get("blushStrength", 0.52 if is_child else 0.42), 0.0, 1.0)
+    for poly in head_mesh.polygons:
+        for li in poly.loop_indices:
+            p = head_mesh.vertices[head_mesh.loops[li].vertex_index].co - head_c
+            col = base_v.copy()
+            if p.y < 0.0:
+                ck = math.exp(-(((abs(p.x) - head_rx * 0.45) / (head_rx * 0.28)) ** 2 + ((p.z + head_rz * 0.20) / (head_rz * 0.20)) ** 2))
+                col = col.lerp(blush_v, ck * blush_str)
+            attr.data[li].color = (col.x, col.y, col.z, 1.0)
+
+    # Ears
+    for side, s in (("l", 1.0), ("r", -1.0)):
+        ear = _hc_make_sphere(
+            f"Handcrafted_Ear_{side}",
+            limb_mat,
+            loc=(head_c.x + s * head_rx * 0.96, head_c.y + head_ry * 0.05, head_c.z - head_rz * 0.12),
+            scale=(head_rx * 0.15, head_ry * 0.16, head_rz * 0.21),
+            rot=(0, 0, -s * 0.18),
+        )
+        _hc_bind_to_bone(ear, rig_obj, "head")
+
+    # 4. Soulful Bead Eyes + Softbox/Round Twin Catchlights + Slim 3D Curved Eyelids + Clear Waterline Meniscus
+    eye_scale_f = 0.85 + 0.35 * clamp(ff.get("eyeScale", 0.72 if is_child else 0.55), 0.0, 1.0)
+    eye_r = head_rx * (0.148 if is_child else 0.126) * eye_scale_f
+    ex_off = head_rx * (0.35 if is_child else 0.33)
+    ez_off = head_rz * (-0.10 if is_child else 0.01)
+    open_amt = clamp(expr.get("eyeOpen", 0.96 if is_child else 0.84), 0.15, 1.05)
+    smile_amt = clamp(expr.get("smile", 0.45 if is_child else 0.30), -0.5, 1.0)
+    tender_amt = clamp(expr.get("tender", 0.0 if is_child else 0.28), 0.0, 1.0)
+    look_x = clamp(expr.get("lookX", 0.0), -1.0, 1.0)
+    look_y = clamp(expr.get("lookY", 0.0), -1.0, 1.0)
+    wetness = clamp(expr.get("wetness", 0.0 if is_child else 0.38), 0.0, 1.0)
+
+    eye_centers: dict[str, Vector] = {}
+    for side, s in (("l", 1.0), ("r", -1.0)):
+        ey_local = head_surf_front_y_local(s * ex_off, ez_off) + eye_r * 0.28
+        ec = head_c + Vector((s * ex_off, ey_local, ez_off))
+        eye_centers[side] = ec
+        eball = _hc_make_sphere(
+            f"Handcrafted_EyeBall_{side}",
+            eye_mat,
+            loc=ec + Vector((look_x * eye_r * 0.22, 0.0, look_y * eye_r * 0.18)),
+            scale=(eye_r, eye_r * 0.92, eye_r * 1.04),
+            u_seg=28,
+            v_seg=20,
+        )
+        _hc_bind_to_bone(eball, rig_obj, "head")
+
+        # Softbox rounded-square or round primary catchlight + secondary cool sparkle
+        cl_loc1 = ec + Vector((-0.33 * eye_r + look_x * eye_r * 0.20, -0.89 * eye_r, 0.33 * eye_r + look_y * eye_r * 0.16))
+        if catchlight_shape == "softbox":
+            cl1_m = bpy.data.meshes.new(f"Handcrafted_CatchMain_{side}_mesh")
+            bm_c = bmesh.new()
+            bmesh.ops.create_cube(bm_c, size=1.0)
+            bmesh.ops.bevel(bm_c, geom=bm_c.edges[:], offset=0.28, segments=3, affect="EDGES", clamp_overlap=True)
+            sx, sy, sz = eye_r * 0.34, eye_r * 0.12, eye_r * 0.30
+            rot_cl = Euler((0.0, 0.0, -0.18), "XYZ").to_matrix()
+            for v in bm_c.verts:
+                v.co = (rot_cl @ Vector((v.co.x * sx, v.co.y * sy, v.co.z * sz))) + cl_loc1
+            bmesh.ops.recalc_face_normals(bm_c, faces=bm_c.faces[:])
+            bm_c.to_mesh(cl1_m)
+            bm_c.free()
+            _hc_set_smooth(cl1_m)
+            cl1 = bpy.data.objects.new(f"Handcrafted_CatchMain_{side}", cl1_m)
+            bpy.context.collection.objects.link(cl1)
+            cl1.data.materials.append(cl_main_mat)
+        else:
+            cl1 = _hc_make_sphere(f"Handcrafted_CatchMain_{side}", cl_main_mat, loc=cl_loc1, scale=(eye_r * 0.18, eye_r * 0.08, eye_r * 0.19), u_seg=12, v_seg=8)
+        _hc_bind_to_bone(cl1, rig_obj, "head")
+
+        cl_loc2 = ec + Vector((0.29 * eye_r + look_x * eye_r * 0.20, -0.90 * eye_r, -0.24 * eye_r + look_y * eye_r * 0.16))
+        cl2 = _hc_make_sphere(f"Handcrafted_CatchSub_{side}", cl_sub_mat, loc=cl_loc2, scale=(eye_r * 0.09, eye_r * 0.04, eye_r * 0.09), u_seg=10, v_seg=8)
+        _hc_bind_to_bone(cl2, rig_obj, "head")
+
+        if craft_style != "designer-vinyl":
+            ulid = _hc_make_lid_shell(f"Handcrafted_UpperLid_{side}", limb_mat, ec, eye_r, True, open_amt, max(0.0, smile_amt), tender_amt, int(s), is_child)
+            llid = _hc_make_lid_shell(f"Handcrafted_LowerLid_{side}", limb_mat, ec, eye_r, False, open_amt, max(0.0, smile_amt), tender_amt, int(s), is_child)
+            _hc_bind_to_bone(ulid, rig_obj, "head")
+            _hc_bind_to_bone(llid, rig_obj, "head")
+
+        if wetness > 0.05:
+            tear_mat = _hc_make_mat(f"HC_Tear_{side}", "#FFF7EC", roughness=0.01, specular=0.95, sheen=0.0, coat=1.0, coat_rough=0.008, alpha=0.45 * wetness)
+            t_pts, t_rads = [], []
+            for i in range(9):
+                u = (i / 8.0) * 2.0 - 1.0
+                px = u * eye_r * 0.56
+                pz = -eye_r * (0.48 - 0.10 * u * u)
+                py = -math.sqrt(max(1e-8, (eye_r * 1.005) ** 2 - px * px - pz * pz))
+                t_pts.append((ec.x + px, ec.y + py, ec.z + pz))
+                t_rads.append(eye_r * 0.025 * (0.30 + 0.70 * math.cos(u * math.pi * 0.5)))
+            t_obj = _hc_make_tube_mesh(f"Handcrafted_Tear_{side}", tear_mat, t_pts, t_rads, ring_segs=8, catmull_sub=2)
+            _hc_bind_to_bone(t_obj, rig_obj, "head")
+
+    # 5. Tapered Eyebrows & Flush Tapered Dual Lips (MESH tubes -> clean glTF export + Cycles brow fuzz!)
+    brow_thick = head_rx * (0.022 if is_child else 0.032) * (0.75 + 0.5 * clamp(ff.get("browThickness", 0.5), 0.0, 1.0))
+    brow_asym = clamp(expr.get("browAsymmetry", 0.0), -1.0, 1.0)
+    for side, s in (("l", 1.0), ("r", -1.0)):
+        b_pts, b_rads = [], []
+        for i in range(9):
+            u = i / 8.0
+            bx = s * head_rx * (0.16 + 0.30 * u)
+            tender_dz = head_rz * 0.045 * tender_amt * ((1.0 - u) - 0.85 * u)
+            asym_dz = head_rz * 0.025 * brow_asym * math.sin(math.pi * u) if s > 0 else 0.0
+            bz = head_rz * (0.21 if is_child else 0.31) + head_rz * 0.038 * math.sin(math.pi * u) + tender_dz + asym_dz
+            by = head_surf_front_y_local(bx, bz) - head_ry * 0.011
+            b_pts.append((head_c.x + bx, head_c.y + by, head_c.z + bz))
+            b_rads.append(brow_thick * (0.14 + 0.86 * (math.sin(math.pi * u) ** 0.72)))
+        brow_obj = _hc_make_tube_mesh(f"Handcrafted_Brow_{side}", brow_mat, b_pts, b_rads, ring_segs=10, catmull_sub=2)
+        _hc_bind_to_bone(brow_obj, rig_obj, "head")
+
+    mouth_z_base = -head_rz * (0.47 if is_child else 0.42)
+    half_mw = head_rx * (0.14 if is_child else 0.185)
+    up_pts, lo_pts, lip_rads = [], [], []
+    for i in range(11):
+        u = (i / 10.0) * 2.0 - 1.0
+        mx = u * half_mw
+        arch = math.cos(u * math.pi * 0.5)
+        mz = mouth_z_base + head_rz * 0.060 * smile_amt * (u * u - 0.42)
+        my_u = head_surf_front_y_local(mx, mz + head_rz * 0.008 * arch) - head_ry * 0.008
+        my_l = head_surf_front_y_local(mx, mz - head_rz * 0.010 * arch) - head_ry * 0.007
+        up_pts.append((head_c.x + mx, head_c.y + my_u, head_c.z + mz + head_rz * 0.008 * arch))
+        lo_pts.append((head_c.x + mx, head_c.y + my_l, head_c.z + mz - head_rz * 0.010 * arch))
+        lip_rads.append(head_rx * 0.015 * (0.10 + 0.90 * (arch ** 0.80)))
+    ulip = _hc_make_tube_mesh("Handcrafted_UpperLip", lip_mat, up_pts, lip_rads, ring_segs=8, catmull_sub=2)
+    llip = _hc_make_tube_mesh("Handcrafted_LowerLip", lip_mat, lo_pts, [r * 1.12 for r in lip_rads], ring_segs=8, catmull_sub=2)
+    _hc_bind_to_bone(ulip, rig_obj, "head")
+    _hc_bind_to_bone(llip, rig_obj, "head")
+
+    # 6. Feathered Sculpted Hair Crown + Overlapping Locks (Zero Helmet Shelf!)
+    hair_lock_names: list[str] = []
+    if hair_spec.get("enabled", True) and hair_style != "none":
+        crown_mesh = bpy.data.meshes.new("Handcrafted_HairCrown_mesh")
+        bm = bmesh.new()
+        bmesh.ops.create_uvsphere(bm, u_segments=56, v_segments=42, radius=1.0)
+        is_bob = hair_style in ("feathered-bob", "bob-bangs")
+        for v in bm.verts:
+            nx, ny, nz = v.co.x, v.co.y, v.co.z
+            if is_bob:
+                # Smooth rounded dome on top (no upper-corner horn tufts!) + soft inward-curling lower bell
+                bell = 1.0 + 0.045 * math.exp(-(((nz + 0.28) * 2.2) ** 2)) - 0.14 * max(0.0, -nz - 0.44) - 0.055 * max(0.0, nz - 0.35)
+                x = nx * head_rx * 1.11 * bell
+                y = ny * head_ry * 1.13 * bell + head_ry * 0.10
+                z = nz * head_rz * 1.04 + head_rz * 0.14
+                if ny < -0.02 and abs(nx) < 0.86:
+                    fw = clamp((-ny - 0.02) / 0.42, 0.0, 1.0); fs = fw * fw * (3.0 - 2.0 * fw)
+                    sw = clamp((0.86 - abs(nx)) / 0.24, 0.0, 1.0); ss = sw * sw * (3.0 - 2.0 * sw)
+                    zw = clamp((0.64 - nz) / 0.40, 0.0, 1.0); zs = zw * zw * (3.0 - 2.0 * zw)
+                    tuck = fs * ss * zs
+                    x *= (1.0 - 0.12 * tuck)
+                    y += head_ry * 0.30 * tuck
+                    z += head_rz * 0.20 * tuck * max(0.0, 0.30 - nz)
+            else:
+                x = nx * head_rx * 1.18
+                y = ny * head_ry * 1.20 + head_ry * 0.15
+                z = nz * head_rz * 0.96 + head_rz * 0.38
+                if ny < -0.02 and nz < 0.44:
+                    fw = clamp((-ny - 0.02) / 0.36, 0.0, 1.0); fs = fw * fw * (3.0 - 2.0 * fw)
+                    sw = clamp((0.90 - abs(nx)) / 0.30, 0.0, 1.0); ss = sw * sw * (3.0 - 2.0 * sw)
+                    fringe_z = head_rz * (0.64 - 0.23 * nx * nx)
+                    z = z + (max(z, fringe_z) - z) * ss * fs
+                    y += head_ry * 0.19 * fs * ss * max(0.0, 0.34 - nz)
+                if ny > 0.15 and nz < 0.0:
+                    z -= head_rz * 0.24 * max(0.0, ny - 0.15) * max(0.0, -nz)
+                puff = head_rx * (0.072 * math.sin(nx * 6.0 + ny * 4.5 + nz * 4.0) + 0.042 * math.cos(nx * 11.0 - nz * 8.0 + ny * 3.0))
+                rv = Vector((x, y - head_ry * 0.15, z - head_rz * 0.38))
+                if rv.length > 1e-5:
+                    rd = rv.normalized()
+                    x += rd.x * puff; y += rd.y * puff; z += rd.z * puff
+            v.co = Vector((x, y, z)) + head_c
+        bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+        bm.to_mesh(crown_mesh)
+        bm.free()
+        _hc_set_smooth(crown_mesh)
+        crown_obj = bpy.data.objects.new("Handcrafted_HairCrown", crown_mesh)
+        bpy.context.collection.objects.link(crown_obj)
+        crown_obj.data.materials.append(hair_mat)
+        _hc_bind_to_bone(crown_obj, rig_obj, "head")
+
+        # Overlapping feathered fringe/tousled wool locks
+        if is_bob:
+            lock_ratios = [
+                (-0.76, -0.87, -0.20, 0.23, 0.088), (0.75, 0.87, -0.18, 0.23, 0.088),
+                (-0.61, -0.72, 0.24, 0.24, 0.075), (-0.44, -0.51, 0.32, 0.24, 0.070),
+                (-0.26, -0.32, 0.34, 0.25, 0.070), (-0.06, -0.12, 0.31, 0.26, 0.070),
+                (0.10, 0.06, 0.37, 0.23, 0.065), (0.27, 0.36, 0.33, 0.25, 0.070),
+                (0.46, 0.56, 0.29, 0.24, 0.070), (0.62, 0.73, 0.19, 0.23, 0.075),
+                (-0.50, -0.58, 0.28, 0.14, 0.048), (-0.17, -0.22, 0.30, 0.15, 0.048),
+                (0.20, 0.28, 0.29, 0.14, 0.048), (0.40, 0.49, 0.26, 0.14, 0.048),
+            ]
+            root_zr = 1.05
+        else:
+            lock_ratios = [
+                (-0.64, -0.34, 0.53, 0.25, 0.085), (-0.41, -0.07, 0.47, 0.27, 0.085),
+                (-0.15, 0.22, 0.46, 0.28, 0.090), (0.11, 0.48, 0.48, 0.27, 0.085),
+                (0.38, 0.70, 0.51, 0.24, 0.080), (-0.24, 0.04, 0.43, 0.16, 0.060),
+                (0.26, 0.54, 0.44, 0.15, 0.060), (-0.79, -0.89, 0.14, 0.18, 0.080),
+                (0.77, 0.88, 0.13, 0.18, 0.080),
+            ]
+            root_zr = 1.02
+
+        for idx, (sxr, exr, tzr, wr, thr) in enumerate(lock_ratios):
+            pts, ws, ths = [], [], []
+            # Follow true spherical dome curvature at lock root so outer side-locks NEVER poke out as 10:30/1:30 corner tufts!
+            dome_root_z = root_zr * math.sqrt(max(0.18, 1.0 - (sxr * 0.86) ** 2))
+            for k in range(7):
+                t = k / 6.0
+                px = head_rx * (sxr * (1.0 - t) + exr * t + (0.0 if is_bob else 0.06 * math.sin(math.pi * t)))
+                pz = head_rz * (dome_root_z * (1.0 - t) + tzr * t + 0.07 * math.sin(math.pi * t))
+                py = head_surf_front_y_local(px, clamp(pz, -head_rz * 0.4, head_rz * 0.90)) + head_ry * (0.08 * ((1.0 - t) ** 2) - 0.075 * math.sin(math.pi * t) - 0.012 * t)
+                pts.append((head_c.x + px, head_c.y + py, head_c.z + pz))
+                ws.append(head_rx * wr * max(0.22, 1.0 - 0.65 * (t ** 2.2)))
+                ths.append(head_ry * thr * max(0.16, 1.0 - 0.80 * (t ** 1.9)))
+            lname = f"Handcrafted_HairLock_{idx}"
+            lk = _hc_make_sculpted_lock(lname, hair_mat, pts, ws, ths, head_c)
+            _hc_bind_to_bone(lk, rig_obj, "head")
+            hair_lock_names.append(lname)
+
+        # Optional generic stitched felt hairclip/pin accent
+        accent = hc.get("hairAccent")
+        if isinstance(accent, dict) and accent.get("enabled"):
+            side_s = -1.0 if accent.get("side") == "left" else 1.0
+            clip_mat = _hc_make_mat("HC_HairAccent", accent.get("color", "#C42E24"), roughness=0.92, sheen=0.75)
+            st_mat = _hc_make_mat("HC_HairAccentStitch", accent.get("stitchColor", "#FAF0DE"), roughness=0.86, sheen=0.80)
+            c_loc = head_c + Vector((side_s * head_rx * 0.60, -head_ry * 0.90, head_rz * 0.46))
+            c_rot = (0.24, side_s * 0.28, -side_s * 0.58)
+            clip_b = _hc_make_capsule("Handcrafted_HairAccent", clip_mat, head_rx * 0.090, head_rx * 0.26, loc=c_loc, rot=(c_rot[0], c_rot[1] + math.pi * 0.5, c_rot[2]), scale=(1.0, 0.46, 1.0))
+            _hc_bind_to_bone(clip_b, rig_obj, "head")
+            rot_cm = Euler(c_rot, "XYZ").to_matrix()
+            for sx_o in (-0.068, 0.0, 0.068):
+                for ang_s in (0.78, -0.78):
+                    p_st = c_loc + rot_cm @ Vector((sx_o * head_rx, -head_rx * 0.046, 0.0))
+                    st = _hc_make_capsule(f"Handcrafted_AccentStitch_{sx_o:.2f}_{ang_s:.1f}", st_mat, head_rx * 0.013, head_rx * 0.046, loc=p_st, rot=(c_rot[0], c_rot[1] + ang_s, c_rot[2]), segs=8)
+                    _hc_bind_to_bone(st, rig_obj, "head")
+
+    # 7. Canonical ARKit Core Shape Keys on Head + Bind Head to `head` Bone
+    landmarks = {
+        "height": target_h,
+        "head_height": head_h,
+        "head_to_body_ratio": round(target_h / max(0.05, head_h), 2),
+        "head_top": target_h,
+        "head_c": head_c,
+        "neck_c": Vector((0.0, 0.0, neck_z)),
+        "leye_c": eye_centers["l"],
+        "reye_c": eye_centers["r"],
+        "leye_r": eye_r,
+        "reye_r": eye_r,
+        "mouth_c": head_c + Vector((0.0, head_surf_front_y_local(0.0, mouth_z_base), mouth_z_base)),
+        "eye_sep": abs(eye_centers["l"].x - eye_centers["r"].x),
+    }
+    shape_keys = add_arkit_shape_keys(head_obj, landmarks)
+    _hc_bind_to_bone(head_obj, rig_obj, "head")
+
+    # 8. Optional Round Glasses (smooth 5-point saddle bridge + hinge lugs + Fresnel optical lenses!)
+    for acc in spec.get("accessories") or []:
+        if isinstance(acc, dict) and acc.get("kind") == "round-glasses":
+            frame_mat = _hc_make_mat("HC_GlassesFrame", acc.get("color", "#2E221B"), roughness=clamp(acc.get("roughness", 0.30), 0.05, 1.0), metallic=clamp(acc.get("metallic", 0.78), 0.0, 1.0), sheen=0.0)
+            lens_mat = _hc_make_mat("HC_GlassesLens", "#F4F8FF", roughness=0.02, specular=0.34, sheen=0.0, alpha=0.14)
+            gz = head_surf_front_y_local(ex_off, ez_off) - head_ry * 0.16
+            lens_r = ex_off * 0.84
+            for side, s in (("l", 1.0), ("r", -1.0)):
+                rim = _hc_make_torus(f"Handcrafted_GlassesRim_{side}", frame_mat, lens_r, head_rx * 0.013, loc=(head_c.x + s * ex_off, head_c.y + gz, head_c.z + ez_off), rot=(math.pi * 0.5, 0, -s * 0.14), u_seg=44, v_seg=10)
+                _hc_bind_to_bone(rim, rig_obj, "head")
+                lens = _hc_make_sphere(f"Handcrafted_GlassesLens_{side}", lens_mat, loc=(head_c.x + s * ex_off, head_c.y + gz + 0.001, head_c.z + ez_off), scale=(lens_r * 0.96, head_ry * 0.014, lens_r * 0.96), rot=(0, 0, -s * 0.14), u_seg=24, v_seg=12)
+                lens.visible_shadow = False
+                _hc_bind_to_bone(lens, rig_obj, "head")
+                t_pts = [
+                    (head_c.x + s * (ex_off + lens_r), head_c.y + gz + head_ry * 0.04, head_c.z + ez_off),
+                    (head_c.x + s * head_rx * 0.90, head_c.y - head_ry * 0.44, head_c.z + ez_off + head_rz * 0.02),
+                    (head_c.x + s * head_rx * 0.98, head_c.y + head_ry * 0.04, head_c.z + ez_off + head_rz * 0.03),
+                    (head_c.x + s * head_rx * 0.95, head_c.y + head_ry * 0.24, head_c.z + ez_off - head_rz * 0.11),
+                ]
+                tmp = _hc_make_tube_mesh(f"Handcrafted_GlassesTemple_{side}", frame_mat, t_pts, [head_rx * 0.011] * 4, ring_segs=8, catmull_sub=2)
+                _hc_bind_to_bone(tmp, rig_obj, "head")
+            bx = max(0.004, ex_off - lens_r)
+            b_pts = [
+                (head_c.x - bx, head_c.y + gz - head_ry * 0.012, head_c.z + ez_off + head_rz * 0.01),
+                (head_c.x - bx * 0.5, head_c.y + gz - head_ry * 0.032, head_c.z + ez_off + head_rz * 0.028),
+                (head_c.x, head_c.y + gz - head_ry * 0.038, head_c.z + ez_off + head_rz * 0.035),
+                (head_c.x + bx * 0.5, head_c.y + gz - head_ry * 0.032, head_c.z + ez_off + head_rz * 0.028),
+                (head_c.x + bx, head_c.y + gz - head_ry * 0.012, head_c.z + ez_off + head_rz * 0.01),
+            ]
+            br = _hc_make_tube_mesh("Handcrafted_GlassesBridge", frame_mat, b_pts, [head_rx * 0.012] * 5, ring_segs=8, catmull_sub=2)
+            _hc_bind_to_bone(br, rig_obj, "head")
+
+    bone_names = [b.name for b in rig_obj.data.bones]
+    handcrafted_meta = {
+        "craftStyle": craft_style,
+        "isChild": is_child,
+        "surfaceImperfection": surface_imp,
+        "translucentHalo": bool(hc.get("translucentHalo", craft_style == "needle-felt")),
+        "browFuzz": bool(hc.get("browFuzz", craft_style == "needle-felt")),
+        "skin": {"baseColor": skin_hex, "blushColor": blush_hex, "blushStrength": blush_str, "subsurface": skin_sss},
+        "eyes": {"irisColor": iris_hex},
+        "hair": {"baseColor": hair_hex, "highlightColor": hair_hi_hex, "lockNames": hair_lock_names},
+        "garment": {"baseColor": sweater_hex, "darkColor": sweater_dark, "heatherColor": sweater_heather, "collarColor": collar_hex, "collarStyle": collar_style},
+        "headLocal": {"center": [round(head_c.x, 4), round(head_c.y, 4), round(head_c.z, 4)], "rx": round(head_rx, 4), "ry": round(head_ry, 4), "rz": round(head_rz, 4)},
+    }
+    return landmarks, bone_names, shape_keys, handcrafted_meta
+
+
 def main() -> int:
     args = parse_cli_args()
     workspace_root = Path.cwd().resolve()
@@ -1148,7 +2166,10 @@ def main() -> int:
 
     try:
         archetype = spec.get("archetype", "mpfb")
-        if archetype == "mpfb":
+        handcrafted_meta = None
+        if archetype == "handcrafted":
+            landmarks, bone_names, shape_keys, handcrafted_meta = forge_handcrafted_character(spec, packs_dir)
+        elif archetype == "mpfb":
             landmarks, bone_names, shape_keys = forge_mpfb_character(spec, packs_dir)
         else:
             landmarks, bone_names, shape_keys = forge_custom_or_stylized_character(spec, workspace_root, packs_dir)
@@ -1185,6 +2206,7 @@ def main() -> int:
                 "eyeSep": round(float(landmarks["eye_sep"]), 4),
             },
             "hairGroom": spec.get("hair") or {},
+            **({"handcrafted": handcrafted_meta} if handcrafted_meta is not None else {}),
             "garments": [
                 {
                     "id": g.get("id") or f"Garment_{g.get('kind', 'sweater')}_{i}",

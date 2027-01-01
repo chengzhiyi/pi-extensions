@@ -1174,6 +1174,7 @@ export class Scene3DStore {
       const lines = [
         '3D Character Forge Status:',
         `- Blender (>= 4.2): ${blender.available ? `ready (${blender.version ?? 'ok'})` : `unavailable — ${blender.reason ?? ''}`}`,
+        '- Handcrafted Stop-Motion / Clay / Vinyl Engine (`archetype: "handcrafted"`): ready (built-in, zero external download; presets: `needle-felt`, `matte-clay`, `designer-vinyl`)',
         `- MPFB2 Parametric Engine (mpfb:v2.0.18): ${mpfb.cached ? 'cached' : 'not-cached (sync via scene3d_material_pack)'}`,
         `- Blender Studio CC0 Stylized Base Meshes: ${stylized.cached ? 'cached' : 'not-cached (optional, sync via scene3d_material_pack)'}`,
         `- Blender Studio CC-BY Rigs: snow-v5=${snowRig.cached ? 'cached' : 'not-cached'}, rain-v4=${rainRig.cached ? 'cached' : 'not-cached'}, ellie-v1=${ellieRig.cached ? 'cached' : 'not-cached'}`,
@@ -1184,6 +1185,7 @@ export class Scene3DStore {
         text: lines.join('\n'),
         details: {
           blender,
+          handcraftedPresets: ['needle-felt', 'matte-clay', 'designer-vinyl'],
           packs: { mpfb, stylized, snowRig, rainRig, ellieRig },
           rigStandard: 'pi3d-biped-v1',
           boneMap: GAME_ENGINE_TO_PI3D_BONE_MAP,

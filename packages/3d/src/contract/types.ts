@@ -334,6 +334,9 @@ export type HairGroomStyle =
   | 'long-straight'
   | 'ponytail'
   | 'curly-short'
+  | 'tousled-layered'
+  | 'feathered-bob'
+  | 'none'
   | 'custom';
 
 export interface Scene3DHairGroomSpec {
@@ -538,12 +541,28 @@ export type RenderQualityPreset = 'draft' | 'studio' | 'cinema';
 export type RenderSupersample = 1 | 1.5 | 2;
 export type RenderBackendId = 'three-webgl2' | 'blender-cycles' | 'blender-eevee';
 export type BlenderDevicePreference = 'auto' | 'metal' | 'cuda' | 'optix' | 'hip' | 'cpu';
+export type RenderLightingPreset = 'none' | 'stopmotion-warm-cool' | 'vinyl-studio-rim' | 'clay-softbox';
 
 export interface Scene3DDofSettings {
   enabled?: boolean;
   focusDistance?: number;
   focusTargetId?: string;
   aperture?: number;
+  /** Optional direct cinema lens f-stop override (`0.95..16.0`, takes precedence over `aperture` in Blender). */
+  fstop?: number;
+  /** Aperture diaphragm blade count (`0..12`, default `7` for natural polygonal cinema bokeh). */
+  blades?: number;
+}
+
+export interface Scene3DStopMotionSettings {
+  /** Enable handcrafted stop-motion cadence during offline sequence rendering. */
+  enabled?: boolean;
+  /** Frame hold step (`1..4`, e.g. `2` = classic 12fps-on-24fps "on twos" stop-motion cadence). */
+  stepFrames?: number;
+  /** Subtle per-step deterministic wool/fuzz micro-boil strength (`0..1`, default `0.15`). */
+  subtleBoil?: number;
+  /** Deterministic seed for stop-motion micro-boil. */
+  seed?: number;
 }
 
 export interface Scene3DAoSettings {
@@ -579,6 +598,10 @@ export interface Scene3DRenderSettings {
   denoise?: boolean;
   /** Preferred compute device for offline Blender rendering (default `'auto'`). */
   device?: BlenderDevicePreference;
+  /** Optional calibrated cinema lighting rig preset synthesized in offline Blender renders. */
+  lightingPreset?: RenderLightingPreset;
+  /** Optional stop-motion stepped-frame cadence & tactile micro-boil settings for offline sequences. */
+  stopMotion?: Scene3DStopMotionSettings;
   dof?: Scene3DDofSettings;
   ao?: Scene3DAoSettings;
   bloom?: Scene3DBloomSettings;
@@ -1571,6 +1594,28 @@ export function normalizeRenderSettings(raw: unknown): Scene3DRenderSettings | u
   if (typeof raw.device === 'string' && VALID_BLENDER_DEVICES.has(raw.device as BlenderDevicePreference)) {
     out.device = raw.device as BlenderDevicePreference;
   }
+  if (
+    raw.lightingPreset === 'none' ||
+    raw.lightingPreset === 'stopmotion-warm-cool' ||
+    raw.lightingPreset === 'vinyl-studio-rim' ||
+    raw.lightingPreset === 'clay-softbox'
+  ) {
+    out.lightingPreset = raw.lightingPreset;
+  }
+  if (isRecord(raw.stopMotion)) {
+    const sm: Scene3DStopMotionSettings = {};
+    if (typeof raw.stopMotion.enabled === 'boolean') sm.enabled = raw.stopMotion.enabled;
+    if (typeof raw.stopMotion.stepFrames === 'number' && Number.isFinite(raw.stopMotion.stepFrames)) {
+      sm.stepFrames = Math.round(finiteNumber(raw.stopMotion.stepFrames, 2, 1, 4));
+    }
+    if (typeof raw.stopMotion.subtleBoil === 'number' && Number.isFinite(raw.stopMotion.subtleBoil)) {
+      sm.subtleBoil = finiteNumber(raw.stopMotion.subtleBoil, 0.15, 0, 1);
+    }
+    if (typeof raw.stopMotion.seed === 'number' && Number.isFinite(raw.stopMotion.seed)) {
+      sm.seed = Math.round(finiteNumber(raw.stopMotion.seed, 17, 0, 999999));
+    }
+    if (Object.keys(sm).length > 0) out.stopMotion = sm;
+  }
   if (isRecord(raw.dof)) {
     const dof: Scene3DDofSettings = {};
     if (typeof raw.dof.enabled === 'boolean') dof.enabled = raw.dof.enabled;
@@ -1582,6 +1627,12 @@ export function normalizeRenderSettings(raw: unknown): Scene3DRenderSettings | u
     }
     if (typeof raw.dof.aperture === 'number' && Number.isFinite(raw.dof.aperture)) {
       dof.aperture = finiteNumber(raw.dof.aperture, 0.02, 0, 0.2);
+    }
+    if (typeof raw.dof.fstop === 'number' && Number.isFinite(raw.dof.fstop)) {
+      dof.fstop = finiteNumber(raw.dof.fstop, 2.4, 0.95, 16);
+    }
+    if (typeof raw.dof.blades === 'number' && Number.isFinite(raw.dof.blades)) {
+      dof.blades = Math.round(finiteNumber(raw.dof.blades, 7, 0, 12));
     }
     if (Object.keys(dof).length > 0) out.dof = dof;
   }
@@ -2259,6 +2310,9 @@ export function normalizeObject(raw: unknown, index: number, warnings?: string[]
       hg.style === 'long-straight' ||
       hg.style === 'ponytail' ||
       hg.style === 'curly-short' ||
+      hg.style === 'tousled-layered' ||
+      hg.style === 'feathered-bob' ||
+      hg.style === 'none' ||
       hg.style === 'custom'
     ) {
       gOut.style = hg.style;
