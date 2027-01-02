@@ -27,6 +27,7 @@ import {
   buildBlenderRenderPayload,
   buildSequenceSampleTimes,
   createDefaultRenderBackendRegistry,
+  parseBridgeExportReport,
   type HostJobViewResponse,
   type HostToolchainStatusResponse,
 } from '../src/render/backend.ts';
@@ -1223,4 +1224,147 @@ test('T11: continuous simulation caches isolate camera changes, selectively inva
   assert.equal(seqCalls.length, 3);
   const simCachesPassed = new Set(seqCalls.map((c) => ((c.input as Record<string, unknown>).args as Record<string, unknown>).simCache));
   assert.equal(simCachesPassed.size, 1, 'all 3 chunks must sample the exact same pre-baked continuous simulation cache');
+});
+
+test('P1 hardening: multi-chunk export_blend, runtime PI3D_EXPORT_REPORT parsing, frame simCache, unbaked sim/LOD reporting, and seed=0 determinism', async () => {
+  // 1. export-blend-report audits fountain simulations, dynamic instanceGroups LOD, and snapshot clipTracks
+  const complexScene = normalizeScene({
+    title: 'P1 Hardening Audit',
+    objects: [
+      { id: 'hero', type: 'glb', position: [0, 0, 0], geometry: { assetPath: 'assets/hero.glb' }, glbAnimation: { clip: 'Wave', enabled: true } },
+    ],
+    instanceGroups: [
+      {
+        id: 'bamboo',
+        partitionId: 'court',
+        prototypes: [{ id: 'p1', type: 'cylinder', geometry: { radius: 0.05, height: 2 }, material: { color: '#4d7c0f', map: 'textures/bark.png' }, lods: [{ minScreenFraction: 0.1 }, { minScreenFraction: 0 }] }],
+        scatter: { mode: 'poisson', count: 10, seed: 0, bounds: { min: [-2, 0, -2], max: [2, 0, 2] } },
+      },
+    ],
+    simulations: [
+      { id: 'fountain-1', kind: 'fountain', origin: [0, 0.5, 0], velocity: [0, 3, 0], seed: 1 },
+      { id: 'wind-1', kind: 'wind', targetIds: ['bamboo'], direction: [1, 0, 0], speed: 5, seed: 2 },
+    ],
+    timeline: {
+      duration: 2,
+      fps: 24,
+      tracks: [],
+      clipTracks: [{ id: 'ct-wave', objectId: 'hero', clip: 'Wave', startTime: 0, duration: 2 }],
+    },
+  });
+
+  const repBaked = analyzeBlendExportCompatibility(complexScene, { bakedAnimation: true, fps: 24, firstFrame: 0, endExclusive: 48 });
+  assert.equal(repBaked.completeExport, false);
+  assert.ok(repBaked.unsupportedItems.some((u) => u.category === 'simulation' && u.id === 'fountain-1'));
+  assert.ok(repBaked.unsupportedItems.some((u) => u.category === 'simulation' && u.id === 'wind-1'));
+  assert.ok(repBaked.unsupportedItems.some((u) => u.category === 'object' && u.id === 'bamboo'));
+
+  const repSnap = analyzeBlendExportCompatibility(complexScene, { bakedAnimation: false, fps: 24, firstFrame: 0, endExclusive: 1 });
+  assert.equal(repSnap.completeExport, false);
+  assert.ok(repSnap.unsupportedItems.some((u) => u.category === 'track' && u.id === 'ct-wave'));
+  assert.ok(repSnap.unsupportedItems.some((u) => u.category === 'track' && u.id === 'hero.glbAnimation'));
+
+  // 2. seed=0 determinism (must NOT alias seed=42)
+  const grp0 = complexScene.instanceGroups![0]!;
+  const grp42 = { ...grp0, scatter: { ...grp0.scatter!, seed: 42 } };
+  const exp0 = expandInstanceGroup(grp0);
+  const exp42 = expandInstanceGroup(grp42);
+  assert.notDeepEqual(exp0[0]?.position, exp42[0]?.position);
+
+  // 3. Multi-chunk export_blend covers ALL frames without silent truncation & merges runtime PI3D_EXPORT_REPORT
+  const multiScene = normalizeScene({
+    title: 'Multi-Chunk Export',
+    objects: Array.from({ length: 12 }, (_, i) => ({
+      id: `o${i}`,
+      type: 'box',
+      position: [i, 0, 0],
+      material: { color: '#ffffff', map: 'textures/missing.png' },
+    })),
+    timeline: {
+      duration: 2,
+      fps: 24,
+      tracks: Array.from({ length: 12 }, (_, i) => ({
+        id: `tr${i}`,
+        targetId: `o${i}`,
+        property: 'position',
+        keyframes: [
+          { time: 0, value: [i, 0, 0] },
+          { time: 2, value: [i, 4, 0] },
+        ],
+      })),
+    },
+  });
+  const runtimeReportJson = JSON.stringify({
+    schema: 'pi3d-blend-export-report/v1',
+    bakedAnimation: true,
+    fps: 24,
+    firstFrame: 0,
+    endExclusive: 48,
+    bakedFrames: 48,
+    bakedChannels: ['objects.location'],
+    bakedConstraints: [],
+    unsupportedItems: [],
+    missingAssets: ['textures/missing.png'],
+    packedImages: 0,
+    completeExport: false,
+  });
+  assert.equal(parseBridgeExportReport(`PI3D_EXPORT_REPORT ${runtimeReportJson}`)?.completeExport, false);
+
+  const mock = createMockBroker({
+    toolchainStatus: { toolchain: 'blender', state: 'ready', version: '5.3.1', missing: [] },
+    onJobStart: (input) => {
+      const cmd = String(input.command);
+      return {
+        jobId: `job-${cmd}`,
+        command: cmd,
+        state: 'done',
+        exitCode: 0,
+        progress: '100%',
+        elapsedMs: 10,
+        output: cmd === 'export_blend' ? `PI3D_EXPORT_REPORT ${runtimeReportJson}\nPI3D_OUTPUT_FILE scenes/multi.blend\n` : '',
+        files: cmd === 'export_blend' ? ['scenes/multi.blend'] : [],
+      };
+    },
+    onJobStatus: (jobId) => ({
+      jobId,
+      command: 'export_blend',
+      state: 'done',
+      exitCode: 0,
+      progress: '100%',
+      elapsedMs: 20,
+      output: `PI3D_EXPORT_REPORT ${runtimeReportJson}\n`,
+    }),
+  });
+  const backend = new BlenderHostedBackend('cycles', { broker: mock.broker, io: createWorkspaceIO(mock.broker) });
+  const expView = await backend.startExportBlendJob({
+    scene: multiScene,
+    time: 0,
+    outputPath: 'scenes/multi.blend',
+    bakeAnimation: true,
+    fps: 24,
+    frameRange: { firstFrame: 0, endExclusive: 48 },
+    maxChunkBytes: 18_000,
+    waitMs: 5000,
+  });
+  const expCallArgs = (mock.calls.find((c) => c.method === 'jobs.start')?.input as Record<string, unknown>).args as Record<string, unknown>;
+  const chunks = expCallArgs.chunks as string[];
+  assert.ok(Array.isArray(chunks) && chunks.length >= 2, `Expected >=2 chunks, got ${JSON.stringify(chunks)}`);
+  let covered = 0;
+  for (const cp of chunks) {
+    const cdoc = JSON.parse(mock.files.get(cp)!) as { firstFrame: number; endExclusive: number };
+    covered += cdoc.endExclusive - cdoc.firstFrame;
+  }
+  assert.equal(covered, 48, 'All 48 frames must be covered across multi-chunk export_blend');
+  assert.equal(expView.exportReport?.completeExport, false);
+  assert.deepEqual(expView.exportReport?.missingAssets, ['textures/missing.png']);
+
+  const polledView = await backend.getJobStatus('job-export_blend', 0);
+  assert.equal(polledView.exportReport?.completeExport, false);
+  assert.deepEqual(polledView.exportReport?.missingAssets, ['textures/missing.png']);
+
+  // 4. startFrameJob resolves and passes simCache when scene has simulations
+  mock.calls.length = 0;
+  await backend.startFrameJob({ scene: complexScene, width: 320, height: 180, times: [0.5] });
+  const frameArgs = (mock.calls.find((c) => c.method === 'jobs.start')?.input as Record<string, unknown>).args as Record<string, unknown>;
+  assert.ok(typeof frameArgs.simCache === 'string' && frameArgs.simCache.startsWith('scenes/_sim_cache/combined_'));
 });

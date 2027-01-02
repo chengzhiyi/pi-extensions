@@ -96,6 +96,86 @@ export function analyzeBlendExportCompatibility(
     }
   }
 
+  for (const ct of scene.timeline.clipTracks ?? []) {
+    if (!options.bakedAnimation) {
+      unsupportedItems.push({
+        category: 'track',
+        id: ct.id,
+        reason: `GLB clipTrack "${ct.clip}" on "${ct.objectId}" was not baked because bakeAnimation=false (single-frame snapshot export).`,
+        handling: 'unsupported_omitted',
+      });
+    }
+  }
+
+  if (!options.bakedAnimation) {
+    for (const obj of scene.objects) {
+      if (obj.type === 'glb' && obj.glbAnimation?.clip && obj.glbAnimation.enabled !== false) {
+        unsupportedItems.push({
+          category: 'track',
+          id: `${obj.id}.glbAnimation`,
+          reason: `GLB embedded animation "${obj.glbAnimation.clip}" on "${obj.id}" was not baked because bakeAnimation=false.`,
+          handling: 'unsupported_omitted',
+        });
+      }
+    }
+  }
+
+  const windInstanceTargets = new Set<string>();
+  for (const sim of scene.simulations ?? []) {
+    if (sim.kind === 'fountain') {
+      unsupportedItems.push({
+        category: 'simulation',
+        id: sim.id,
+        reason: options.bakedAnimation
+          ? 'Fountain droplet point-cloud simulation is exported as static last-frame geometry in .blend rather than an animated point cache.'
+          : 'Fountain droplet simulation is exported as a single-frame snapshot (bakeAnimation=false).',
+        handling: 'partial',
+      });
+    } else if (sim.kind === 'wind') {
+      for (const tid of sim.targetIds) {
+        if ((scene.instanceGroups ?? []).some((g) => g.id === tid)) {
+          windInstanceTargets.add(tid);
+        }
+      }
+      if (!options.bakedAnimation) {
+        unsupportedItems.push({
+          category: 'simulation',
+          id: sim.id,
+          reason: 'Wind simulation is only evaluated at snapshot time (bakeAnimation=false).',
+          handling: 'unsupported_omitted',
+        });
+      } else if (sim.targetIds.some((tid) => windInstanceTargets.has(tid))) {
+        unsupportedItems.push({
+          category: 'simulation',
+          id: sim.id,
+          reason: 'Wind sway on instanceGroups is applied to static point-cloud attributes rather than animated per-instance F-curves in .blend.',
+          handling: 'partial',
+        });
+      }
+    } else if (sim.kind === 'water' && !options.bakedAnimation) {
+      unsupportedItems.push({
+        category: 'simulation',
+        id: sim.id,
+        reason: 'Water surface simulation is only evaluated at snapshot time (bakeAnimation=false).',
+        handling: 'unsupported_omitted',
+      });
+    }
+  }
+
+  if (options.bakedAnimation) {
+    for (const grp of scene.instanceGroups ?? []) {
+      const hasMultiLod = grp.prototypes.some((p) => (p.lods?.length ?? 0) > 1);
+      if (hasMultiLod || grp.partitionId) {
+        unsupportedItems.push({
+          category: 'object',
+          id: grp.id,
+          reason: 'Dynamic per-frame LOD tier / partition switching on instanceGroups is frozen to the final baked frame in static Geometry Nodes point clouds.',
+          handling: 'partial',
+        });
+      }
+    }
+  }
+
   for (const c of scene.constraints ?? []) {
     if (options.bakedAnimation) {
       bakedConstraints.push({

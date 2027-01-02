@@ -234,6 +234,12 @@ function collectReferencedAssetPaths(scene: Scene3DDocument): string[] {
     if (!t || t.startsWith('data:') || t.startsWith('http://') || t.startsWith('https://')) return;
     refs.add(t);
   };
+  const addMat = (mat: Record<string, unknown> | undefined) => {
+    if (!mat) return;
+    for (const k of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'emissiveMap', 'displacementMap']) {
+      add(mat[k]);
+    }
+  };
   add(scene.environment?.hdrPath);
   for (const obj of scene.objects) {
     const geom = obj.geometry as Record<string, unknown> | undefined;
@@ -241,14 +247,27 @@ function collectReferencedAssetPaths(scene: Scene3DDocument): string[] {
       add(geom.assetPath);
       add(geom.imageSrc);
     }
-    const mat = obj.material as Record<string, unknown> | undefined;
-    if (mat) {
-      for (const k of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'emissiveMap', 'displacementMap']) {
-        add(mat[k]);
-      }
-    }
+    addMat(obj.material as Record<string, unknown> | undefined);
     const hair = (obj as unknown as Record<string, unknown>).hairGroom as Record<string, unknown> | undefined;
     if (hair) add(hair.groomPath);
+  }
+  for (const grp of scene.instanceGroups ?? []) {
+    for (const proto of grp.prototypes) {
+      const pgeom = proto.geometry as Record<string, unknown> | undefined;
+      if (pgeom) {
+        add(pgeom.assetPath);
+        add(pgeom.imageSrc);
+      }
+      addMat(proto.material as Record<string, unknown> | undefined);
+      for (const tier of proto.lods ?? []) {
+        const tgeom = tier.geometry as Record<string, unknown> | undefined;
+        if (tgeom) {
+          add(tgeom.assetPath);
+          add(tgeom.imageSrc);
+        }
+        addMat(tier.material as Record<string, unknown> | undefined);
+      }
+    }
   }
   return [...refs].sort();
 }
@@ -421,10 +440,11 @@ export class SequenceJobOrchestrator {
     let simulationCacheStatus: Record<string, { cacheKey: string; cacheDigest: string; status: 'hit' | 'recomputed' }> | undefined;
     if (options.scene.simulations && options.scene.simulations.length > 0) {
       const existingPerSim: Record<string, BakedSimulationEntry> = {};
+      const safeSimSlug = (id: string): string => sanitizeShotId(id).replace(/[^A-Za-z0-9_-]+/g, '_') || 'sim';
       if (this.deps.io.readJsonIfExists) {
         for (const sim of options.scene.simulations) {
           const key = computeSimulationCacheKey(sim, options.scene, fps, frameRange.endExclusive);
-          const perSimPath = `scenes/_sim_cache/${sim.id}_${key.slice(0, 12)}.json`;
+          const perSimPath = `scenes/_sim_cache/${safeSimSlug(sim.id)}_${key.slice(0, 12)}.json`;
           try {
             const loaded = await this.deps.io.readJsonIfExists(perSimPath);
             const entry = loaded?.data as BakedSimulationEntry | null;
@@ -439,7 +459,7 @@ export class SequenceJobOrchestrator {
       const resolvedSims = resolveSceneSimulations(options.scene, fps, frameRange.endExclusive, existingPerSim);
       for (const [simId, entry] of Object.entries(resolvedSims.doc.simulations)) {
         if (resolvedSims.perSimulation[simId]?.status === 'recomputed') {
-          const perSimPath = `scenes/_sim_cache/${simId}_${entry.cacheKey.slice(0, 12)}.json`;
+          const perSimPath = `scenes/_sim_cache/${safeSimSlug(simId)}_${entry.cacheKey.slice(0, 12)}.json`;
           await this.deps.io.saveJson(perSimPath, entry, null, this.deps.guard ?? (() => {}));
         }
       }
