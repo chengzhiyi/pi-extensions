@@ -13,6 +13,18 @@ import {
   SUPPORTED_SCENE_SCHEMA,
   type Scene3DAnimationSpec,
 } from './animation.ts';
+import {
+  normalizeAssetManifestEntry,
+  normalizeInstanceGroup,
+  normalizePartition,
+  type Scene3DAssetManifestEntry,
+  type Scene3DInstanceGroup,
+  type Scene3DPartition,
+} from './instancing.ts';
+import {
+  normalizeSimulation,
+  type Scene3DSimulationSpec,
+} from './simulation.ts';
 import { isSafeSceneAssetRef } from './paths.ts';
 
 export type Vec3 = [number, number, number];
@@ -855,6 +867,14 @@ export interface Scene3DDocument {
   cameraRules?: Scene3DCameraRules;
   lights: Scene3DLight[];
   objects: Scene3DObject[];
+  /** Declarative shared-mesh instance groups with deterministic scatter, partitions, and LOD tiers (P1/T10). */
+  instanceGroups?: Scene3DInstanceGroup[];
+  /** Spatial loading/culling partitions (P1/T10). */
+  partitions?: Scene3DPartition[];
+  /** Asset provenance manifest recording scale, source, license, and SHA-256 digests (P1/T10). */
+  assetManifest?: Scene3DAssetManifestEntry[];
+  /** Declarative natural scene simulations decoupled from baked caches (P1/T11). */
+  simulations?: Scene3DSimulationSpec[];
   timeline: Scene3DTimeline;
   interactions: Scene3DInteraction[];
   humanEdits: Scene3DHumanEdits;
@@ -958,6 +978,13 @@ export interface Scene3DPatchInput {
   removeLightIds?: string[];
   upsertObjects?: (Partial<Scene3DObject> & { id: string })[];
   removeObjectIds?: string[];
+  upsertInstanceGroups?: Scene3DInstanceGroup[];
+  removeInstanceGroupIds?: string[];
+  upsertPartitions?: Scene3DPartition[];
+  removePartitionIds?: string[];
+  upsertAssetManifest?: Scene3DAssetManifestEntry[];
+  upsertSimulations?: Scene3DSimulationSpec[];
+  removeSimulationIds?: string[];
   setTimeline?: Partial<Pick<Scene3DTimeline, 'duration' | 'fps' | 'loop' | 'cameraPathMode' | 'audioRef'>>;
   upsertTracks?: Scene3DTrack[];
   removeTrackIds?: string[];
@@ -2656,6 +2683,59 @@ export function normalizeSceneWithDiagnostics(raw: unknown, options: NormalizeSc
     }
   }
 
+  const instanceGroups: Scene3DInstanceGroup[] = [];
+  const seenInstGroupIds = new Set<string>();
+  if (Array.isArray(input.instanceGroups)) {
+    for (let i = 0; i < Math.min(input.instanceGroups.length, 64); i++) {
+      const grp = normalizeInstanceGroup(input.instanceGroups[i], i);
+      if (!grp) continue;
+      let uniqueId = grp.id;
+      let suffix = 2;
+      while (seenInstGroupIds.has(uniqueId)) uniqueId = `${grp.id}-${suffix++}`;
+      seenInstGroupIds.add(uniqueId);
+      instanceGroups.push({ ...grp, id: uniqueId });
+    }
+  }
+
+  const partitions: Scene3DPartition[] = [];
+  const seenPartitionIds = new Set<string>();
+  if (Array.isArray(input.partitions)) {
+    for (let i = 0; i < Math.min(input.partitions.length, 64); i++) {
+      const part = normalizePartition(input.partitions[i], i);
+      if (!part) continue;
+      let uniqueId = part.id;
+      let suffix = 2;
+      while (seenPartitionIds.has(uniqueId)) uniqueId = `${part.id}-${suffix++}`;
+      seenPartitionIds.add(uniqueId);
+      partitions.push({ ...part, id: uniqueId });
+    }
+  }
+
+  const assetManifest: Scene3DAssetManifestEntry[] = [];
+  const seenAssetPaths = new Set<string>();
+  if (Array.isArray(input.assetManifest)) {
+    for (let i = 0; i < Math.min(input.assetManifest.length, 256); i++) {
+      const entry = normalizeAssetManifestEntry(input.assetManifest[i], basePath);
+      if (!entry || seenAssetPaths.has(entry.assetPath)) continue;
+      seenAssetPaths.add(entry.assetPath);
+      assetManifest.push(entry);
+    }
+  }
+
+  const simulations: Scene3DSimulationSpec[] = [];
+  const seenSimIds = new Set<string>();
+  if (Array.isArray(input.simulations)) {
+    for (let i = 0; i < Math.min(input.simulations.length, 32); i++) {
+      const sim = normalizeSimulation(input.simulations[i], i);
+      if (!sim) continue;
+      let uniqueId = sim.id;
+      let suffix = 2;
+      while (seenSimIds.has(uniqueId)) uniqueId = `${sim.id}-${suffix++}`;
+      seenSimIds.add(uniqueId);
+      simulations.push({ ...sim, id: uniqueId });
+    }
+  }
+
   const heRaw = isRecord(input.humanEdits) ? input.humanEdits : {};
   const lockedObjectIds = new Set<string>(
     Array.isArray(heRaw.lockedObjectIds) ? heRaw.lockedObjectIds.filter((s): s is string => typeof s === 'string') : [],
@@ -2712,6 +2792,10 @@ export function normalizeSceneWithDiagnostics(raw: unknown, options: NormalizeSc
     ...(cameraRules ? { cameraRules } : {}),
     lights,
     objects,
+    ...(instanceGroups.length > 0 ? { instanceGroups } : {}),
+    ...(partitions.length > 0 ? { partitions } : {}),
+    ...(assetManifest.length > 0 ? { assetManifest } : {}),
+    ...(simulations.length > 0 ? { simulations } : {}),
     timeline: {
       duration: finiteNumber(tlRaw.duration, 6, 0.5, 120),
       fps: finiteNumber(tlRaw.fps, 30, 12, 60),

@@ -33,6 +33,17 @@ import {
   type ParentSequenceState,
   type SequenceBudgetPolicy,
 } from './sequence-orchestrator.ts';
+import {
+  analyzeBlendExportCompatibility,
+  type BlendExportCompatibilityReport,
+} from './export-blend-report.ts';
+import {
+  buildStaticScenePayload,
+  computeSequenceRenderKey,
+  iterateSequenceChunks,
+  MAX_CHUNK_JSON_BYTES,
+} from './sequence-chunker.ts';
+import { resolveSceneSimulations } from '../contract/simulation.ts';
 
 export interface RenderBackendStatus {
   id: RenderBackendId;
@@ -87,6 +98,14 @@ export interface ExportBlendRequest {
   time: number;
   outputPath: string;
   packResources?: boolean;
+  bakeAnimation?: boolean;
+  fps?: number;
+  frameRange?: FrameRange;
+  sourceStartSec?: number;
+  width?: number;
+  height?: number;
+  overwrite?: boolean;
+  reportOutput?: string;
   workspacePath?: string | null;
   waitMs?: number;
 }
@@ -117,6 +136,7 @@ export interface OfflineRenderJobView {
   renderKey?: string;
   framesManifestPath?: string;
   manifestSha256?: string;
+  exportReport?: BlendExportCompatibilityReport;
   chunks?: Array<{
     chunkIndex: number;
     firstFrame: number;
@@ -575,21 +595,120 @@ export class BlenderHostedBackend implements RenderBackend {
 
   async startExportBlendJob(req: ExportBlendRequest): Promise<OfflineRenderJobView> {
     const time = Number.isFinite(req.time) ? Math.max(0, req.time) : 0;
-    const payloadPath = await this.writeJobPayload(req.scene, [time], req.workspacePath ?? null);
+    const bakeAnimation = req.bakeAnimation === true;
+    const fps = Math.max(1, Math.min(120, Math.round(req.fps ?? req.scene.timeline.fps ?? 24)));
+    const width = Math.max(160, Math.min(3840, Math.round(req.width ?? 1920)));
+    const height = Math.max(120, Math.min(2160, Math.round(req.height ?? 1080)));
     const sceneBaseDir = req.workspacePath ? dirnamePosix(req.workspacePath) : undefined;
+
+    if (!bakeAnimation) {
+      const payloadPath = await this.writeJobPayload(req.scene, [time], req.workspacePath ?? null);
+      const exportReport = analyzeBlendExportCompatibility(req.scene, {
+        bakedAnimation: false,
+        fps,
+        firstFrame: 0,
+        endExclusive: 1,
+      });
+      const view = (await this.deps.broker.call('jobs.start', {
+        command: 'export_blend',
+        folder: '.',
+        args: {
+          scene: payloadPath,
+          output: req.outputPath,
+          time,
+          packResources: req.packResources !== false,
+          ...(req.overwrite !== undefined ? { overwrite: req.overwrite } : {}),
+          ...(req.reportOutput ? { reportOutput: req.reportOutput } : {}),
+          ...(sceneBaseDir && sceneBaseDir !== '.' ? { sceneBaseDir } : {}),
+        },
+        waitMs: req.waitMs ?? 15_000,
+      })) as HostJobViewResponse;
+      return { ...this.mapJobView(view), exportReport };
+    }
+
+    // P1 Animation baking: use static scene + delta-compressed chunk so 192+ frame scenes stay strictly <= 4 MiB
+    const range: FrameRange = req.frameRange ?? {
+      firstFrame: 0,
+      endExclusive: Math.max(1, Math.round((req.scene.timeline.duration || 4) * fps)),
+    };
+    const sourceStartSec = req.sourceStartSec ?? 0;
+    const staticBuilt = buildStaticScenePayload(req.scene, req.workspacePath ?? null);
+    const staticScenePath = `scenes/_pi3d_static_scene_${staticBuilt.sha256.slice(0, 16)}.json`;
+    await this.deps.io.saveJson(staticScenePath, staticBuilt.payload, null, this.deps.guard ?? (() => {}));
+
+    let simCachePath: string | undefined;
+    let simDigest: string | null = null;
+    if (req.scene.simulations && req.scene.simulations.length > 0) {
+      const resolvedSims = resolveSceneSimulations(req.scene, fps, range.endExclusive);
+      simDigest = resolvedSims.combinedDigest;
+      simCachePath = `scenes/_sim_cache/combined_${resolvedSims.combinedDigest.slice(0, 16)}.json`;
+      await this.deps.io.saveJson(simCachePath, resolvedSims.doc, null, this.deps.guard ?? (() => {}));
+    }
+
+    const renderKey = computeSequenceRenderKey({
+      scene: req.scene,
+      shotId: req.scene.title || 'export-blend',
+      fps,
+      sourceStartSec,
+      width,
+      height,
+      engine: this.engine,
+      samples: 1,
+      denoise: false,
+      device: 'cpu',
+      transparent: req.scene.background === 'transparent',
+      simulationCacheDigest: simDigest,
+    });
+
+    const gen = iterateSequenceChunks({
+      scene: req.scene,
+      frameRange: range,
+      fps,
+      sourceStartSec,
+      renderKey,
+      staticSceneSha256: staticBuilt.sha256,
+      targetChunkBytes: MAX_CHUNK_JSON_BYTES,
+      maxChunkBytes: MAX_CHUNK_JSON_BYTES,
+      maxFramesPerChunk: range.endExclusive - range.firstFrame,
+    });
+    const first = gen.next();
+    if (first.done || !first.value) {
+      throw new Scene3DError('Failed to build animation bake chunk for export_blend', 500, 'export_chunk_failed');
+    }
+    const chunkPath = `scenes/_pi3d_render_chunk_bake_${randomUUID().slice(0, 8)}.json`;
+    await this.deps.io.saveJson(chunkPath, first.value.chunk, null, this.deps.guard ?? (() => {}));
+
+    const exportReport = analyzeBlendExportCompatibility(req.scene, {
+      bakedAnimation: true,
+      fps,
+      firstFrame: range.firstFrame,
+      endExclusive: range.endExclusive,
+    });
+
+    const reportOutput = req.reportOutput ?? `${req.outputPath}.report.json`;
     const view = (await this.deps.broker.call('jobs.start', {
       command: 'export_blend',
       folder: '.',
       args: {
-        scene: payloadPath,
+        scene: staticScenePath,
+        chunk: chunkPath,
+        ...(simCachePath ? { simCache: simCachePath } : {}),
         output: req.outputPath,
+        reportOutput,
         time,
+        bakeAnimation: true,
+        fps,
+        firstFrame: range.firstFrame,
+        endExclusive: range.endExclusive,
+        width,
+        height,
         packResources: req.packResources !== false,
+        overwrite: req.overwrite === true,
         ...(sceneBaseDir && sceneBaseDir !== '.' ? { sceneBaseDir } : {}),
       },
-      waitMs: req.waitMs ?? 15_000,
+      waitMs: req.waitMs ?? 25_000,
     })) as HostJobViewResponse;
-    return this.mapJobView(view);
+    return { ...this.mapJobView(view), exportReport };
   }
 
   async startForgeCharacterJob(req: ForgeCharacterRequest): Promise<OfflineRenderJobView> {

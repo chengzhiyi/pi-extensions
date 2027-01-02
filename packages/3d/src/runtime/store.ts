@@ -1079,11 +1079,36 @@ export class Scene3DStore {
         : defaultExportPath(resolved.scene.title, 'blend');
       const outputPath = rawOut.toLowerCase().endsWith('.blend') ? rawOut : `${rawOut}.blend`;
       const packResources = input.packResources !== false;
+      const bakeAnimation = input.bakeAnimation === true;
+      const fps = typeof input.fps === 'number' && Number.isFinite(input.fps)
+        ? Math.max(1, Math.min(120, Math.round(input.fps)))
+        : Math.max(1, Math.min(120, Math.round(resolved.scene.timeline.fps || 24)));
+      const rawFrameRange = isRecord(input.frameRange)
+        ? {
+            firstFrame: Number(input.frameRange.firstFrame),
+            endExclusive: Number(input.frameRange.endExclusive),
+          }
+        : undefined;
+      const sourceStartSec = typeof input.sourceStartSec === 'number' && Number.isFinite(input.sourceStartSec)
+        ? Math.max(0, input.sourceStartSec)
+        : undefined;
+      const overwrite = typeof input.overwrite === 'boolean' ? input.overwrite : undefined;
+      const reportOutput = typeof input.reportOutput === 'string' && input.reportOutput.trim()
+        ? input.reportOutput.trim()
+        : undefined;
       const view = await exportBackend.startExportBlendJob({
         scene: resolved.scene,
         time,
         outputPath,
         packResources,
+        bakeAnimation,
+        fps,
+        ...(rawFrameRange ? { frameRange: rawFrameRange } : {}),
+        ...(sourceStartSec !== undefined ? { sourceStartSec } : {}),
+        width,
+        height,
+        ...(overwrite !== undefined ? { overwrite } : {}),
+        ...(reportOutput ? { reportOutput } : {}),
         workspacePath: resolved.workspacePath,
         waitMs: typeof input.waitMs === 'number' && Number.isFinite(input.waitMs)
           ? Math.max(0, Math.min(25_000, Math.round(input.waitMs)))
@@ -1363,6 +1388,11 @@ export class Scene3DStore {
     ];
     if (view.progress) lines.push(`- Progress: ${view.progress}`);
     if (view.files && view.files.length > 0) lines.push(`- Output files: ${view.files.join(', ')}`);
+    if (view.exportReport) {
+      lines.push(
+        `- Export report: bakedAnimation=${view.exportReport.bakedAnimation}, bakedFrames=${view.exportReport.bakedFrames}, completeExport=${view.exportReport.completeExport}, unsupportedItems=${view.exportReport.unsupportedItems.length}, missingAssets=${view.exportReport.missingAssets.length}`,
+      );
+    }
     if (view.state === 'failed' || view.state === 'timed_out') {
       lines.push(`- Tail log:\n${view.output.slice(-800)}`);
     }

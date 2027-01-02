@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
@@ -7,7 +8,20 @@ import {
   validateFrameSequenceIndex,
   validateFrameSequenceManifest,
 } from '@chengzhiyi/pi-web-protocol';
+import {
+  computeProjectedScreenFraction,
+  createMulberry32,
+  evaluatePartitionVisibility,
+  expandInstanceGroup,
+  selectLodTierIndex,
+} from '../src/contract/instancing.ts';
+import {
+  bakeSingleSimulation,
+  computeSimulationCacheKey,
+  resolveSceneSimulations,
+} from '../src/contract/simulation.ts';
 import { normalizeScene } from '../src/contract/types.ts';
+import { analyzeBlendExportCompatibility } from '../src/render/export-blend-report.ts';
 import {
   BlenderHostedBackend,
   buildBlenderRenderPayload,
@@ -893,4 +907,320 @@ test('T03/T04: parent sequence orchestrator runs multi-chunk jobs, validates ren
   assert.equal(pausedView.parentState, 'paused_budget');
   assert.equal(pausedView.framesManifestPath, undefined);
   assert.equal(budgetMock.files.has('scenes/renders/budget-01/manifest.json'), false);
+});
+
+test('T09: export_blend animation baking uses delta chunks <= 4 MiB, protects overwrite by default, and reports unsupported features honestly', async () => {
+  const doc = normalizeScene({
+    title: 'Study Bake Shot',
+    render: {
+      backend: 'blender-cycles',
+      dof: { enabled: true, focusDistance: 2.8, fstop: 2.8 },
+      stopMotion: { enabled: true, stepFrames: 2 },
+    },
+    camera: { position: [0, 1.5, 4.5], target: [0, 0.9, 0], fov: 38 },
+    objects: [
+      { id: 'desk', type: 'box', position: [0, 0.4, 0], geometry: { width: 2.4, height: 0.8, depth: 1.2 } },
+      { id: 'brush', type: 'cylinder', position: [0.2, 0.85, 0.1], geometry: { radiusTop: 0.015, radiusBottom: 0.02, height: 0.3 } },
+      { id: 'screen-proxy', type: 'displaySurface', position: [-0.8, 1.1, -0.3] },
+    ],
+    constraints: [{ id: 'look-brush', type: 'lookAt', sourceId: 'desk', targetId: 'brush' }],
+    interactions: [{ id: 'click-lamp', label: 'Toggle', triggerId: 'desk', actions: [{ targetId: 'desk', visible: false }] }],
+    timeline: {
+      duration: 8,
+      fps: 24,
+      tracks: [
+        {
+          id: 'cam-pos',
+          targetId: '__camera__',
+          property: 'cameraPosition',
+          easing: 'easeInOut',
+          keyframes: [
+            { time: 0, value: [0, 1.5, 4.5] },
+            { time: 8, value: [0.1, 1.25, 2.1] },
+          ],
+        },
+        {
+          id: 'cam-focus',
+          targetId: '__camera__',
+          property: 'cameraFocusDistance',
+          easing: 'easeInOut',
+          keyframes: [
+            { time: 0, value: 4.8 },
+            { time: 8, value: 1.95 },
+          ],
+        },
+      ],
+    },
+  });
+
+  // Compatibility analyzer must NEVER claim completeExport=true when displaySurface/constraints/interactions/stopMotion exist
+  const report = analyzeBlendExportCompatibility(doc, {
+    bakedAnimation: true,
+    fps: 24,
+    firstFrame: 0,
+    endExclusive: 192,
+  });
+  assert.equal(report.bakedAnimation, true);
+  assert.equal(report.bakedFrames, 192);
+  assert.equal(report.completeExport, false);
+  assert.ok(report.bakedChannels.includes('camera.dof.focus_distance'));
+  assert.ok(report.bakedConstraints.some((c) => c.id === 'look-brush' && c.kind === 'lookAt'));
+  assert.ok(report.unsupportedItems.some((u) => u.category === 'object' && u.id === 'screen-proxy'));
+  assert.ok(report.unsupportedItems.some((u) => u.category === 'interaction' && u.id === 'click-lamp'));
+  assert.ok(report.unsupportedItems.some((u) => u.category === 'render' && u.id === 'render.stopMotion'));
+
+  // Dispatches static scene + delta chunk (strictly <= 4 MiB) + overwrite=false + reportOutput
+  const mock = createMockBroker({
+    toolchainStatus: { toolchain: 'blender', state: 'ready', version: '5.3.1', missing: [] },
+    onJobStart: (input) => {
+      const args = (input.args ?? {}) as Record<string, unknown>;
+      return {
+        jobId: 'bake-job-1',
+        command: String(input.command),
+        state: 'done',
+        exitCode: 0,
+        progress: 'export_blend saved (100%)',
+        elapsedMs: 120,
+        output: 'PI3D_OUTPUT_FILE scenes/study-bake.blend',
+        files: [String(args.output), ...(args.reportOutput ? [String(args.reportOutput)] : [])],
+      };
+    },
+  });
+  const backend = new BlenderHostedBackend('cycles', {
+    broker: mock.broker,
+    io: createWorkspaceIO(mock.broker),
+  });
+  const view = await backend.startExportBlendJob({
+    scene: doc,
+    time: 0,
+    outputPath: 'scenes/study-bake.blend',
+    bakeAnimation: true,
+    fps: 24,
+    frameRange: { firstFrame: 0, endExclusive: 192 },
+    width: 1920,
+    height: 1080,
+    packResources: true,
+  });
+  assert.equal(view.state, 'done');
+  assert.equal(view.exportReport?.completeExport, false);
+  assert.equal(view.exportReport?.bakedFrames, 192);
+
+  const startCall = mock.calls.find((c) => c.method === 'jobs.start');
+  assert.ok(startCall);
+  const startArgs = ((startCall!.input as Record<string, unknown>).args ?? {}) as Record<string, unknown>;
+  assert.equal(startArgs.bakeAnimation, true);
+  assert.equal(startArgs.overwrite, false);
+  assert.equal(startArgs.firstFrame, 0);
+  assert.equal(startArgs.endExclusive, 192);
+  assert.equal(startArgs.fps, 24);
+  assert.equal(startArgs.reportOutput, 'scenes/study-bake.blend.report.json');
+  assert.ok(typeof startArgs.chunk === 'string' && startArgs.chunk.includes('_pi3d_render_chunk_bake_'));
+  const chunkJson = mock.files.get(String(startArgs.chunk));
+  assert.ok(chunkJson && Buffer.byteLength(chunkJson, 'utf8') < MAX_CHUNK_JSON_BYTES);
+});
+
+test('T10: deterministic instancing (5 prototypes x 1000 instances), partition culling, and LOD hysteresis', () => {
+  const protos = Array.from({ length: 5 }, (_, i) => ({
+    id: `courtyard-proto-${i + 1}`,
+    type: (i % 2 === 0 ? 'cylinder' : 'box') as 'cylinder' | 'box',
+    geometry: i % 2 === 0 ? { radiusTop: 0.08, radiusBottom: 0.1, height: 2.2, segments: 24 } : { width: 0.35, height: 0.08, depth: 0.45 },
+    material: { color: '#4d7c52', roughness: 0.6 },
+    weight: 1,
+    boundingRadius: 1.1,
+    lods: [
+      { minScreenFraction: 0.12, hysteresis: 0.02, geometry: { radiusTop: 0.08, radiusBottom: 0.1, height: 2.2, segments: 24 } },
+      { minScreenFraction: 0.04, hysteresis: 0.015, geometry: { radiusTop: 0.08, radiusBottom: 0.1, height: 2.2, segments: 8 } },
+      { minScreenFraction: 0.0, geometry: { radiusTop: 0.08, radiusBottom: 0.1, height: 2.2, segments: 4 } },
+    ],
+  }));
+
+  const scene = normalizeScene({
+    title: 'Courtyard Instancing',
+    partitions: [
+      { id: 'near-court', bounds: { min: [-12, 0, -12], max: [12, 6, 12] }, maxDistance: 25 },
+      { id: 'far-hill', bounds: { min: [80, 0, 80], max: [120, 12, 120] }, maxDistance: 30 },
+    ],
+    instanceGroups: [
+      {
+        id: 'bamboo-1000',
+        partitionId: 'near-court',
+        prototypes: protos,
+        scatter: {
+          mode: 'poisson',
+          count: 1000,
+          seed: 20270102,
+          bounds: { min: [-10, 0, -10], max: [10, 0, 10] },
+          alignY: 0,
+          rotationRange: { min: [-0.05, 0, -0.05], max: [0.05, Math.PI * 2, 0.05] },
+          scaleRange: [0.85, 1.25],
+        },
+      },
+    ],
+    assetManifest: [
+      { assetPath: 'assets/bamboo-stalk.glb', scale: 1.0, source: 'original', license: 'CC0', sha256: 'a'.repeat(64) },
+    ],
+  });
+
+  assert.equal(scene.instanceGroups?.length, 1);
+  assert.equal(scene.partitions?.length, 2);
+  assert.equal(scene.assetManifest?.length, 1);
+
+  // Determinism: identical seed produces bit-for-bit identical 1000-instance transform table
+  const runA = expandInstanceGroup(scene.instanceGroups![0]!);
+  const runB = expandInstanceGroup(scene.instanceGroups![0]!);
+  assert.equal(runA.length, 1000);
+  assert.deepEqual(runA, runB);
+  const usedProtos = new Set(runA.map((r) => r.prototypeIndex));
+  assert.equal(usedProtos.size, 5, 'all 5 prototypes must be represented across 1000 instances');
+
+  // Verify Mulberry32 deterministic sequence
+  const rng1 = createMulberry32(20270102);
+  const rng2 = createMulberry32(20270102);
+  for (let i = 0; i < 32; i++) assert.equal(rng1(), rng2());
+
+  // Partition culling: camera at [0, 2, 18] sees near-court, culls far-hill
+  const vis = evaluatePartitionVisibility(scene.partitions, [0, 2, 18]);
+  assert.deepEqual(vis.activePartitionIds, ['near-court']);
+  assert.deepEqual(vis.culledPartitionIds, ['far-hill']);
+
+  // LOD hysteresis prevents rapid oscillation across 0.12 boundary
+  const lods = protos[0]!.lods!;
+  const nearFrac = computeProjectedScreenFraction([0, 0, 0], 1.1, [0, 0, 10], 45);
+  assert.equal(selectLodTierIndex(lods, nearFrac, null), 0);
+  // Just below 0.12 (0.11) stays at LOD 0 because previous=0 and hysteresis=0.02 (downgrade threshold = 0.10)
+  assert.equal(selectLodTierIndex(lods, 0.11, 0), 0);
+  // Drops to LOD 1 once below 0.10
+  assert.equal(selectLodTierIndex(lods, 0.095, 0), 1);
+  // Moving back to 0.13 stays at LOD 1 because previous=1 (upgrade threshold = 0.14)
+  assert.equal(selectLodTierIndex(lods, 0.13, 1), 1);
+  // Upgrades back to LOD 0 once >= 0.14
+  assert.equal(selectLodTierIndex(lods, 0.145, 1), 0);
+});
+
+test('T11: continuous simulation caches isolate camera changes, selectively invalidate on wind speed change, and match across chunks', async () => {
+  const makeScene = (windSpeed: number, camZ: number) =>
+    normalizeScene({
+      title: 'Bamboo Wind & Fountain',
+      camera: { position: [0, 2.2, camZ], target: [0, 1.0, 0], fov: 42 },
+      objects: [
+        { id: 'pond', type: 'plane', position: [0, 0, 0], geometry: { width: 8, height: 8 } },
+        { id: 'hero-stalk', type: 'cylinder', position: [-1.5, 1.2, 0], geometry: { radiusTop: 0.05, radiusBottom: 0.07, height: 2.4 } },
+      ],
+      instanceGroups: [
+        {
+          id: 'bamboo-grove',
+          prototypes: [{ id: 'stalk', type: 'cylinder', geometry: { radiusTop: 0.04, radiusBottom: 0.06, height: 2.4 } }],
+          scatter: { mode: 'grid', count: 16, seed: 77, grid: { cols: 4, rows: 4, spacingX: 0.8, spacingZ: 0.8 } },
+        },
+      ],
+      simulations: [
+        {
+          id: 'bamboo-wind',
+          kind: 'wind',
+          targetIds: ['hero-stalk', 'bamboo-grove'],
+          direction: [1, 0, 0.2],
+          speed: windSpeed,
+          gustStrength: 0.5,
+          seed: 501,
+        },
+        {
+          id: 'court-fountain',
+          kind: 'fountain',
+          origin: [1.2, 0.6, 0],
+          velocity: [0, 4.5, 0],
+          emitRate: 48,
+          maxParticles: 64,
+          waterLevel: 0,
+          seed: 601,
+        },
+        {
+          id: 'pond-ripples',
+          kind: 'water',
+          targetId: 'pond',
+          waterLevel: 0,
+          waveAmplitude: 0.04,
+          waveFrequency: 1.5,
+          windSpeed: 1.8,
+          windDirection: [1, 0, 0],
+          seed: 701,
+        },
+      ],
+      timeline: { duration: 4, fps: 24, tracks: [] },
+    });
+
+  const sceneBase = makeScene(4.0, 6.0);
+  const sceneCamMoved = makeScene(4.0, 9.5);
+  const sceneWindFaster = makeScene(9.0, 6.0);
+
+  // 1. Pure SHA-256 implementation matches node:crypto format (64 lowercase hex)
+  const keyBase = computeSimulationCacheKey(sceneBase.simulations![0]!, sceneBase, 24, 96);
+  assert.match(keyBase, /^[0-9a-f]{64}$/);
+  assert.equal(keyBase.length, createHash('sha256').update('x').digest('hex').length);
+
+  // 2. Camera move MUST NOT change ANY simulation cache key -> 100% cache hit
+  const bakedBase = resolveSceneSimulations(sceneBase, 24, 96);
+  assert.equal(bakedBase.perSimulation['bamboo-wind']?.status, 'recomputed');
+  assert.equal(bakedBase.perSimulation['court-fountain']?.status, 'recomputed');
+  assert.equal(bakedBase.perSimulation['pond-ripples']?.status, 'recomputed');
+
+  const resolvedCamMoved = resolveSceneSimulations(sceneCamMoved, 24, 96, bakedBase.doc.simulations);
+  assert.equal(resolvedCamMoved.perSimulation['bamboo-wind']?.status, 'hit');
+  assert.equal(resolvedCamMoved.perSimulation['court-fountain']?.status, 'hit');
+  assert.equal(resolvedCamMoved.perSimulation['pond-ripples']?.status, 'hit');
+  assert.equal(resolvedCamMoved.combinedDigest, bakedBase.combinedDigest);
+
+  // 3. Changing bamboo wind speed invalidates ONLY bamboo-wind; fountain & pond-ripples remain 100% cache hit
+  const resolvedWindFaster = resolveSceneSimulations(sceneWindFaster, 24, 96, bakedBase.doc.simulations);
+  assert.equal(resolvedWindFaster.perSimulation['bamboo-wind']?.status, 'recomputed');
+  assert.equal(resolvedWindFaster.perSimulation['court-fountain']?.status, 'hit');
+  assert.equal(resolvedWindFaster.perSimulation['pond-ripples']?.status, 'hit');
+  assert.notEqual(resolvedWindFaster.combinedDigest, bakedBase.combinedDigest);
+
+  // 4. Determinism & continuity: full 96-frame bake has non-zero continuous motion and identical frame digests on re-bake
+  const rebakeWind = bakeSingleSimulation(sceneBase.simulations![0]!, sceneBase, 24, 96);
+  assert.equal(rebakeWind.frames.length, 96);
+  assert.deepEqual(
+    rebakeWind.frames.map((f) => f.stateDigest),
+    bakedBase.doc.simulations['bamboo-wind']!.frames.map((f) => f.stateDigest),
+  );
+  // Check frame 31 -> 32 boundary continuity (no sudden reset to 0)
+  const b31 = rebakeWind.frames[31]!.windBodies!['hero-stalk']!.bendRotation;
+  const b32 = rebakeWind.frames[32]!.windBodies!['hero-stalk']!.bendRotation;
+  assert.ok(Math.abs(b32[2] - b31[2]) < 0.08, `Expected smooth bend delta across frame 31->32, got ${b31[2]} -> ${b32[2]}`);
+
+  // 5. Orchestrator automatically bakes/caches simulations and passes simCache to every chunk
+  const simMock = createMockBroker({
+    toolchainStatus: { toolchain: 'blender', state: 'ready', version: '5.3.1', missing: [] },
+    onJobStart: (input) => {
+      const args = (input.args ?? {}) as Record<string, unknown>;
+      assert.ok(typeof args.simCache === 'string' && args.simCache.startsWith('scenes/_sim_cache/combined_'));
+      const first = Number(args.firstFrame);
+      const end = Number(args.endExclusive);
+      const lines = Array.from({ length: end - first }, (_, i) =>
+        `PI3D_FRAME_VERIFIED ${JSON.stringify({ frame: first + i, path: `frame_${String(first + i + 1).padStart(4, '0')}.png`, bytes: 1024, sha256: 'c'.repeat(64) })}`,
+      );
+      return { jobId: `sim-chunk-${first}`, command: 'render_sequence', state: 'done', exitCode: 0, progress: '100%', elapsedMs: 10, output: lines.join('\n') };
+    },
+  });
+  const simBackend = new BlenderHostedBackend('cycles', {
+    broker: simMock.broker,
+    io: createWorkspaceIO(simMock.broker),
+  });
+  const seqRun = await simBackend.startSequenceJob({
+    scene: sceneBase,
+    width: 640,
+    height: 360,
+    fps: 24,
+    frameRange: { firstFrame: 0, endExclusive: 96 },
+    outputMode: 'frames',
+    outputDir: 'scenes/renders/sim-test',
+    maxFramesPerChunk: 32,
+    waitMs: 5000,
+  });
+  assert.equal(seqRun.state, 'done');
+  assert.equal(seqRun.chunks?.length, 3);
+  const seqCalls = simMock.calls.filter((c) => c.method === 'jobs.start');
+  assert.equal(seqCalls.length, 3);
+  const simCachesPassed = new Set(seqCalls.map((c) => ((c.input as Record<string, unknown>).args as Record<string, unknown>).simCache));
+  assert.equal(simCachesPassed.size, 1, 'all 3 chunks must sample the exact same pre-baked continuous simulation cache');
 });
