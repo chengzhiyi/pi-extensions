@@ -82,6 +82,19 @@ export interface AssetLoadStatus {
   objectId?: string;
 }
 
+export interface InstanceGroupRenderStat {
+  groupId: string;
+  prototypeId: string;
+  partitionId?: string;
+  instanceCount: number;
+  visible: boolean;
+  isInstancedMesh: boolean;
+  transparent: boolean;
+  opacity: number;
+  depthWrite: boolean;
+  renderOrder: number;
+}
+
 export interface PreparedLocalModel {
   blob: Blob;
   arrayBuffer: ArrayBuffer;
@@ -1015,6 +1028,11 @@ export class Stage3DEngine {
       this.markCinemaInteractive();
       this.callbacks.onDragStateChange?.(true);
     });
+    this.orbit.addEventListener('change', () => {
+      if (this.currentDoc) {
+        this.updateInstanceGroupPartitions(this.currentDoc);
+      }
+    });
     this.orbit.addEventListener('end', () => {
       this.isOrbiting = false;
       this.scheduleCinemaSettle();
@@ -1249,6 +1267,27 @@ export class Stage3DEngine {
     };
   }
 
+  /** Read live Three.js `InstancedMesh` render & partition-culling stats for mounted `instanceGroups`. */
+  getInstanceGroupStats(): InstanceGroupRenderStat[] {
+    return this.instanceGroupMeshes.map((entry) => {
+      const mat = (
+        Array.isArray(entry.mesh.material) ? entry.mesh.material[0] : entry.mesh.material
+      ) as THREE.MeshStandardMaterial | undefined;
+      return {
+        groupId: entry.groupId,
+        prototypeId: String(entry.mesh.userData.prototypeId ?? ''),
+        ...(entry.partitionId ? { partitionId: entry.partitionId } : {}),
+        instanceCount: entry.mesh.count,
+        visible: entry.mesh.visible,
+        isInstancedMesh: Boolean(entry.mesh.isInstancedMesh),
+        transparent: Boolean(mat?.transparent),
+        opacity: mat?.opacity ?? 1,
+        depthWrite: Boolean(mat?.depthWrite),
+        renderOrder: entry.mesh.renderOrder,
+      };
+    });
+  }
+
   /** Read live Three.js world-space positions for scene objects (used for preview/headless parity verification). */
   getObjectWorldPositions(objectIds?: readonly string[]): Record<string, Vec3> {
     this.contentGroup.updateMatrixWorld(true);
@@ -1347,6 +1386,7 @@ export class Stage3DEngine {
     this.camera.updateProjectionMatrix();
     this.orbit.update();
     this.emitCameraAxes(true);
+    if (!this.exporting) this.renderCurrentFrame();
     this.callbacks.onCameraCommit?.(
       [round3(this.camera.position.x), round3(this.camera.position.y), round3(this.camera.position.z)],
       [round3(this.orbit.target.x), round3(this.orbit.target.y), round3(this.orbit.target.z)],
@@ -1933,19 +1973,28 @@ export class Stage3DEngine {
               locked: false,
             };
             const geo = buildGeometry(proxySpec);
-            const opacity = proto.material?.opacity ?? 1;
+            const matSpec = proto.material ?? {};
+            const opacity = matSpec.opacity ?? 1;
+            const isTransparent = opacity < 1 || (matSpec.transmission ?? 0) > 0;
+            const depthWrite = typeof matSpec.depthWrite === 'boolean' ? matSpec.depthWrite : !isTransparent;
             const mat = new THREE.MeshStandardMaterial({
-              color: proto.material?.color ?? '#94a3b8',
-              roughness: proto.material?.roughness ?? 0.65,
-              metalness: proto.material?.metalness ?? 0.1,
-              ...(proto.material?.emissive ? { emissive: proto.material.emissive } : {}),
-              ...(proto.material?.emissiveIntensity !== undefined ? { emissiveIntensity: proto.material.emissiveIntensity } : {}),
+              color: matSpec.color ?? '#94a3b8',
+              roughness: matSpec.roughness ?? 0.65,
+              metalness: matSpec.metalness ?? 0.1,
+              ...(matSpec.emissive ? { emissive: matSpec.emissive } : {}),
+              ...(matSpec.emissiveIntensity !== undefined ? { emissiveIntensity: matSpec.emissiveIntensity } : {}),
               opacity,
-              transparent: opacity < 1,
+              transparent: isTransparent,
+              depthWrite,
+              alphaTest: matSpec.alphaTest ?? 0,
+              blending: matSpec.blending === 'additive' ? THREE.AdditiveBlending : THREE.NormalBlending,
+              wireframe: Boolean(matSpec.wireframe),
+              side: proxySpec.type === 'plane' || proxySpec.type === 'ring' ? THREE.DoubleSide : THREE.FrontSide,
             });
             const imesh = new THREE.InstancedMesh(geo, mat, list.length);
-            imesh.castShadow = true;
+            imesh.castShadow = proxySpec.type !== 'plane' && proxySpec.type !== 'ring';
             imesh.receiveShadow = true;
+            imesh.renderOrder = matSpec.renderOrder ?? (isTransparent ? 1 : 0);
             imesh.userData.instanceGroupId = groupSpec.id;
             imesh.userData.prototypeId = proto.id;
             for (let k = 0; k < list.length; k++) {
@@ -1957,6 +2006,8 @@ export class Stage3DEngine {
               imesh.setMatrixAt(k, dummy.matrix);
             }
             imesh.instanceMatrix.needsUpdate = true;
+            imesh.computeBoundingBox();
+            imesh.computeBoundingSphere();
             this.contentGroup.add(imesh);
             this.instanceGroupMeshes.push({
               groupId: groupSpec.id,
@@ -3251,6 +3302,7 @@ export class Stage3DEngine {
   } = {}) {
     const doc = this.currentDoc;
     if (doc) {
+      this.updateInstanceGroupPartitions(doc);
       this.renderDisplaySurfaces(doc);
     }
     const configuredPreset: RenderQualityPreset = options.qualityPresetOverride ?? doc?.render?.qualityPreset ?? 'draft';
@@ -3867,6 +3919,9 @@ export class Stage3DEngine {
       child.traverse((node) => {
         if ((node as THREE.Mesh).isMesh) {
           const mesh = node as THREE.Mesh;
+          if ((node as THREE.InstancedMesh).isInstancedMesh) {
+            (node as THREE.InstancedMesh).dispose();
+          }
           mesh.geometry?.dispose();
           const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
           for (const mat of mats) {
@@ -3912,6 +3967,7 @@ export class Stage3DEngine {
     this.clearGroup(this.lightsGroup);
     this.clearGroup(this.helpersGroup);
     this.objectMap.clear();
+    this.instanceGroupMeshes = [];
     this.lightMap.clear();
     this.glbCache.clear();
     this.assetBufferCache.clear();

@@ -9,6 +9,7 @@ export {
   type CameraViewPreset,
   type DeterministicRenderOptions,
   type GizmoMode,
+  type InstanceGroupRenderStat,
   type PreparedLocalModel,
   type StageEngineCallbacks,
   type VideoExportOptions,
