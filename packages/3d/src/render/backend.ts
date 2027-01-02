@@ -7,7 +7,7 @@
  *   so the plugin never spawns binaries directly or passes arbitrary script expressions.
  */
 import { randomUUID } from 'node:crypto';
-import type { HostedBroker } from '@chengzhiyi/pi-web-protocol';
+import type { FrameRange, HostedBroker } from '@chengzhiyi/pi-web-protocol';
 import {
   evaluateClipTracksAt,
   evaluateGlbClipTime,
@@ -26,6 +26,13 @@ import {
 import { dirnamePosix } from '../contract/paths.ts';
 import type { SceneWorkspaceIO } from '../runtime/files.ts';
 import type { Scene3DLookRenderedFrame, Scene3DLookRenderRequest, Scene3DRenderBridge } from '../runtime/store.ts';
+import {
+  isParentSequenceJobId,
+  SequenceJobOrchestrator,
+  type ChunkRunStats,
+  type ParentSequenceState,
+  type SequenceBudgetPolicy,
+} from './sequence-orchestrator.ts';
 
 export interface RenderBackendStatus {
   id: RenderBackendId;
@@ -51,8 +58,15 @@ export interface RenderSequenceRequest {
   width: number;
   height: number;
   fps: number;
-  startTime: number;
-  endTime: number;
+  startTime?: number;
+  endTime?: number;
+  /** Zero-based half-open frame range `[firstFrame, endExclusive)`; mutually exclusive with `startTime`/`endTime`. */
+  frameRange?: FrameRange;
+  /** `"frames"` skips intermediate MP4 muxing and emits a verified `pi-frame-sequence/v1` manifest. */
+  outputMode?: 'mp4' | 'frames';
+  shotId?: string;
+  sourceStartSec?: number;
+  manifestPath?: string;
   outputDir: string;
   mp4Output?: string;
   samples?: number;
@@ -61,6 +75,10 @@ export interface RenderSequenceRequest {
   resume?: boolean;
   transparent?: boolean;
   workspacePath?: string | null;
+  assetDigests?: Record<string, string>;
+  maxChunkBytes?: number;
+  maxFramesPerChunk?: number;
+  budget?: SequenceBudgetPolicy;
   waitMs?: number;
 }
 
@@ -95,6 +113,18 @@ export interface OfflineRenderJobView {
   output: string;
   images?: Array<{ path: string; mimeType: string; data: string }>;
   files?: string[];
+  parentState?: ParentSequenceState;
+  renderKey?: string;
+  framesManifestPath?: string;
+  manifestSha256?: string;
+  chunks?: Array<{
+    chunkIndex: number;
+    firstFrame: number;
+    endExclusive: number;
+    state: string;
+    estimatedBytes: number;
+    stats?: ChunkRunStats;
+  }>;
 }
 
 export interface RenderBackend {
@@ -267,8 +297,9 @@ export class ThreeWebGL2Backend implements RenderBackend {
 
 export interface BlenderBackendDeps {
   broker: Pick<HostedBroker, 'call'>;
-  io: Pick<SceneWorkspaceIO, 'saveJson'>;
+  io: Pick<SceneWorkspaceIO, 'saveJson'> & Partial<Pick<SceneWorkspaceIO, 'readJsonIfExists' | 'readAsset'>>;
   guard?: () => void;
+  orchestrator?: SequenceJobOrchestrator;
 }
 
 export class BlenderHostedBackend implements RenderBackend {
@@ -276,12 +307,14 @@ export class BlenderHostedBackend implements RenderBackend {
   readonly label: string;
   private readonly engine: 'cycles' | 'eevee';
   private readonly deps: BlenderBackendDeps;
+  private readonly orchestrator: SequenceJobOrchestrator;
 
   constructor(engine: 'cycles' | 'eevee', deps: BlenderBackendDeps) {
     this.engine = engine;
     this.id = engine === 'cycles' ? 'blender-cycles' : 'blender-eevee';
     this.label = engine === 'cycles' ? 'Blender Cycles (Offline Path Tracing)' : 'Blender EEVEE (Offline Raster/GI)';
     this.deps = deps;
+    this.orchestrator = deps.orchestrator ?? new SequenceJobOrchestrator(deps);
   }
 
   async detect(): Promise<RenderBackendStatus> {
@@ -450,13 +483,70 @@ export class BlenderHostedBackend implements RenderBackend {
   }
 
   async startSequenceJob(req: RenderSequenceRequest): Promise<OfflineRenderJobView> {
-    const sampleTimes = buildSequenceSampleTimes(req.startTime, req.endTime, req.fps);
-    const payloadPath = await this.writeJobPayload(req.scene, sampleTimes, req.workspacePath ?? null);
-    const sceneBaseDir = req.workspacePath ? dirnamePosix(req.workspacePath) : undefined;
+    const hasFrameRange = req.frameRange !== undefined;
+    const hasTimeRange = req.startTime !== undefined || req.endTime !== undefined;
+    if (hasFrameRange && hasTimeRange) {
+      throw new Scene3DError(
+        'Cannot specify both frameRange ({ firstFrame, endExclusive }) and legacy startTime/endTime.',
+        400,
+        'invalid_input',
+      );
+    }
+
     const samples = this.defaultSamples(req.scene.render?.qualityPreset, req.samples ?? req.scene.render?.samples);
     const denoise = req.denoise ?? req.scene.render?.denoise ?? true;
     const device = req.device ?? req.scene.render?.device ?? 'auto';
     const transparent = req.transparent ?? req.scene.background === 'transparent';
+
+    if (hasFrameRange || req.outputMode === 'frames') {
+      if (req.mp4Output && req.outputMode === 'frames') {
+        throw new Scene3DError('mp4Output cannot be set when outputMode is "frames".', 400, 'invalid_input');
+      }
+      const range: FrameRange = hasFrameRange
+        ? req.frameRange!
+        : (() => {
+            const s = Math.max(0, req.startTime ?? 0);
+            const e = Math.max(s, req.endTime ?? (req.scene.timeline.duration || 4));
+            const first = Math.round(s * req.fps);
+            const end = Math.round(e * req.fps);
+            if (end <= first) {
+              throw new Scene3DError(`Empty frame range [${first}, ${end}) for [${s}s, ${e}s) @ ${req.fps} fps`, 400, 'invalid_input');
+            }
+            return { firstFrame: first, endExclusive: end };
+          })();
+      const detected = await this.detect().catch(() => null);
+      return this.orchestrator.start({
+        backend: this.id,
+        engine: this.engine,
+        engineVersion: detected?.version ?? null,
+        scene: req.scene,
+        shotId: req.shotId ?? req.scene.title ?? 'shot-01',
+        frameRange: range,
+        fps: req.fps,
+        sourceStartSec: req.sourceStartSec ?? (hasFrameRange ? 0 : req.startTime ?? 0),
+        width: req.width,
+        height: req.height,
+        outputDir: req.outputDir,
+        manifestPath: req.manifestPath,
+        samples,
+        denoise,
+        device,
+        transparent,
+        resume: Boolean(req.resume),
+        workspacePath: req.workspacePath ?? null,
+        assetDigests: req.assetDigests,
+        maxChunkBytes: req.maxChunkBytes,
+        maxFramesPerChunk: req.maxFramesPerChunk,
+        budget: req.budget,
+        waitMs: req.waitMs ?? 0,
+      });
+    }
+
+    const startTime = req.startTime ?? 0;
+    const endTime = req.endTime ?? (req.scene.timeline.duration || 4);
+    const sampleTimes = buildSequenceSampleTimes(startTime, endTime, req.fps);
+    const payloadPath = await this.writeJobPayload(req.scene, sampleTimes, req.workspacePath ?? null);
+    const sceneBaseDir = req.workspacePath ? dirnamePosix(req.workspacePath) : undefined;
 
     const view = (await this.deps.broker.call('jobs.start', {
       command: 'render_sequence',
@@ -469,8 +559,8 @@ export class BlenderHostedBackend implements RenderBackend {
         width: req.width,
         height: req.height,
         fps: req.fps,
-        startTime: req.startTime,
-        endTime: req.endTime,
+        startTime,
+        endTime,
         samples,
         denoise,
         device,
@@ -520,11 +610,17 @@ export class BlenderHostedBackend implements RenderBackend {
   }
 
   async getJobStatus(jobId: string, waitMs = 0): Promise<OfflineRenderJobView> {
+    if (isParentSequenceJobId(jobId)) {
+      return this.orchestrator.getStatus(jobId, waitMs);
+    }
     const view = (await this.deps.broker.call('jobs.status', { jobId, waitMs })) as HostJobViewResponse;
     return this.mapJobView(view);
   }
 
   async cancelJob(jobId: string): Promise<OfflineRenderJobView> {
+    if (isParentSequenceJobId(jobId)) {
+      return this.orchestrator.cancel(jobId);
+    }
     const view = (await this.deps.broker.call('jobs.cancel', { jobId })) as HostJobViewResponse;
     return this.mapJobView(view);
   }
@@ -566,8 +662,12 @@ export function createDefaultRenderBackendRegistry(options: {
 }): RenderBackendRegistry {
   const list: RenderBackend[] = [new ThreeWebGL2Backend(options.threeBridge)];
   if (options.blender) {
-    list.push(new BlenderHostedBackend('cycles', options.blender));
-    list.push(new BlenderHostedBackend('eevee', options.blender));
+    const sharedDeps: BlenderBackendDeps = {
+      ...options.blender,
+      orchestrator: options.blender.orchestrator ?? new SequenceJobOrchestrator(options.blender),
+    };
+    list.push(new BlenderHostedBackend('cycles', sharedDeps));
+    list.push(new BlenderHostedBackend('eevee', sharedDeps));
   }
   return new RenderBackendRegistry(list);
 }

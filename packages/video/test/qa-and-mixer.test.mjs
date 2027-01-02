@@ -4,12 +4,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdir, rm } from 'node:fs/promises';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { buildTwoPassLoudnormFilter, parseLoudnormJson, probeRubberband, runAudioMix } from '../src/server/audio-mixer.js';
-import { analyzeSubtitleRegionRgb24, evaluateQaChecks, parseFfmpegQaStderr, parseFfprobeOutput, runVideoQa } from '../src/server/qa.js';
+import { analyzeFramePtsIntervals, analyzeSubtitleRegionRgb24, evaluateQaChecks, parseFfmpegQaStderr, parseFfprobeOutput, runVideoQa } from '../src/server/qa.js';
 import { createPi3dOpenFilmPage, resolveH264EncoderArgs } from '../src/server/pi3d-bridge.js';
 
 const execFileAsync = promisify(execFile);
@@ -443,4 +443,131 @@ test('QA checks: audio clipping, silence ratio, exact frameCount, bt709, and sub
   }
   const glyphStats = analyzeSubtitleRegionRgb24(withGlyph, 40, 20);
   assert.equal(glyphStats.visible, true);
+});
+
+test('T07: PTS monotonicity analyzer & real A/V flash-pulse sync (<=30ms pass vs 80ms shifted negative counterexample)', async (t) => {
+  const goodPts = analyzeFramePtsIntervals([0, 1 / 24, 2 / 24, 3 / 24], 24);
+  assert.equal(goodPts.monotonic, true);
+  assert.equal(goodPts.nonMonotonicCount, 0);
+  assert.ok((goodPts.maxJitterSec ?? 1) < 0.001);
+
+  const dupPts = analyzeFramePtsIntervals([0, 1 / 24, 1 / 24, 3 / 24], 24);
+  assert.equal(dupPts.monotonic, false);
+  assert.equal(dupPts.nonMonotonicCount, 1);
+
+  if (!HAS_FFMPEG) return;
+  const dir = await makeTmpDir(t, 't07-sync');
+
+  const fps = 24;
+  const sampleRate = 48000;
+  const totalSamples = sampleRate * 2;
+  const buildSyncWav = (offsetSec) => {
+    const dataSize = totalSamples * 2 * 2;
+    const buf = Buffer.alloc(44 + dataSize);
+    buf.write('RIFF', 0);
+    buf.writeUInt32LE(36 + dataSize, 4);
+    buf.write('WAVE', 8);
+    buf.write('fmt ', 12);
+    buf.writeUInt32LE(16, 16);
+    buf.writeUInt16LE(1, 20);
+    buf.writeUInt16LE(2, 22);
+    buf.writeUInt32LE(sampleRate, 24);
+    buf.writeUInt32LE(sampleRate * 4, 28);
+    buf.writeUInt16LE(4, 32);
+    buf.writeUInt16LE(16, 34);
+    buf.write('data', 36);
+    buf.writeUInt32LE(dataSize, 40);
+    for (const tEvent of [0.5 + offsetSec, 1.5 + offsetSec]) {
+      const startS = Math.max(0, Math.round(tEvent * sampleRate));
+      const endS = Math.min(totalSamples, startS + Math.round(0.04 * sampleRate));
+      for (let s = startS; s < endS; s++) {
+        const val = Math.round(Math.sin((2 * Math.PI * 1000 * s) / sampleRate) * 24000);
+        const off = 44 + s * 4;
+        buf.writeInt16LE(val, off);
+        buf.writeInt16LE(val, off + 2);
+      }
+    }
+    return buf;
+  };
+
+  const syncedWav = join(dir, 'synced.wav');
+  const shiftedWav = join(dir, 'shifted80ms.wav');
+  await writeFile(syncedWav, buildSyncWav(0));
+  await writeFile(shiftedWav, buildSyncWav(0.08));
+
+  const encodeSyncSample = async (wavPath, outPath) => {
+    await execFileAsync('ffmpeg', [
+      '-hide_banner', '-y',
+      '-f', 'lavfi', '-i', `color=c=black:s=160x96:r=${fps}:d=2`,
+      '-i', wavPath,
+      '-vf', `drawbox=x=0:y=0:w=160:h=96:color=white:t=fill:enable='eq(n,12)+eq(n,36)',scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv`,
+      '-c:v', 'libx264', '-crf', '14', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709', '-color_range', 'tv',
+      '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-ac', '2',
+      '-t', '2', outPath,
+    ]);
+  };
+
+  const syncedMp4 = join(dir, 'synced.mp4');
+  const shiftedMp4 = join(dir, 'shifted.mp4');
+  await encodeSyncSample(syncedWav, syncedMp4);
+  await encodeSyncSample(shiftedWav, shiftedMp4);
+
+  const measureEventSync = async (mp4Path) => {
+    const { stdout: vRaw } = await execFileAsync(
+      'ffmpeg',
+      ['-hide_banner', '-v', 'error', '-i', mp4Path, '-vf', 'scale=16:16', '-f', 'rawvideo', '-pix_fmt', 'gray', 'pipe:1'],
+      { encoding: 'buffer', maxBuffer: 8 * 1024 * 1024 },
+    );
+    const flashTimes = [];
+    for (let f = 0; f < 48; f++) {
+      const off = f * 256;
+      if (off + 256 > vRaw.length) break;
+      let sum = 0;
+      for (let i = 0; i < 256; i++) sum += vRaw[off + i];
+      if (sum / 256 > 180) flashTimes.push(f / fps);
+    }
+
+    const { stdout: aRaw } = await execFileAsync(
+      'ffmpeg',
+      ['-hide_banner', '-v', 'error', '-i', mp4Path, '-f', 's16le', '-ac', '1', '-ar', '48000', 'pipe:1'],
+      { encoding: 'buffer', maxBuffer: 8 * 1024 * 1024 },
+    );
+    const burstTimes = [];
+    let inBurst = false;
+    for (let s = 0; s * 2 < aRaw.length; s++) {
+      const amp = Math.abs(aRaw.readInt16LE(s * 2));
+      if (!inBurst && amp > 8000) {
+        burstTimes.push(s / 48000);
+        inBurst = true;
+      } else if (inBurst && amp < 1000 && s > Math.round((burstTimes.at(-1) + 0.06) * 48000)) {
+        inBurst = false;
+      }
+    }
+    assert.equal(flashTimes.length, 2);
+    assert.equal(burstTimes.length, 2);
+    return flashTimes.map((vt, i) => Math.abs(vt - burstTimes[i]));
+  };
+
+  const syncedDrifts = await measureEventSync(syncedMp4);
+  assert.ok(syncedDrifts.every((d) => d <= 0.03), `Expected synced event drifts <= 0.03s, got ${syncedDrifts}`);
+
+  const shiftedDrifts = await measureEventSync(shiftedMp4);
+  assert.ok(shiftedDrifts.every((d) => d > 0.05), `Expected 80ms shifted counterexample to exceed 30ms threshold, got ${shiftedDrifts}`);
+
+  const qa = await runVideoQa({
+    videoPath: syncedMp4,
+    expected: {
+      fps: 24,
+      frameCount: 48,
+      frameCountTolerance: 0,
+      durationSec: 2,
+      requireBt709: true,
+      requireAudio: true,
+      maxAvDriftSec: 0.03,
+      requireMonotonicPts: true,
+      allowBlackFrames: true,
+      allowFreezeFrames: true,
+    },
+  });
+  assert.equal(qa.pass, true, JSON.stringify(qa.checks.filter((c) => !c.pass)));
 });

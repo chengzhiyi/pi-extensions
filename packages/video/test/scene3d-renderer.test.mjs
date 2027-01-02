@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { get as httpGet } from 'node:http';
 import { mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -413,4 +413,229 @@ test('background scene3d job manager persists .film/jobs/<jobId>.json and suppor
   assert(enc.args.includes('+faststart'));
   assert(enc.args.some((a) => a.includes("subtitles='/tmp/subs.vtt'")));
   assert(enc.args.includes('-t'));
+});
+
+test('T05/T06/T08: framesManifestPath single-pass BT.709 encode without Chromium, strict validation, symlink rejection & TRC color accuracy', async () => {
+  if (!HAS_FFMPEG) return;
+  const cwd = join(pkgRoot, `.tmp-test-fm-${process.pid}-${randomBytes(4).toString('hex')}`);
+  const shotDir = join(cwd, 'scenes', 'renders', 'study-01');
+  const outDir = join(cwd, 'videos', 'study');
+  await mkdir(shotDir, { recursive: true });
+  await mkdir(outDir, { recursive: true });
+
+  const sha256 = (buf) => createHash('sha256').update(buf).digest('hex');
+
+  try {
+    // Generate 12 deterministic 160x96 sRGB PNGs with a 2x2 color patch chart (dark gray #262626, mid gray #808080, saturated red, saturated blue)
+    const width = 160;
+    const height = 96;
+    const fps = 24;
+    const frameEntries = [];
+    for (let f = 0; f < 12; f++) {
+      const name = `frame_${String(f + 1).padStart(4, '0')}.png`;
+      const abs = join(shotDir, name);
+      // Draw a 4-quadrant sRGB test chart: top-left dark gray (38,38,38 ~ sRGB 0.15), top-right mid gray (128,128,128),
+      // bottom-left saturated red (220,30,30), bottom-right saturated blue (30,60,220)
+      await execFileAsync('ffmpeg', [
+        '-hide_banner', '-y',
+        '-f', 'lavfi', '-i', `color=c=0x262626:s=${width / 2}x${height / 2}:d=0.04`,
+        '-f', 'lavfi', '-i', `color=c=0x808080:s=${width / 2}x${height / 2}:d=0.04`,
+        '-f', 'lavfi', '-i', `color=c=0xDC1E1E:s=${width / 2}x${height / 2}:d=0.04`,
+        '-f', 'lavfi', '-i', `color=c=0x1E3CDC:s=${width / 2}x${height / 2}:d=0.04`,
+        '-filter_complex', '[0:v][1:v]hstack=inputs=2[top];[2:v][3:v]hstack=inputs=2[bot];[top][bot]vstack=inputs=2,format=rgb24[out]',
+        '-map', '[out]', '-frames:v', '1', abs,
+      ]);
+      const buf = await readFile(abs);
+      frameEntries.push({ frame: f, path: name, bytes: buf.length, sha256: sha256(buf) });
+    }
+
+    // Add a stray unrelated PNG in the same directory — consumer MUST ignore it (T05)
+    await writeFile(join(shotDir, 'frame_9999.png'), await readFile(join(shotDir, 'frame_0001.png')));
+
+    const framesIndexDoc = { schema: 'pi-frame-sequence-index/v1', firstFrame: 0, endExclusive: 12, frames: frameEntries };
+    const framesIndexText = `${JSON.stringify(framesIndexDoc, null, 2)}\n`;
+    await writeFile(join(shotDir, 'frames.json'), framesIndexText, 'utf8');
+    const indexSha = sha256(Buffer.from(framesIndexText, 'utf8'));
+
+    const manifestDoc = {
+      schema: 'pi-frame-sequence/v1',
+      shotId: 'study-01',
+      state: 'complete',
+      fps,
+      firstFrame: 0,
+      endExclusive: 12,
+      width,
+      height,
+      format: 'png-rgb8',
+      colorSpace: 'srgb',
+      viewTransform: 'AgX',
+      renderKey: 'a'.repeat(64),
+      framesIndex: 'frames.json',
+      indexSha256: indexSha,
+    };
+    const manifestText = `${JSON.stringify(manifestDoc, null, 2)}\n`;
+    await writeFile(join(shotDir, 'manifest.json'), manifestText, 'utf8');
+    const manifestSha = sha256(Buffer.from(manifestText, 'utf8'));
+
+    // Generate 0.5s 48kHz stereo WAV audio
+    const audioAbs = join(outDir, 'audio.wav');
+    await execFileAsync('ffmpeg', [
+      '-hide_banner', '-y',
+      '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=0.5',
+      '-ac', '2', audioAbs,
+    ]);
+
+    // T05: Single-pass encode with NO stageEnginePath and NO Chromium!
+    const rendered = await renderScene3d({
+      cwd,
+      framesManifestPath: 'scenes/renders/study-01/manifest.json',
+      expectedManifestSha256: manifestSha,
+      audioPath: 'videos/study/audio.wav',
+      outputPath: 'videos/study/out.mp4',
+      stageEnginePath: '/nonexistent/must-never-be-resolved/stage-engine.js',
+      preferHardware: false, // deterministic libx264 for exact T06 pixel comparison
+      crf: 12,
+    });
+
+    assert.equal(rendered.gpuBackend, 'frames-manifest');
+    assert.equal(rendered.totalFrames, 12);
+    assert.equal(rendered.fps, 24);
+    assert.equal(rendered.width, width);
+    assert.equal(rendered.height, height);
+
+    // T06 + PTS monotonicity via video_qa
+    const outMp4 = join(cwd, rendered.outputPath);
+    const qa = await runVideoQa({
+      videoPath: outMp4,
+      expected: {
+        width,
+        height,
+        fps: 24,
+        frameCount: 12,
+        frameCountTolerance: 0,
+        durationSec: 0.5,
+        requireBt709: true,
+        requireAudio: true,
+        maxAvDriftSec: 0.03,
+        requireMonotonicPts: true,
+        maxPtsJitterSec: 0.005,
+        allowFreezeFrames: true, // identical color chart frames
+      },
+    });
+    assert.equal(qa.pass, true, `QA failed: ${JSON.stringify(qa.checks.filter((c) => !c.pass))}`);
+    assert.equal(qa.checks.find((c) => c.name === 'pts_intervals')?.pass, true);
+
+    // T06 pixel verification: compare decoded Y/Cb/Cr interior quadrants against independent zscale BT.709 limited reference
+    const decodeRawYuv420p = async (inputArgs) => {
+      const { stdout } = await execFileAsync(
+        'ffmpeg',
+        ['-hide_banner', '-v', 'error', ...inputArgs, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'yuv420p', 'pipe:1'],
+        { encoding: 'buffer', maxBuffer: 4 * 1024 * 1024 },
+      );
+      return stdout;
+    };
+    const actualYuv = await decodeRawYuv420p(['-i', outMp4]);
+    const refYuv = await decodeRawYuv420p([
+      '-i', join(shotDir, 'frame_0001.png'),
+      '-vf', 'zscale=pin=bt709:tin=iec61966-2-1:min=gbr:rin=full:p=bt709:t=bt709:m=bt709:r=limited,format=yuv420p',
+    ]);
+    // Negative counterexample: legacy scale + setparams WITHOUT sRGB -> BT.709 TRC conversion
+    const badTagOnlyYuv = await decodeRawYuv420p([
+      '-i', join(shotDir, 'frame_0001.png'),
+      '-vf', 'scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv',
+    ]);
+
+    const meanPlaneBlock = (buf, planeOffset, stride, x0, y0, x1, y1) => {
+      let sum = 0;
+      let count = 0;
+      for (let y = y0; y < y1; y++) {
+        for (let x = x0; x < x1; x++) {
+          sum += buf[planeOffset + y * stride + x];
+          count++;
+        }
+      }
+      return sum / count;
+    };
+    const ySize = width * height;
+    const uvSize = (width / 2) * (height / 2);
+    // 4 quadrants avoiding 8px border around edges and quadrant seams
+    const quads = [
+      [8, 8, width / 2 - 8, height / 2 - 8],
+      [width / 2 + 8, 8, width - 8, height / 2 - 8],
+      [8, height / 2 + 8, width / 2 - 8, height - 8],
+      [width / 2 + 8, height / 2 + 8, width - 8, height - 8],
+    ];
+    for (const [x0, y0, x1, y1] of quads) {
+      const dy = Math.abs(meanPlaneBlock(actualYuv, 0, width, x0, y0, x1, y1) - meanPlaneBlock(refYuv, 0, width, x0, y0, x1, y1));
+      const dcb = Math.abs(
+        meanPlaneBlock(actualYuv, ySize, width / 2, x0 >> 1, y0 >> 1, x1 >> 1, y1 >> 1) -
+        meanPlaneBlock(refYuv, ySize, width / 2, x0 >> 1, y0 >> 1, x1 >> 1, y1 >> 1),
+      );
+      const dcr = Math.abs(
+        meanPlaneBlock(actualYuv, ySize + uvSize, width / 2, x0 >> 1, y0 >> 1, x1 >> 1, y1 >> 1) -
+        meanPlaneBlock(refYuv, ySize + uvSize, width / 2, x0 >> 1, y0 >> 1, x1 >> 1, y1 >> 1),
+      );
+      assert.ok(dy <= 3 && dcb <= 3 && dcr <= 3, `Color error exceeded 3 code values: dY=${dy.toFixed(2)}, dCb=${dcb.toFixed(2)}, dCr=${dcr.toFixed(2)}`);
+    }
+    // Counterexample: dark gray quadrant (top-left, sRGB ~0.15) MUST differ by > 3 Y code values when TRC conversion is skipped
+    const badDarkYDiff = Math.abs(
+      meanPlaneBlock(badTagOnlyYuv, 0, width, 8, 8, width / 2 - 8, height / 2 - 8) -
+      meanPlaneBlock(refYuv, 0, width, 8, 8, width / 2 - 8, height / 2 - 8),
+    );
+    assert.ok(badDarkYDiff > 3, `Expected tag-only dark-gray Y error > 3 code values, got ${badDarkYDiff.toFixed(2)}`);
+
+    // T05 negative cases: bad digest, missing frame, duplicate frame, mismatched width, symlink escape (T08)
+    await assert.rejects(
+      renderScene3d({
+        cwd,
+        framesManifestPath: 'scenes/renders/study-01/manifest.json',
+        expectedManifestSha256: '0'.repeat(64),
+        outputPath: 'videos/study/bad-sha.mp4',
+      }),
+      /sha256 mismatch/,
+    );
+
+    // Tamper frame 5 bytes -> rejected with frame number
+    const badIdx = { ...framesIndexDoc, frames: frameEntries.map((e, i) => (i === 5 ? { ...e, sha256: 'f'.repeat(64) } : e)) };
+    const badIdxText = `${JSON.stringify(badIdx, null, 2)}\n`;
+    await writeFile(join(shotDir, 'frames-bad.json'), badIdxText, 'utf8');
+    await writeFile(
+      join(shotDir, 'manifest-bad.json'),
+      JSON.stringify({ ...manifestDoc, framesIndex: 'frames-bad.json', indexSha256: sha256(Buffer.from(badIdxText, 'utf8')) }),
+      'utf8',
+    );
+    await assert.rejects(
+      renderScene3d({ cwd, framesManifestPath: 'scenes/renders/study-01/manifest-bad.json', outputPath: 'videos/study/bad.mp4' }),
+      /Frame 5.*sha256 mismatch/,
+    );
+
+    // T08: symlinked PNG frame MUST be rejected
+    await symlink(join(shotDir, 'frame_0001.png'), join(shotDir, 'frame_sym.png'));
+    const symIdx = { ...framesIndexDoc, frames: frameEntries.map((e, i) => (i === 0 ? { ...e, path: 'frame_sym.png' } : e)) };
+    const symIdxText = `${JSON.stringify(symIdx, null, 2)}\n`;
+    await writeFile(join(shotDir, 'frames-sym.json'), symIdxText, 'utf8');
+    await writeFile(
+      join(shotDir, 'manifest-sym.json'),
+      JSON.stringify({ ...manifestDoc, framesIndex: 'frames-sym.json', indexSha256: sha256(Buffer.from(symIdxText, 'utf8')) }),
+      'utf8',
+    );
+    await assert.rejects(
+      renderScene3d({ cwd, framesManifestPath: 'scenes/renders/study-01/manifest-sym.json', outputPath: 'videos/study/sym.mp4' }),
+      /symbolic link/i,
+    );
+
+    // T05: dimension mismatch across shots rejected with shotId & field name
+    await assert.rejects(
+      renderScene3d({
+        cwd,
+        width: 320,
+        height: 180,
+        framesManifestPath: 'scenes/renders/study-01/manifest.json',
+        outputPath: 'videos/study/mismatch.mp4',
+      }),
+      /width mismatch/,
+    );
+  } finally {
+    await rm(cwd, { recursive: true, force: true }).catch(() => {});
+  }
 });
