@@ -762,6 +762,7 @@ export async function restoreVideoProjectRevision(broker, cwd, rawInput) {
 
   return {
     entityId,
+    ...(aliasCandidates.length > 0 ? { aliasEntityIds: aliasCandidates } : {}),
     restoredToRevId: snapshot.revId,
     restoredToSeq: snapshot.seq,
     newRevId: recorded.meta.revId,

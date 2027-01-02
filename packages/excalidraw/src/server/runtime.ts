@@ -58,7 +58,7 @@ export const createRuntime: CreateHostedRuntime = ctx => {
         guard();
         const value = store.checkpoint(request.scope.cwd, request.scope.sessionId);
         if (JSON.stringify(value) !== JSON.stringify(before)) await ctx.broker.call("state.compareAndSwap", {key: KEY, expectedRevision: state?.revision ?? 0, schema: 1, value});
-        if (request.kind === "action" && ["initialize", "accept", "sync", "save", "open", "import"].includes(request.action)) {
+        if (request.kind === "action" && ["initialize", "accept", "sync", "save", "open", "import", "reloadDisk", "undo"].includes(request.action)) {
           const afterDraft = result && typeof result === "object" && "id" in result ? (result as DiagramDraft) : undefined;
           const beforeDraft = afterDraft ? before.drafts.find(d => d.id === afterDraft.id) : undefined;
           await recordDiagramRevisionAfterAction(ctx.broker, request.action, beforeDraft, afterDraft);

@@ -146,7 +146,7 @@ export function reportHostPointerActivity(): Promise<void> {
   return hostCall<void>('pointerActivity', {}).catch(() => undefined);
 }
 
-export function reportHostContext(context: { detail?: string; reference?: string } | null): Promise<void> {
+export function reportHostContext(context: { detail?: string; reference?: string; entityId?: string } | null): Promise<void> {
   if (!isHosted || !port) return Promise.resolve();
   return hostCall<void>('reportContext', context).catch(() => undefined);
 }

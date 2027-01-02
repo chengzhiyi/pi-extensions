@@ -186,9 +186,13 @@ export async function restorePencilRevision({
     payload: nextPayload,
   });
 
+  const aliasEntityIds = [];
   // Keep secondary alias (`docId` <-> `file:<path>`) in sync if both exist.
   for (const altId of pencilRevisionEntityIds(design)) {
     if (altId === entityId && recordedScope === 'workspace') continue;
+    if (altId !== entityId && !aliasEntityIds.includes(altId)) {
+      aliasEntityIds.push(altId);
+    }
     await recordRevisionBestEffort(broker, {
       entityId: altId,
       scope: 'workspace',
@@ -204,6 +208,7 @@ export async function restorePencilRevision({
 
   return {
     entityId,
+    ...(aliasEntityIds.length > 0 ? { aliasEntityIds } : {}),
     restoredToRevId: snapshot.revId,
     restoredToSeq: snapshot.seq,
     newRevId: recorded.meta.revId,
