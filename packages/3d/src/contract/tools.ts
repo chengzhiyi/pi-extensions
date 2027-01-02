@@ -8,6 +8,9 @@ export function scene3dTools(): HostedToolDescriptor[] {
     {
       name: 'scene3d_guide',
       label: '3D Stage Guide',
+      tier: 'extended',
+      summary: 'Read the .pi3d scene/motion schema, presets, lock rules, and video handoff guide.',
+      keywords: ['3d', 'pi3d', 'guide', 'schema', '三维指南'],
       description:
         'Return the `.pi3d` declarative 3D scene/motion schema, object presets, human-lock rules, and the `pi-video` handoff workflow.',
       action: 'guide',
@@ -21,6 +24,9 @@ export function scene3dTools(): HostedToolDescriptor[] {
     {
       name: 'scene3d_read',
       label: 'Read 3D Stage',
+      tier: 'core',
+      summary: 'Read the active 3D stage or open a .pi3d file with lock status and exported assets.',
+      keywords: ['3d', 'pi3d', 'glb', 'stage', 'scene', '三维', '场景'],
       description:
         'Read the current 3D stage draft (or open a workspace `.pi3d` file), including locked/human-modified camera & objects and exported PNG/MP4/WebM assets.',
       action: 'read',
@@ -37,6 +43,9 @@ export function scene3dTools(): HostedToolDescriptor[] {
     {
       name: 'scene3d_create',
       label: 'Create 3D Stage',
+      tier: 'core',
+      summary: 'Create a Three.js 3D stage from a declarative .pi3d scene or blank canvas.',
+      keywords: ['3d', 'pi3d', 'threejs', 'stage', 'scene', '三维', '建模'],
       description:
         'Create a new interactive Three.js 3D stage. Prefer passing a custom declarative `scene` tailored to the user\'s natural-language request (or patching the active blank stage via `scene3d_patch`). Defaults to a clean blank stage when `scene` is omitted.',
       action: 'create',
@@ -66,6 +75,9 @@ export function scene3dTools(): HostedToolDescriptor[] {
     {
       name: 'scene3d_patch',
       label: 'Patch 3D Stage',
+      tier: 'core',
+      summary: 'Incrementally patch 3D objects, lights, camera, and tracks without overwriting locks.',
+      keywords: ['3d', 'pi3d', 'patch', 'camera', 'animation', '三维', '改场景'],
       description:
         'Incrementally update an existing 3D stage (objects, lights, camera, environment, timeline tracks, ambient motions). Human-locked or human-adjusted camera/objects are NEVER silently overwritten; conflicting proposals are held for human review in the UI.',
       action: 'patch',
@@ -174,6 +186,9 @@ export function scene3dTools(): HostedToolDescriptor[] {
     {
       name: 'scene3d_save',
       label: 'Save 3D Stage',
+      tier: 'extended',
+      summary: 'Commit the active 3D stage draft to a workspace .pi3d file.',
+      keywords: ['3d', 'save', 'pi3d', '保存场景'],
       description: 'Commit the current 3D stage draft to a workspace `.pi3d` file with conflict-safe CAS hash checking.',
       action: 'save',
       readonly: false,
@@ -189,6 +204,9 @@ export function scene3dTools(): HostedToolDescriptor[] {
     {
       name: 'scene3d_video_handoff',
       label: '3D to pi-video Handoff',
+      tier: 'extended',
+      summary: 'Generate an OpenFilm-compatible HTML handoff snippet for pi-video.',
+      keywords: ['3d', 'video', 'handoff', 'openfilm', '视频衔接'],
       description:
         'Return an offline OpenFilm-compatible `window.film` scene HTML template (`filmSceneHtml`) powered by `stage-engine.js` (respecting `humanEdits`, no manual browser export click required), plus any already-exported `.mp4`/`.webm`/`.png` workspace clip snippets.',
       action: 'video_handoff',
@@ -205,6 +223,9 @@ export function scene3dTools(): HostedToolDescriptor[] {
     {
       name: 'scene3d_inspect_world',
       label: 'Inspect 3D World',
+      tier: 'extended',
+      summary: 'Run deterministic world-space QA (assets, AABBs, contact gaps, 16:9/9:16 safe zones).',
+      keywords: ['3d', 'inspect', 'qa', 'aabb', 'contact', 'safezone', '碰撞检测'],
       description:
         'Pure deterministic world-space QA inspector: reports truncation warnings, missing workspace assets (`.glb`/textures/`.hdr`), transparent `depthWrite: true` hazards, world transforms & AABBs, pairwise contact gaps (`contactPairs`), and 16:9 / 9:16 safe-zone framing (`safeZoneNodes`) at specified timestamps.',
       action: 'inspect_world',
@@ -247,6 +268,9 @@ export function scene3dTools(): HostedToolDescriptor[] {
     {
       name: 'scene3d_look',
       label: 'Look at 3D Stage',
+      tier: 'core',
+      summary: 'Inspect/render .pi3d preview frames and compare framing or materials.',
+      keywords: ['3d', 'look', 'preview', 'render', 'screenshot', '预览', '看图'],
       description:
         'Deterministic visual/structural look & diff tool for a `.pi3d` scene at requested timestamps. Returns evaluated scene framing/material summary, deterministic render bundle spec (and PNG image frames when a headless render bridge is available), plus optional diff against `compareWithPath`.',
       action: 'look',
@@ -301,6 +325,9 @@ export function scene3dTools(): HostedToolDescriptor[] {
     {
       name: 'scene3d_bundle',
       label: 'Portable 3D Scene Bundle',
+      tier: 'extended',
+      summary: 'Inspect, export, or import a portable .pi3d bundle with assets and checksums.',
+      keywords: ['3d', 'bundle', 'export', 'import', 'assets', '打包'],
       description:
         'Inspect, export, or import a self-contained portable `.pi3d` scene bundle with all referenced `.glb`/textures/`.hdr`/audio assets copied into `./assets/`, SHA-256 checksums, `bundle-manifest.json`, and `assets/manifest.json` provenance.',
       action: 'bundle',
@@ -334,6 +361,9 @@ export function scene3dTools(): HostedToolDescriptor[] {
     {
       name: 'scene3d_render',
       label: 'Offline 3D Render Backend',
+      tier: 'extended',
+      summary: 'Probe Blender/WebGL2 backends and render offline PNG frames, sequences, or .blend.',
+      keywords: ['3d', 'render', 'blender', 'cycles', 'eevee', 'mp4', '离线渲染'],
       description:
         'Detect available local render backends (`three-webgl2`, optional `blender-cycles` / `blender-eevee` requiring Blender >= 4.2), render offline PNG frames or PNG/MP4 sequences via the host-verified Blender toolchain, poll job progress, or cancel a running render job.',
       action: 'render_offline',
@@ -382,6 +412,9 @@ export function scene3dTools(): HostedToolDescriptor[] {
     {
       name: 'scene3d_material_pack',
       label: 'CC0 PBR & Base-Mesh Pack Cache',
+      tier: 'extended',
+      summary: 'List, check, or sync CC0 PBR material and base-mesh packs into local cache.',
+      keywords: ['3d', 'material', 'pbr', 'polyhaven', 'ambientcg', '材质包'],
       description:
         'List, check cache status, or download CC0 open-source 2K/4K PBR materials (Poly Haven / ambientCG, including True Displacement maps) and character base-mesh packs (MPFB2 / Blender Studio CC0) into the local on-demand cache (`~/.pi-3d/packs/`), with optional workspace copy for self-contained `.pi3d` scenes.',
       action: 'material_pack',
@@ -418,6 +451,9 @@ export function scene3dTools(): HostedToolDescriptor[] {
     {
       name: 'scene3d_character_forge',
       label: 'Open-Source 3D Character Forge',
+      tier: 'extended',
+      summary: 'Forge a rigged .glb character + .groom.json via Blender character presets.',
+      keywords: ['3d', 'character', 'forge', 'rig', 'glb', 'blender', '捏人', '角色'],
       description:
         'Forge a style-neutral, rigged `.glb` character (canonical `pi3d-biped-v1` skeleton + 16 ARKit core shape keys + layered 3D knit/plaid garments + `.groom.json` for Blender Cycles Hair/Wool Halo & Micro-Fuzz). Supports zero-download built-in `handcrafted` stop-motion/clay/vinyl presets (`needle-felt` | `matte-clay` | `designer-vinyl`) as well as external sculpted `custom-mesh`/`customHeadPath` imports, `mpfb`, `stylized-base`, and `studio-rig` via the host-verified Blender toolchain.',
       action: 'character_forge',

@@ -106,6 +106,7 @@ export const HOSTED_CAPABILITIES = Object.freeze({
   workspaceAssets: "workspace.assets",
   workflowJobs: "workflow.jobs",
 } as const);
+export type HostedToolTier = "core" | "extended";
 export interface HostedToolDescriptor {
   name: string;
   label: string;
@@ -113,6 +114,12 @@ export interface HostedToolDescriptor {
   parameters: Record<string, unknown>;
   action: string;
   readonly?: boolean;
+  /** Progressive exposure tier: "core" activates when a view opens; "extended" stays deferred until searched. Defaults to "core". */
+  tier?: HostedToolTier;
+  /** Concise one-line summary (<= 100 chars) for compact plugin directories and generated skills. */
+  summary?: string;
+  /** Optional discovery keywords (English and/or localized) for host search and routing. */
+  keywords?: string[];
 }
 export interface HostedScope { cwd: string; workspaceId: string; sessionId: string }
 export interface HostedInvocation {

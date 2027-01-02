@@ -18,6 +18,9 @@ export function docTools(): HostedToolDescriptor[] {
     {
       name: 'doc_guide',
       label: 'Docs workflow guide',
+      tier: 'extended',
+      summary: 'Read pi-docs best practices for outline reading, anchor patching, and suggestions.',
+      keywords: ['docs', 'markdown', 'guide', '文档指南'],
       description:
         'Read concise best practices for collaborating on Feishu-style Markdown documents in pi-docs (outline reading, anchor patching, red/green suggestion review, and inline comments).',
       action: 'guide',
@@ -31,6 +34,9 @@ export function docTools(): HostedToolDescriptor[] {
     {
       name: 'doc_read',
       label: 'Read collaborative document',
+      tier: 'core',
+      summary: 'List workspace docs or read metadata, TOC outline, comments, and Markdown content.',
+      keywords: ['docs', 'document', 'markdown', 'md', 'pidoc', '文档'],
       description:
         'Inspect a document: returns title, revision, outline TOC, open inline comments, pending AI suggestions, and either the full Markdown or a specific section by sectionId to save context tokens. Omit docId to list all documents in the workspace.',
       action: 'read',
@@ -57,6 +63,9 @@ export function docTools(): HostedToolDescriptor[] {
     {
       name: 'doc_create',
       label: 'Create collaborative document',
+      tier: 'core',
+      summary: 'Create a collaborative Markdown document or import a workspace .md file.',
+      keywords: ['docs', 'document', 'markdown', 'md', '写文档', '文档'],
       description:
         'Create a new collaborative Markdown document (or import an existing workspace .md file) and surface a clickable doc:<id> artifact card in chat.',
       action: 'create_tool',
@@ -87,6 +96,9 @@ export function docTools(): HostedToolDescriptor[] {
     {
       name: 'doc_patch',
       label: 'Propose document revisions',
+      tier: 'core',
+      summary: 'Propose anchored edits as reviewable red/green suggestions without overwriting edits.',
+      keywords: ['docs', 'edit', 'patch', 'suggestion', '改文档', '文档'],
       description:
         'Propose targeted edits to a collaborative document using exact text anchors or sectionId. Changes are queued as Feishu-style red/green Suggestions for the human to Accept or Reject — never silently overwriting human edits.',
       action: 'patch',
@@ -159,6 +171,9 @@ export function docTools(): HostedToolDescriptor[] {
     {
       name: 'doc_comment_reply',
       label: 'Reply to inline comment',
+      tier: 'extended',
+      summary: 'Reply to an inline comment thread and optionally resolve it.',
+      keywords: ['comment', 'reply', 'resolve', '批注', '评论'],
       description:
         'Reply to a user inline comment thread in a collaborative document, and optionally mark it resolved.',
       action: 'comment_reply',
@@ -190,6 +205,9 @@ export function docTools(): HostedToolDescriptor[] {
     {
       name: 'doc_save',
       label: 'Save document to workspace',
+      tier: 'extended',
+      summary: 'Commit a document to a workspace .md file with SHA-256 conflict checking.',
+      keywords: ['save', 'markdown', 'md', 'export', '保存文档'],
       description:
         'Commit the document Markdown to a workspace-relative .md file (defaulting to docs/<title>.md) with SHA-256 conflict checking.',
       action: 'save_tool',
