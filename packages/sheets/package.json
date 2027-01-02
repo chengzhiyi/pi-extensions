@@ -49,7 +49,8 @@
       "workspace.binary",
       "workspace.assets",
       "panels",
-      "messages"
+      "messages",
+      "revisions"
     ],
     "display": {
       "name": "Sheets",

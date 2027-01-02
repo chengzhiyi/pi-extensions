@@ -7,7 +7,11 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { flushSync } from 'react-dom';
-import { parseHostedFileContentId } from '@chengzhiyi/pi-web-protocol';
+import {
+  normalizeRevisionEntityId,
+  parseHostedFileContentId,
+  type HostedFrameRevisionChanged,
+} from '@chengzhiyi/pi-web-protocol';
 import { setCameraLock, setObjectLock } from '../contract/merge.ts';
 import type { WorkspaceAssetCategory, WorkspaceAssetEntry } from '../contract/paths.ts';
 import {
@@ -1025,6 +1029,8 @@ export function App() {
   const syncingRef = useRef(false);
   const dirtyRef = useRef(false);
   const syncQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const syncEpochRef = useRef(0);
+  const autoSaveTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const audioCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -1085,8 +1091,10 @@ export function App() {
       engineRef.current?.applyDocument(nextScene, preserveCamera);
 
       if (!isHosted) return;
+      const syncEpoch = syncEpochRef.current;
       dirtyRef.current = true;
       const run = syncQueueRef.current.catch(() => undefined).then(async () => {
+        if (syncEpoch !== syncEpochRef.current) return;
         const latest = recordRef.current;
         if (!latest) return;
         syncingRef.current = true;
@@ -1097,14 +1105,16 @@ export function App() {
             expectedRevision: latest.revision,
             scene: nextScene,
           });
+          if (syncEpoch !== syncEpochRef.current) return;
           setRecord(updated);
           recordRef.current = updated;
           dirtyRef.current = false;
         } catch (err) {
+          if (syncEpoch !== syncEpochRef.current) return;
           const message = err instanceof Error ? err.message : String(err);
           if (/conflict|revision/i.test(message)) {
             const fresh = await invokeAction<Scene3DRecord>('get', { sceneId: latest.sceneId }).catch(() => null);
-            if (fresh) {
+            if (fresh && syncEpoch === syncEpochRef.current) {
               setRecord(fresh);
               recordRef.current = fresh;
               engineRef.current?.applyDocument(fresh.scene, false);
@@ -1113,8 +1123,10 @@ export function App() {
           dirtyRef.current = false;
           showToast(message, true);
         } finally {
-          syncingRef.current = false;
-          void setHostFlags({ dirty: dirtyRef.current, busy: false });
+          if (syncEpoch === syncEpochRef.current) {
+            syncingRef.current = false;
+            void setHostFlags({ dirty: dirtyRef.current, busy: false });
+          }
         }
       });
       syncQueueRef.current = run;
@@ -1263,10 +1275,72 @@ export function App() {
         attempts += 1;
       }
     };
+    lifecycle.onRevisionChanged = async (event: HostedFrameRevisionChanged) => {
+      if (!isHosted || hostState.mount?.kind === 'controller') return;
+      const normalizedEntityId = event.entityId ? normalizeRevisionEntityId(event.entityId, 'scene3d:') : null;
+      const targetFilePath = normalizedEntityId?.startsWith('file:') ? normalizedEntityId.slice('file:'.length) : null;
+      const cur = recordRef.current;
+      const matchesActive =
+        !normalizedEntityId ||
+        (cur !== null &&
+          (cur.sceneId === normalizedEntityId ||
+            (targetFilePath !== null && cur.workspacePath === targetFilePath))) ||
+        (cur === null &&
+          ((targetFilePath !== null && extractEditorFilePath(hostState.mount) === targetFilePath) ||
+            (targetFilePath === null && extractEditorSceneId(hostState.mount) === normalizedEntityId)));
+
+      if (!matchesActive) {
+        const listed = await invokeAction<{ focusedId: string | null; scenes: Scene3DSummary[] }>('list', {}).catch(() => null);
+        if (listed) setSummaries(listed.scenes);
+        return;
+      }
+
+      // Cancel any pending auto-save timers & invalidate queued syncs before authoritative reload.
+      if (autoSaveTimerRef.current !== null) {
+        window.clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+      syncEpochRef.current += 1;
+      const reloadEpoch = syncEpochRef.current;
+      dirtyRef.current = false;
+      syncingRef.current = false;
+      void setHostFlags({ dirty: false, busy: false });
+
+      await syncQueueRef.current.catch(() => undefined);
+      if (reloadEpoch !== syncEpochRef.current) return;
+
+      const listed = await invokeAction<{ focusedId: string | null; scenes: Scene3DSummary[] }>('list', {}).catch(() => null);
+      if (listed) setSummaries(listed.scenes);
+
+      let reloadSceneId: string | null = cur?.sceneId ?? null;
+      if (!reloadSceneId && normalizedEntityId && !targetFilePath) {
+        reloadSceneId = normalizedEntityId;
+      }
+      if (!reloadSceneId && targetFilePath && listed) {
+        reloadSceneId = listed.scenes.find((s) => s.workspacePath === targetFilePath)?.sceneId ?? null;
+      }
+      if (!reloadSceneId) {
+        reloadSceneId = extractEditorSceneId(hostState.mount) ?? listed?.focusedId ?? null;
+      }
+
+      if (reloadSceneId) {
+        const loaded = await invokeAction<Scene3DRecord>('get', { sceneId: reloadSceneId });
+        if (reloadEpoch !== syncEpochRef.current) return;
+        setRecord(loaded);
+        recordRef.current = loaded;
+        setSelectedId((prevSel) => (prevSel && loaded.scene.objects.some((o) => o.id === prevSel) ? prevSel : null));
+        engineRef.current?.setSceneWorkspacePath(loaded.workspacePath ?? null);
+        engineRef.current?.applyDocument(loaded.scene, false);
+      } else if (targetFilePath) {
+        openedMountFileRef.current = null;
+        await openMountedFile(targetFilePath);
+      }
+    };
     if (isHosted && hostState.mount && hostState.mount.kind !== 'controller') {
       void refreshList(true);
     }
     return () => {
+      lifecycle.onRevisionChanged = undefined;
       unsub();
     };
   }, [loadScene, openMountedFile, refreshList]);

@@ -5,12 +5,17 @@
  * cell protection so Agent patches never silently overwrite human modifications.
  */
 import { createHash, randomUUID } from 'node:crypto';
-import type {
-  CreateHostedRuntime,
-  HostedInvocation,
-  HostedRuntime,
-  HostedRuntimeContext,
-  HostedStateRecord,
+import {
+  HOSTED_REVISION_RESTORE_ACTION,
+  isHostedRevisionRestoreInput,
+  normalizeRevisionEntityId,
+  type CreateHostedRuntime,
+  type HostedInvocation,
+  type HostedRevisionRestoreResult,
+  type HostedRuntime,
+  type HostedRuntimeContext,
+  type HostedStateRecord,
+  type RevisionActor,
 } from '@chengzhiyi/pi-web-protocol';
 import { DOC_ID_RE, sheetTools, validatePatchOps, validateSheetSeeds } from '../contract/tools.ts';
 import type {
@@ -35,6 +40,13 @@ import {
   recordHumanEdits,
 } from '../workbook/model.ts';
 import { exportXlsxBuffer, importXlsxBuffer } from '../workbook/xlsx.ts';
+import {
+  SHEETS_REVISION_FORMAT,
+  buildSheetRevisionPayload,
+  recordSheetAiEditRevisions,
+  recordSheetRevision,
+  sheetRevisionEntityIds,
+} from './revisions.ts';
 
 export const SHEET_SCHEMA = 1;
 const MAX_FILE_BYTES = 64 * 1024 * 1024;
@@ -53,6 +65,7 @@ const HUMAN_ONLY = new Set([
   'unlock_cells',
   'lock_cells',
   'revert',
+  HOSTED_REVISION_RESTORE_ACTION,
   'rename',
   'save',
   'export_bytes',
@@ -339,24 +352,28 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
       savedRev?: number | null;
       batchKind?: 'agent' | 'human' | 'import';
       batchTitle?: string;
+      revisionActor?: RevisionActor;
+      sourceAction?: string;
     } = {},
   ): Promise<WorkbookRecord> {
     const docId = randomUUID().slice(0, 8);
-    workbook.id = docId;
-    workbook.name = title;
+    const canonicalWorkbook = normalizeWorkbookData(recalculateWorkbook(workbook), title);
+    canonicalWorkbook.id = docId;
+    canonicalWorkbook.name = title;
     const now = new Date().toISOString();
+    const summary = opts.batchTitle ?? `Created ${title}`;
     const record: WorkbookRecord = {
       schema: SHEET_SCHEMA,
       docId,
       title,
       rev: 1,
-      workbook: recalculateWorkbook(workbook),
+      workbook: canonicalWorkbook,
       humanEditedCells: opts.humanEditedCells ?? {},
       proposals: [],
       batches: [
         {
           kind: opts.batchKind ?? 'agent',
-          title: opts.batchTitle ?? `Created ${title}`,
+          title: summary,
           appliedRev: 1,
           at: now,
         },
@@ -370,6 +387,12 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
     if (!idx.docs.includes(docId)) {
       await writeState('index', idx.revision, { docs: [...idx.docs, docId] });
     }
+    const initialActor: RevisionActor = opts.revisionActor ?? opts.batchKind ?? 'agent';
+    await recordSheetRevision(broker, record, {
+      actor: initialActor,
+      summary,
+      sourceAction: opts.sourceAction ?? (initialActor === 'import' ? 'import' : 'create'),
+    });
     return record;
   }
 
@@ -380,7 +403,10 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
     batch: { kind: 'agent' | 'human' | 'revert' | 'import'; title: string },
   ): Promise<WorkbookRecord> {
     const before = structuredClone(record.workbook);
-    record.workbook = recalculateWorkbook(nextWorkbook);
+    const canonicalWorkbook = normalizeWorkbookData(recalculateWorkbook(nextWorkbook), record.title);
+    canonicalWorkbook.id = record.docId;
+    canonicalWorkbook.name = record.title;
+    record.workbook = canonicalWorkbook;
     record.rev += 1;
     record.batches = [
       ...record.batches,
@@ -497,6 +523,7 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
   async function importFromWorkspaceOrRaw(
     input: Record<string, unknown>,
     batchKind: 'agent' | 'import' | 'human',
+    sourceAction?: string,
   ) {
     const hasPath = typeof input.path === 'string' && input.path.trim().length > 0;
     const hasCsvText = typeof input.csvText === 'string';
@@ -672,11 +699,30 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
         };
       }
 
+      const before = {
+        title: record.title,
+        workbook: structuredClone(record.workbook),
+        humanEditedCells: structuredClone(record.humanEditedCells),
+        rev: record.rev,
+      };
+      const importSummary = `Imported ${sourcePath ?? 'CSV data'}`;
       const nextWb = applyPatchOps(record.workbook, ops);
       await commitWorkbookMutation(revision, record, nextWb, {
         kind: batchKind,
-        title: `Imported ${sourcePath ?? 'CSV data'}`,
+        title: importSummary,
       });
+      if (batchKind === 'agent') {
+        await recordSheetAiEditRevisions(broker, before, record, {
+          sourceAction: sourceAction ?? 'sheet_import_csv',
+          summary: importSummary,
+        });
+      } else {
+        await recordSheetRevision(broker, record, {
+          actor: batchKind === 'human' ? 'human' : 'import',
+          summary: importSummary,
+          sourceAction: sourceAction ?? 'import',
+        });
+      }
       return {
         docId: record.docId,
         rev: record.rev,
@@ -689,13 +735,17 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
     // Create a brand new workbook record
     const title =
       typeof input.title === 'string' && input.title.trim() ? input.title.trim().slice(0, 120) : defaultTitle;
+    const batchTitle =
+      sourceAction === 'open' && sourcePath ? `Opened ${sourcePath}` : `Imported ${sourcePath ?? title}`;
     const created = await createAndStoreRecord(title, importedWorkbook, {
       humanEditedCells: importedLocks,
       path: sourcePath,
       diskHash: sourceHash,
       savedRev: sourcePath ? 1 : null,
       batchKind,
-      batchTitle: `Imported ${sourcePath ?? title}`,
+      batchTitle,
+      revisionActor: batchKind === 'agent' ? 'agent' : 'import',
+      sourceAction: sourceAction ?? (batchKind === 'agent' ? 'sheet_import_csv' : 'import'),
     });
     return {
       docId: created.docId,
@@ -763,11 +813,19 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
         const record = await createAndStoreRecord(title, wb, {
           batchKind: 'agent',
           batchTitle: `Created ${title}`,
+          revisionActor: 'agent',
+          sourceAction: 'sheet_create',
         });
         let exported: Record<string, unknown> | undefined;
         if (typeof input.savePath === 'string' && input.savePath.trim()) {
           const loaded = await loadRecord(record.docId);
           exported = await exportToWorkspace(loaded.revision, loaded.record, input.savePath, undefined);
+          const refreshed = await loadRecord(record.docId);
+          await recordSheetRevision(broker, refreshed.record, {
+            actor: 'agent',
+            summary: `Saved ${String(exported.path ?? input.savePath)}`,
+            sourceAction: 'sheet_create',
+          });
         }
         return {
           docId: record.docId,
@@ -779,7 +837,7 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
       }
 
       case 'import_csv': {
-        return importFromWorkspaceOrRaw(input, 'agent');
+        return importFromWorkspaceOrRaw(input, 'agent', 'sheet_import_csv');
       }
 
       case 'patch': {
@@ -827,8 +885,18 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
           };
         }
 
+        const before = {
+          title: record.title,
+          workbook: structuredClone(record.workbook),
+          humanEditedCells: structuredClone(record.humanEditedCells),
+          rev: record.rev,
+        };
         const nextWb = applyPatchOps(record.workbook, ops);
         await commitWorkbookMutation(revision, record, nextWb, { kind: 'agent', title });
+        await recordSheetAiEditRevisions(broker, before, record, {
+          sourceAction: 'sheet_patch',
+          summary: title,
+        });
         return {
           docId: record.docId,
           rev: record.rev,
@@ -842,13 +910,20 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
 
       case 'export_tool': {
         const { revision, record } = await loadRecord(input.docId);
-        return exportToWorkspace(
+        const exported = await exportToWorkspace(
           revision,
           record,
           input.path,
           input.format,
           typeof input.sheet === 'string' ? input.sheet : undefined,
         );
+        const refreshed = await loadRecord(record.docId);
+        await recordSheetRevision(broker, refreshed.record, {
+          actor: 'agent',
+          summary: `Exported ${exported.path}`,
+          sourceAction: 'sheet_export',
+        });
+        return exported;
       }
 
       default:
@@ -919,6 +994,8 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
         const created = await createAndStoreRecord(title, wb, {
           batchKind: 'human',
           batchTitle: `Created ${title}`,
+          revisionActor: 'human',
+          sourceAction: 'create',
         });
         return { docId: created.docId, rev: created.rev, title: created.title };
       }
@@ -930,10 +1007,15 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
           const raw = (await readState(`sheet.${docId}`)).value;
           const rec = migrateRecord(raw);
           if (rec?.path === path) {
+            await recordSheetRevision(broker, rec, {
+              actor: 'import',
+              summary: `Opened ${path}`,
+              sourceAction: 'open',
+            });
             return { docId: rec.docId, rev: rec.rev, title: rec.title, reused: true };
           }
         }
-        return importFromWorkspaceOrRaw({ path }, 'human');
+        return importFromWorkspaceOrRaw({ path }, 'import', 'open');
       }
 
       case 'import_file': {
@@ -946,7 +1028,12 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
         if (lower.endsWith('.xlsx')) {
           if (typeof input.base64 !== 'string' || !input.base64) fail('base64 data required', 400, 'invalid_input');
           const wb = await importXlsxBuffer(fromBase64(input.base64), title);
-          const created = await createAndStoreRecord(title, wb, { batchKind: 'human', batchTitle: `Imported ${fileName}` });
+          const created = await createAndStoreRecord(title, wb, {
+            batchKind: 'import',
+            batchTitle: `Imported ${fileName}`,
+            revisionActor: 'import',
+            sourceAction: 'import_file',
+          });
           return { docId: created.docId, rev: created.rev, title: created.title };
         }
         if (lower.endsWith('.csv')) {
@@ -957,7 +1044,12 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
                 ? Buffer.from(input.base64, 'base64').toString('utf8')
                 : fail('CSV text or base64 required', 400, 'invalid_input');
           const wb = createWorkbookData(title, [rowsToSeed(title.slice(0, 31) || 'Sheet1', csvToRows(text))]);
-          const created = await createAndStoreRecord(title, wb, { batchKind: 'human', batchTitle: `Imported ${fileName}` });
+          const created = await createAndStoreRecord(title, wb, {
+            batchKind: 'import',
+            batchTitle: `Imported ${fileName}`,
+            revisionActor: 'import',
+            sourceAction: 'import_file',
+          });
           return { docId: created.docId, rev: created.rev, title: created.title };
         }
         if (lower.endsWith('.pisheet') || lower.endsWith('.json')) {
@@ -970,8 +1062,10 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
           const parsed = parsePiSheet(text, title);
           const created = await createAndStoreRecord(parsed.title, parsed.workbook, {
             humanEditedCells: parsed.humanEditedCells,
-            batchKind: 'human',
+            batchKind: 'import',
             batchTitle: `Imported ${fileName}`,
+            revisionActor: 'import',
+            sourceAction: 'import_file',
           });
           return { docId: created.docId, rev: created.rev, title: created.title };
         }
@@ -1017,9 +1111,16 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
           explicitTargets,
         );
         record.humanEditedCells = locks;
+        const editSummary = newlyLocked.length ? `Edited ${newlyLocked.length} cell(s)` : 'Human edit';
         await commitWorkbookMutation(revision, record, nextWb, {
           kind: 'human',
-          title: newlyLocked.length ? `Edited ${newlyLocked.length} cell(s)` : 'Human edit',
+          title: editSummary,
+        });
+        await recordSheetRevision(broker, record, {
+          actor: 'human',
+          summary: editSummary,
+          sourceAction: 'sync',
+          coalesceKey: 'human:sync',
         });
         return {
           docId: record.docId,
@@ -1101,10 +1202,21 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
               proposalId,
             };
           }
+          const before = {
+            title: record.title,
+            workbook: structuredClone(record.workbook),
+            humanEditedCells: structuredClone(record.humanEditedCells),
+            rev: record.rev,
+          };
+          const summary = `${proposal.title} (non-conflicting only)`;
           const nextWb = applyPatchOps(record.workbook, fresh.safeOps);
           await commitWorkbookMutation(revision, record, nextWb, {
             kind: 'agent',
-            title: `${proposal.title} (non-conflicting only)`,
+            title: summary,
+          });
+          await recordSheetAiEditRevisions(broker, before, record, {
+            sourceAction: 'resolve_proposal',
+            summary,
           });
           return {
             docId: record.docId,
@@ -1117,6 +1229,13 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
         }
 
         if (mode === 'accept_all') {
+          const before = {
+            title: record.title,
+            workbook: structuredClone(record.workbook),
+            humanEditedCells: structuredClone(record.humanEditedCells),
+            rev: record.rev,
+          };
+          const summary = `${proposal.title} (approved with overrides)`;
           const nextWb = applyPatchOps(record.workbook, proposal.ops);
           // Human explicitly approved overriding conflicting cells; clear those specific locks so they reflect accepted agent values
           for (const c of proposal.conflicts) {
@@ -1126,7 +1245,11 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
           proposal.resolvedAt = new Date().toISOString();
           await commitWorkbookMutation(revision, record, nextWb, {
             kind: 'agent',
-            title: `${proposal.title} (approved with overrides)`,
+            title: summary,
+          });
+          await recordSheetAiEditRevisions(broker, before, record, {
+            sourceAction: 'resolve_proposal',
+            summary,
           });
           return { docId: record.docId, rev: record.rev, status: 'applied_all', proposalId };
         }
@@ -1141,11 +1264,159 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
           fail('Only the newest un-edited agent batch can be undone', 409, 'not_revertible');
         }
         last.reverted = true;
+        const revertSummary = `Reverted: ${last.title}`;
         await commitWorkbookMutation(revision, record, last.before, {
           kind: 'revert',
-          title: `Reverted: ${last.title}`,
+          title: revertSummary,
+        });
+        await recordSheetRevision(broker, record, {
+          actor: 'revert',
+          summary: revertSummary,
+          sourceAction: 'revert',
         });
         return { docId: record.docId, rev: record.rev, reverted: last.title };
+      }
+
+      case HOSTED_REVISION_RESTORE_ACTION: {
+        if (!isHostedRevisionRestoreInput(input)) {
+          fail('Invalid revision restore request', 400, 'invalid_input');
+        }
+        const entityId = normalizeRevisionEntityId(input.entityId, 'sheet:');
+        if (!entityId) fail('Invalid workbook entityId', 400, 'invalid_input');
+
+        let loaded: { revision: number; record: WorkbookRecord } | null = null;
+        if (entityId.startsWith('file:')) {
+          const targetPath = entityId.slice('file:'.length);
+          const idx = await readIndex();
+          for (const id of idx.docs) {
+            const st = await readState(`sheet.${id}`);
+            const rec = migrateRecord(st.value);
+            if (rec && rec.path === targetPath) {
+              loaded = { revision: st.revision, record: rec };
+              break;
+            }
+          }
+        } else {
+          loaded = await loadRecord(entityId);
+        }
+        if (!loaded) fail(`Workbook entity "${entityId}" not found`, 404, 'workbook_unavailable');
+
+        const { revision, record } = loaded;
+        const snapshot = await broker.call('revisions.get', {
+          entityId,
+          scope: input.scope ?? 'workspace',
+          revId: input.targetRevId,
+        });
+        if (!snapshot) fail(`Revision ${input.targetRevId} not found`, 404, 'rev_not_found');
+        if (snapshot.payload.format !== SHEETS_REVISION_FORMAT || snapshot.payload.encoding !== 'json') {
+          fail(`Incompatible snapshot format: ${snapshot.payload.format}`, 409, 'incompatible_snapshot');
+        }
+        const data = snapshot.payload.data as {
+          title?: unknown;
+          workbook?: unknown;
+          humanEditedCells?: unknown;
+        } | null;
+        if (!data || typeof data !== 'object' || !data.workbook || typeof data.workbook !== 'object') {
+          fail('Corrupt workbook snapshot payload', 409, 'invalid_snapshot');
+        }
+
+        const nextTitle =
+          typeof data.title === 'string' && data.title.trim()
+            ? data.title.trim().slice(0, 120)
+            : record.title;
+        const nextWorkbook = normalizeWorkbookData(data.workbook, nextTitle);
+        nextWorkbook.id = record.docId;
+        nextWorkbook.name = nextTitle;
+        record.title = nextTitle;
+        if (
+          data.humanEditedCells &&
+          typeof data.humanEditedCells === 'object' &&
+          !Array.isArray(data.humanEditedCells)
+        ) {
+          record.humanEditedCells = structuredClone(data.humanEditedCells as HumanLockMap);
+        }
+        const revertSummary = `Reverted to v${snapshot.seq}`;
+        await commitWorkbookMutation(revision, record, nextWorkbook, {
+          kind: 'revert',
+          title: revertSummary,
+        });
+
+        let diskSync: 'synced' | 'dirty' | 'none' = 'none';
+        if (record.path) {
+          try {
+            const isBinary = record.path.toLowerCase().endsWith('.xlsx');
+            let liveHash: string | null = null;
+            if (isBinary) {
+              const diskFile = (await broker.call('workspace.read', {
+                path: record.path,
+                encoding: 'base64',
+              })) as { base64?: string; hash?: string } | null;
+              liveHash =
+                diskFile && typeof diskFile.base64 === 'string'
+                  ? (diskFile.hash ?? sha256(fromBase64(diskFile.base64)))
+                  : null;
+            } else {
+              const diskFile = (await broker.call('workspace.read', {
+                path: record.path,
+                encoding: 'utf-8',
+              })) as { content?: string; text?: string; hash?: string } | null;
+              const diskText = diskFile?.content ?? diskFile?.text;
+              liveHash =
+                diskFile && typeof diskText === 'string'
+                  ? (diskFile.hash ?? sha256(Buffer.from(diskText, 'utf8')))
+                  : null;
+            }
+            if (liveHash && record.diskHash && liveHash === record.diskHash) {
+              const refreshed = await loadRecord(record.docId);
+              await exportToWorkspace(refreshed.revision, refreshed.record, record.path, undefined);
+              diskSync = 'synced';
+            } else {
+              diskSync = 'dirty';
+            }
+          } catch {
+            diskSync = 'dirty';
+          }
+        }
+
+        const latestPayload = buildSheetRevisionPayload(record);
+        const recorded = await broker.call('revisions.record', {
+          entityId,
+          scope: snapshot.scope,
+          title: record.title,
+          actor: 'revert',
+          summary: revertSummary,
+          sourceAction: HOSTED_REVISION_RESTORE_ACTION,
+          pluginRev: record.rev,
+          revertedFromRevId: snapshot.revId,
+          payload: latestPayload,
+        });
+
+        for (const altId of sheetRevisionEntityIds(record)) {
+          if (altId === entityId) continue;
+          await broker.call('revisions.record', {
+            entityId: altId,
+            scope: 'workspace',
+            title: record.title,
+            actor: 'revert',
+            summary: revertSummary,
+            sourceAction: HOSTED_REVISION_RESTORE_ACTION,
+            pluginRev: record.rev,
+            revertedFromRevId: snapshot.revId,
+            payload: latestPayload,
+          }).catch(() => undefined);
+        }
+
+        const restoreResult: HostedRevisionRestoreResult = {
+          entityId,
+          restoredToRevId: snapshot.revId,
+          restoredToSeq: snapshot.seq,
+          newRevId: recorded.meta.revId,
+          newSeq: recorded.meta.seq,
+          pluginRev: record.rev,
+          title: record.title,
+          diskSync,
+        };
+        return restoreResult;
       }
 
       case 'rename': {
@@ -1154,21 +1425,36 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
           typeof input.title === 'string' && input.title.trim() && input.title.trim().length <= 120
             ? input.title.trim()
             : fail('Invalid title', 400, 'invalid_input');
+        const changed = title !== record.title;
         record.title = title;
         record.workbook.name = title;
         await writeState(`sheet.${record.docId}`, revision, record);
+        if (changed) {
+          await recordSheetRevision(broker, record, {
+            actor: 'human',
+            summary: `Renamed to ${title}`,
+            sourceAction: 'rename',
+          });
+        }
         return { docId: record.docId, rev: record.rev, title };
       }
 
       case 'save': {
         const { revision, record } = await loadRecord(input.docId);
-        return exportToWorkspace(
+        const saved = await exportToWorkspace(
           revision,
           record,
           input.path ?? record.path,
           input.format,
           typeof input.sheet === 'string' ? input.sheet : undefined,
         );
+        const refreshed = await loadRecord(record.docId);
+        await recordSheetRevision(broker, refreshed.record, {
+          actor: 'human',
+          summary: `Saved ${saved.path}`,
+          sourceAction: 'save',
+        });
+        return saved;
       }
 
       case 'export_bytes': {

@@ -384,3 +384,324 @@ test('chunked upload action reassembles payloads cleanly', async () => {
 
   await runtime.dispose();
 });
+
+test('unified revisions: AI edit -> human edit -> arbitrary historical restore -> disk sync & sibling isolation', async () => {
+  type StoredRev = {
+    revId: string;
+    seq: number;
+    entityId: string;
+    scope: string;
+    title?: string;
+    actor: string;
+    summary: string;
+    sourceAction?: string;
+    pluginRev?: number;
+    revertedFromRevId?: string;
+    coalesceKey?: string;
+    format: string;
+    encoding: string;
+    sha256: string;
+    bytes: number;
+    createdAt: number;
+    payload: { format: string; encoding: string; data: unknown };
+  };
+
+  const state = new Map<string, { revision: number; schema: number; value: unknown }>();
+  const files = new Map<string, { text?: string; base64?: string; hash: string }>();
+  const revisions = new Map<string, StoredRev[]>();
+
+  const broker: HostedBroker = {
+    async call(method: string, input: unknown) {
+      const arg = (input ?? {}) as Record<string, unknown>;
+      if (method === 'state.read') {
+        return structuredClone(state.get(String(arg.key)) ?? null);
+      }
+      if (method === 'state.compareAndSwap') {
+        const key = String(arg.key);
+        const cur = state.get(key);
+        const curRev = cur?.revision ?? 0;
+        if (arg.expectedRevision !== curRev) {
+          throw Object.assign(new Error(`CAS conflict on ${key}`), { status: 409 });
+        }
+        const next = {
+          revision: curRev + 1,
+          schema: Number(arg.schema),
+          value: structuredClone(arg.value),
+        };
+        state.set(key, next);
+        return structuredClone(next);
+      }
+      if (method === 'workspace.read') {
+        const entry = files.get(String(arg.path));
+        return entry ? structuredClone(entry) : null;
+      }
+      if (method === 'workspace.commit') {
+        const path = String(arg.path);
+        const existing = files.get(path);
+        if (arg.expectedHash !== undefined && arg.expectedHash !== null && existing?.hash !== arg.expectedHash) {
+          throw Object.assign(new Error('Workspace hash mismatch'), { status: 409 });
+        }
+        const bytes =
+          typeof arg.base64 === 'string'
+            ? Buffer.from(arg.base64, 'base64')
+            : Buffer.from(String(arg.text), 'utf8');
+        const hash = createHash('sha256').update(bytes).digest('hex');
+        files.set(path, {
+          ...(typeof arg.text === 'string' ? { text: arg.text } : {}),
+          ...(typeof arg.base64 === 'string' ? { base64: arg.base64 } : {}),
+          hash,
+        });
+        return { path, hash };
+      }
+      if (method === 'revisions.record') {
+        const key = `${String(arg.scope ?? 'workspace')}:${String(arg.entityId)}`;
+        const list = revisions.get(key) ?? [];
+        const payload = arg.payload as { format: string; encoding: string; data: unknown };
+        const payloadJson = JSON.stringify(payload);
+        const digest = createHash('sha256').update(payloadJson).digest('hex');
+        const head = list[list.length - 1];
+        if (head && head.sha256 === digest && arg.actor !== 'revert') {
+          return { meta: structuredClone(head), deduplicated: true };
+        }
+        const seq = list.length + 1;
+        const entry: StoredRev = {
+          revId: `rev_${seq}`,
+          seq,
+          entityId: String(arg.entityId),
+          scope: String(arg.scope ?? 'workspace'),
+          title: typeof arg.title === 'string' ? arg.title : undefined,
+          actor: String(arg.actor),
+          summary: String(arg.summary),
+          sourceAction: typeof arg.sourceAction === 'string' ? arg.sourceAction : undefined,
+          pluginRev: typeof arg.pluginRev === 'number' ? arg.pluginRev : undefined,
+          revertedFromRevId: typeof arg.revertedFromRevId === 'string' ? arg.revertedFromRevId : undefined,
+          coalesceKey: typeof arg.coalesceKey === 'string' ? arg.coalesceKey : undefined,
+          format: payload.format,
+          encoding: payload.encoding,
+          sha256: digest,
+          bytes: payloadJson.length,
+          createdAt: Date.now(),
+          payload: structuredClone(payload),
+        };
+        list.push(entry);
+        revisions.set(key, list);
+        return { meta: structuredClone(entry), deduplicated: false };
+      }
+      if (method === 'revisions.get') {
+        const key = `${String(arg.scope ?? 'workspace')}:${String(arg.entityId)}`;
+        const list = revisions.get(key) ?? [];
+        const found = list.find((item) => item.revId === arg.revId);
+        return found ? structuredClone(found) : null;
+      }
+      throw new Error(`Unexpected broker method: ${method}`);
+    },
+  } as HostedBroker;
+
+  const runtime = await createRuntime({ pluginId: '@chengzhiyi/pi-sheets', version: '0.1.6', generation: 1, broker });
+  let reqSeq = 0;
+  const invoke = (kind: 'tool' | 'action', action: string, input: Record<string, unknown> = {}) =>
+    runtime.invoke({
+      requestId: `rev-${++reqSeq}`,
+      generation: 1,
+      scope,
+      kind,
+      action,
+      input,
+    }) as Promise<Record<string, unknown>>;
+
+  // 0. Ensure revision_restore cannot be called as an Agent tool (must be 403)
+  await assert.rejects(
+    () => invoke('tool', 'revision_restore', { entityId: 'abc12345', targetRevId: 'rev_1' }),
+    (err: unknown) => {
+      const e = err as { status?: number; reason?: string };
+      return e.status === 403 && e.reason === 'human_only';
+    },
+  );
+
+  // 1. Create Workbook A and sibling Workbook B, bind both to workspace files
+  const createdA = await invoke('action', 'create', {
+    title: 'Budget A',
+    sheets: [
+      {
+        name: 'Sheet1',
+        rows: [
+          ['Item', 'Cost'],
+          ['Servers', 100],
+          ['Storage', 50],
+        ],
+      },
+    ],
+  });
+  const docIdA = String(createdA.docId);
+  await invoke('action', 'save', { docId: docIdA, path: 'sheets/budget-a.pisheet' });
+
+  const createdB = await invoke('action', 'create', {
+    title: 'Budget B',
+    sheets: [
+      {
+        name: 'Sheet1',
+        rows: [
+          ['Item', 'Cost'],
+          ['Marketing', 999],
+        ],
+      },
+    ],
+  });
+  const docIdB = String(createdB.docId);
+  await invoke('action', 'save', { docId: docIdB, path: 'sheets/budget-b.pisheet' });
+
+  const initialListA = revisions.get(`workspace:${docIdA}`) ?? [];
+  assert.equal(initialListA.length, 1);
+  assert.equal(initialListA[0]!.format, 'sheets/workbook/v1');
+  assert.equal(initialListA[0]!.encoding, 'json');
+  assert.equal(initialListA[0]!.coalesceKey, undefined);
+  const initialRevA = initialListA[0]!.revId;
+
+  // file:<path> stream must also be populated on save
+  const fileStreamA = revisions.get('workspace:file:sheets/budget-a.pisheet') ?? [];
+  assert.equal(fileStreamA.length, 1);
+
+  // 2. Agent edits Workbook A (B2: 100 -> 220)
+  const aiPatch1 = await invoke('tool', 'patch', {
+    docId: docIdA,
+    title: 'Increase server budget',
+    ops: [{ op: 'set_cells', sheet: 'Sheet1', cells: [{ cell: 'B2', value: 220 }] }],
+  });
+  assert.equal(aiPatch1.applied, true);
+
+  const listAfterAi1 = revisions.get(`workspace:${docIdA}`) ?? [];
+  assert.equal(listAfterAi1[listAfterAi1.length - 1]!.actor, 'agent');
+  assert.equal(listAfterAi1[listAfterAi1.length - 1]!.summary, 'Increase server budget');
+  const ai1RevId = listAfterAi1[listAfterAi1.length - 1]!.revId;
+
+  // 3. Human edits Workbook A via sync (B3: 50 -> 75, locks B3)
+  const fetchedA = await invoke('action', 'get', { docId: docIdA });
+  const editedWbA = structuredClone(fetchedA.workbook) as {
+    sheetOrder: string[];
+    sheets: Record<string, { cellData: Record<string, Record<string, { v?: unknown; t?: number }>> }>;
+  };
+  const sidA = editedWbA.sheetOrder[0]!;
+  editedWbA.sheets[sidA]!.cellData['2']!['1'] = { v: 75, t: 2 };
+  await invoke('action', 'sync', {
+    docId: docIdA,
+    baseRev: fetchedA.rev,
+    workbook: editedWbA,
+    editedCells: [{ sheetId: sidA, row: 2, col: 1 }],
+  });
+
+  const listAfterHuman = revisions.get(`workspace:${docIdA}`) ?? [];
+  const humanRev = listAfterHuman[listAfterHuman.length - 1]!;
+  assert.equal(humanRev.actor, 'human');
+  assert.equal(humanRev.coalesceKey, `human:sync:${docIdA}`);
+
+  // Confirm old single-step `revert` is blocked after human edit
+  await assert.rejects(() => invoke('action', 'revert', { docId: docIdA }), /newest un-edited agent batch/);
+
+  // 4. Restore Workbook A to the initial pre-AI revision (skipping past BOTH human edit AND AI edit!)
+  const restored = await invoke('action', 'revision_restore', {
+    entityId: `sheet:${docIdA}`,
+    targetRevId: initialRevA,
+  });
+  assert.equal(restored.entityId, docIdA);
+  assert.equal(restored.restoredToRevId, initialRevA);
+  assert.equal(restored.restoredToSeq, 1);
+  assert.equal(restored.diskSync, 'synced');
+  assert.equal(restored.pluginRev, 4);
+
+  // Verify Workbook A state & locks restored cleanly
+  const afterRestoreA = (await invoke('action', 'get', { docId: docIdA })) as {
+    rev: number;
+    workbook: { sheetOrder: string[]; sheets: Record<string, { cellData: Record<string, Record<string, { v?: unknown }>> }> };
+    humanEditedCells: Record<string, unknown>;
+  };
+  const sheetA = afterRestoreA.workbook.sheets[afterRestoreA.workbook.sheetOrder[0]!]!;
+  assert.equal(sheetA.cellData['1']!['1']!.v, 100);
+  assert.equal(sheetA.cellData['2']!['1']!.v, 50);
+  assert.equal(Object.keys(afterRestoreA.humanEditedCells).length, 0);
+
+  // Verify disk file for Workbook A was cleanly synced back to restored state
+  const diskA = JSON.parse(files.get('sheets/budget-a.pisheet')?.text ?? '{}');
+  const diskSheetA = diskA.workbook.sheets[diskA.workbook.sheetOrder[0]];
+  assert.equal(diskSheetA.cellData['1']['1'].v, 100);
+  assert.equal(diskSheetA.cellData['2']['1'].v, 50);
+
+  // Verify forward 'revert' revision was recorded on both docId and file:<path>
+  const finalListA = revisions.get(`workspace:${docIdA}`) ?? [];
+  assert.equal(finalListA[finalListA.length - 1]!.actor, 'revert');
+  assert.equal(finalListA[finalListA.length - 1]!.revertedFromRevId, initialRevA);
+  const finalFileListA = revisions.get('workspace:file:sheets/budget-a.pisheet') ?? [];
+  assert.equal(finalFileListA[finalFileListA.length - 1]!.actor, 'revert');
+
+  // Verify sibling Workbook B remained completely untouched
+  const afterRestoreB = (await invoke('action', 'get', { docId: docIdB })) as {
+    rev: number;
+    workbook: { sheetOrder: string[]; sheets: Record<string, { cellData: Record<string, Record<string, { v?: unknown }>> }> };
+  };
+  assert.equal(afterRestoreB.rev, 1);
+  const sheetB = afterRestoreB.workbook.sheets[afterRestoreB.workbook.sheetOrder[0]!]!;
+  assert.equal(sheetB.cellData['1']!['1']!.v, 999);
+  assert.equal((revisions.get(`workspace:${docIdB}`) ?? []).length, 1);
+
+  // 5. Restore to ai1RevId via file:<path> after external disk edit -> diskSync must report 'dirty' and NOT overwrite disk!
+  files.set('sheets/budget-a.pisheet', {
+    text: '{"external":"modified"}\n',
+    hash: createHash('sha256').update('{"external":"modified"}\n').digest('hex'),
+  });
+  const fileAi1Rev = (revisions.get('workspace:file:sheets/budget-a.pisheet') ?? []).find((r) => r.actor === 'agent');
+  assert.ok(fileAi1Rev);
+  const dirtyRestore = await invoke('action', 'revision_restore', {
+    entityId: 'file:sheets/budget-a.pisheet',
+    targetRevId: fileAi1Rev.revId,
+  });
+  assert.equal(dirtyRestore.diskSync, 'dirty');
+  assert.equal(files.get('sheets/budget-a.pisheet')?.text, '{"external":"modified"}\n');
+  const readAfterFileRestore = (await invoke('action', 'get', { docId: docIdA })) as {
+    workbook: { sheetOrder: string[]; sheets: Record<string, { cellData: Record<string, Record<string, { v?: unknown }>> }> };
+  };
+  assert.equal(readAfterFileRestore.workbook.sheets[readAfterFileRestore.workbook.sheetOrder[0]!]!.cellData['1']!['1']!.v, 220);
+
+  // 6. Binary .xlsx diskSync + unbound workbook (diskSync: 'none')
+  const createdC = await invoke('action', 'create', {
+    title: 'Binary Export Test',
+    sheets: [{ name: 'Main', rows: [['K', 'V'], ['Alpha', 10]] }],
+  });
+  const docIdC = String(createdC.docId);
+  await invoke('tool', 'patch', {
+    docId: docIdC,
+    title: 'Set Alpha to 99',
+    ops: [{ op: 'set_cells', sheet: 'Main', cells: [{ cell: 'B2', value: 99 }] }],
+  });
+  const revC1 = (revisions.get(`workspace:${docIdC}`) ?? [])[0]!.revId;
+  const unboundRestore = await invoke('action', 'revision_restore', {
+    entityId: docIdC,
+    targetRevId: revC1,
+  });
+  assert.equal(unboundRestore.diskSync, 'none');
+
+  // Now save as .xlsx, mutate via AI, restore via revision_restore, and verify binary .xlsx synced cleanly
+  await invoke('action', 'save', { docId: docIdC, path: 'sheets/binary-test.xlsx' });
+  const preXlsxAiRev = (revisions.get(`workspace:${docIdC}`) ?? []).at(-1)!.revId;
+  await invoke('tool', 'patch', {
+    docId: docIdC,
+    title: 'Change Alpha to 777',
+    ops: [{ op: 'set_cells', sheet: 'Main', cells: [{ cell: 'B2', value: 777 }] }],
+  });
+  const xlsxRestore = await invoke('action', 'revision_restore', {
+    entityId: docIdC,
+    targetRevId: preXlsxAiRev,
+  });
+  assert.equal(xlsxRestore.diskSync, 'synced');
+  const xlsxDisk = files.get('sheets/binary-test.xlsx');
+  assert.ok(xlsxDisk?.base64);
+  const parsedXlsx = await importXlsxBuffer(new Uint8Array(Buffer.from(xlsxDisk.base64, 'base64')));
+  assert.equal(parsedXlsx.sheets[parsedXlsx.sheetOrder[0]!]!.cellData['1']!['1']!.v, 10);
+
+  // Verify ai1RevId is still addressable (history is forward-only and non-destructive)
+  const forwardJump = await invoke('action', 'revision_restore', {
+    entityId: docIdA,
+    targetRevId: ai1RevId,
+  });
+  assert.equal(forwardJump.restoredToRevId, ai1RevId);
+
+  await runtime.dispose();
+});

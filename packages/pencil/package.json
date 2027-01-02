@@ -48,7 +48,8 @@
       "messages",
       "browser.wasm",
       "workspace.binary",
-      "tool.images"
+      "tool.images",
+      "revisions"
     ],
     "display": {
       "name": "OpenPencil",

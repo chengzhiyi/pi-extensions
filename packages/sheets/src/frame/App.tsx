@@ -4,7 +4,11 @@
  * conflict review banner for Agent patch proposals, and the Univer Sheets canvas.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { parseHostedFileContentId, type HostedViewMount } from '@chengzhiyi/pi-web-protocol';
+import {
+  normalizeRevisionEntityId,
+  parseHostedFileContentId,
+  type HostedViewMount,
+} from '@chengzhiyi/pi-web-protocol';
 import type {
   CellConflictDiff,
   HumanLockMap,
@@ -308,6 +312,10 @@ export function App() {
   const loadDocument = useCallback(
     async (docId: string, forceReload = false) => {
       if (!isHosted) return;
+      if (forceReload && syncTimerRef.current) {
+        clearTimeout(syncTimerRef.current);
+        syncTimerRef.current = null;
+      }
       const current = docRef.current;
       const pendingCount = current?.proposals.filter((p) => p.status === 'pending').length ?? 0;
       const res = await invokeAction<LoadedDocument & { unchanged?: boolean }>('get', {
@@ -450,6 +458,26 @@ export function App() {
     lifecycle.restore = () => {
       frozenRef.current = false;
       void refreshWorkspace();
+    };
+    lifecycle.onRevisionChanged = async (event) => {
+      const current = docRef.current;
+      if (!current) return;
+      const normalizedEntityId = normalizeRevisionEntityId(event.entityId, 'sheet:') ?? event.entityId;
+      const fileMatch =
+        normalizedEntityId.startsWith('file:') &&
+        current.path !== null &&
+        current.path === normalizedEntityId.slice('file:'.length);
+      if (normalizedEntityId !== current.docId && !fileMatch) return;
+      if (!event.forceReload && (dirtyRef.current || syncingRef.current)) return;
+      if (syncTimerRef.current) {
+        clearTimeout(syncTimerRef.current);
+        syncTimerRef.current = null;
+      }
+      pendingEditsRef.current = [];
+      dirtyRef.current = false;
+      setDirty(false);
+      await setHostFlags({ dirty: false, busy: false });
+      await loadDocument(current.docId, true);
     };
     lifecycle.dispose = () => {
       frozenRef.current = true;

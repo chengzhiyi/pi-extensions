@@ -19,6 +19,7 @@ import PlayLayer from './editor/PlayLayer.vue';
 import { appearance } from './editor/appearance.js';
 import { t } from './editor/l10n.js';
 import { Layers, PanelRight, Sparkles, Undo2, X } from 'lucide-vue-next';
+import { normalizeRevisionEntityId } from '@chengzhiyi/pi-web-protocol';
 import { formatShortcut } from '@open-pencil/vue/editor/commands';
 import { buildLoginScreen, layoutSnapshot, loadFixtureFonts } from '../adapter/fixture.js';
 import { hosted, host, mounted, lifecycle, action, hostCall, notify, reportStatus } from './host.js';
@@ -35,7 +36,7 @@ const editor = createEditor({
 provideEditor(editor);
 const p = globalThis.__pencil;
 p.editor = editor;
-const ui = reactive({ status: 'booting…', docId: null, title: '', rev: null, proposals: [], changes: [], toast: null, message: '', conflicts: [], docs: [], working: false });
+const ui = reactive({ status: 'booting…', docId: null, title: '', path: null, rev: null, proposals: [], changes: [], toast: null, message: '', conflicts: [], docs: [], working: false });
 // Preview runs on the canvas itself (OpenPencil's play view), so it shares the editor's theme.
 const playing = computed(() => editor.state.canvasView?.id === 'play');
 const frames = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
@@ -114,7 +115,7 @@ async function applyDoc(got, { announce = false } = {}) {
       editor.requestRender?.();
       await frames(); // let text measurement / derived layout settle before tracking edits
     }
-    ui.docId = got.docId; ui.title = got.title ?? ui.title; ui.rev = got.rev;
+    ui.docId = got.docId; ui.title = got.title ?? ui.title; ui.path = got.path ?? null; ui.rev = got.rev;
     ui.proposals = (got.proposals ?? []).filter((x) => x.status === 'pending');
     if (got.changes) ui.changes = got.changes;
     if (fresh) ui.toast = { rev: latest.rev, title: latest.title };
@@ -202,7 +203,7 @@ const unscope = () => run('Scope', async () => {
 });
 // Workspace → its own editor tab (panel alias `pencil:<docId>`), opened by the host workbench.
 const openTab = () => run('Open', () => hostCall('openPanel', { kind: 'editor', contentId: ui.docId, title: ui.title || 'OpenPencil' }));
-const save = () => run('Save', async () => { const r = await action('save', { docId: ui.docId }); ui.message = `Saved ${r.path} (${Math.round(r.bytes / 1024)} KB)`; });
+const save = () => run('Save', async () => { const r = await action('save', { docId: ui.docId }); ui.path = r.path ?? ui.path; ui.message = `Saved ${r.path} (${Math.round(r.bytes / 1024)} KB)`; });
 const refreshDocs = async () => { ui.docs = await action('list', {}); };
 const newDesign = () => run('New design', async () => {
   const r = await action('create', { title: t('未命名', 'Untitled') });
@@ -316,12 +317,43 @@ async function bootHosted() {
 p.flush = flush;
 const startPolling = () => { clearInterval(pollTimer); pollTimer = setInterval(() => void poll(), 1500); };
 const stopIo = () => { clearInterval(pollTimer); clearTimeout(dirtyTimer); clearTimeout(selectionTimer); };
+function matchesCurrentDesign(rawEntityId) {
+  if (!ui.docId) return false;
+  const entityId = normalizeRevisionEntityId(rawEntityId, 'pencil:');
+  if (!entityId) return false;
+  if (entityId === ui.docId) return true;
+  if (entityId.startsWith('file:')) {
+    const targetPath = entityId.slice('file:'.length);
+    const normPath = (v) => (typeof v === 'string' ? v.trim().replaceAll('\\', '/').replace(/^\.?\/+/, '') : '');
+    if (ui.path && normPath(ui.path) === targetPath) return true;
+    const mountPath = normPath(host.mount?.filePath);
+    if (mountPath && mountPath === targetPath) return true;
+  }
+  return false;
+}
+async function onRevisionChanged(event) {
+  if (!event || event.forceReload === false) return;
+  if (!matchesCurrentDesign(event.entityId)) return;
+  clearTimeout(dirtyTimer); dirtyTimer = 0;
+  clearTimeout(selectionTimer); selectionTimer = 0;
+  host.dirty = false;
+  ui.toast = null;
+  await reportStatus();
+  if (syncing) await syncing.catch(() => {});
+  clearTimeout(dirtyTimer); dirtyTimer = 0;
+  host.dirty = false;
+  if (ui.docId) {
+    await openDoc(ui.docId);
+    void refreshDocs().catch(() => {});
+  }
+}
 // Host view lifecycle (host.js answers the RPCs; these only stop/resume this editor's own I/O).
 // freeze runs after a successful flush; while frozen the shell is inert, so no edit can start.
 Object.assign(lifecycle, {
   flush,
   freeze: async () => { stopIo(); await syncing; },
   restore: async () => { startPolling(); await poll(); },
+  onRevisionChanged,
   dispose: async () => { stopIo(); offEvents?.(); },
 });
 

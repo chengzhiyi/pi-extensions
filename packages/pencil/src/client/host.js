@@ -3,7 +3,7 @@
 // lifecycle hooks in `lifecycle`; status reports are serialized so the host's freeze barrier never
 // sees a stale busy/dirty report arrive after this frame acknowledged the freeze.
 import { reactive } from 'vue';
-import { installHostedFrameErrorReporting } from '@chengzhiyi/pi-web-protocol';
+import { HOSTED_FRAME_REVISION_CHANGED, installHostedFrameErrorReporting } from '@chengzhiyi/pi-web-protocol';
 
 const expected = new URL(location.href).searchParams;
 export const hosted = !!expected.get('parentOrigin');
@@ -103,6 +103,10 @@ async function handle(method, input) {
       if (input?.sessionId && input.sessionId !== host.mount.sessionId) throw new Error('Session cannot change');
       host.mount = { ...host.mount, ...plain(input) }; return null;
     case 'flush': return flush();
+    case HOSTED_FRAME_REVISION_CHANGED:
+      if (!host.mount) throw new Error('Not initialized');
+      if (input && typeof input === 'object') await lifecycle.onRevisionChanged?.(input);
+      return { reloaded: true };
     case 'freeze':
       await flush();
       host.frozen = true; await lifecycle.freeze?.();
