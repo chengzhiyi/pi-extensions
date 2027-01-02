@@ -237,7 +237,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "check": "tsc --noEmit",
-    "test": "node --experimental-transform-types --test test/*.test.ts test/*.test.mjs",
+    "test": "node scripts/build.mjs && node --experimental-transform-types --test test/*.test.ts test/*.test.mjs",
     "test:csp": "node test/csp.browser.mjs"
   },
   "devDependencies": {

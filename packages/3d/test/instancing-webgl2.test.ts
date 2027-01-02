@@ -1,32 +1,45 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { build as esbuild } from 'esbuild';
 import { chromium, type Browser } from '@playwright/test';
 
 const __testDir = dirname(fileURLToPath(import.meta.url));
 const pkgRoot = resolve(__testDir, '..');
 const stageEngineBundle = resolve(pkgRoot, 'dist/stage-engine.js');
 
-function ensureFreshStageEngineBundle() {
+async function loadFreshStageEngineBundle(): Promise<Uint8Array> {
   const sources = [
     resolve(pkgRoot, 'src/frame/stage-engine.ts'),
     resolve(pkgRoot, 'src/frame/engine-entry.ts'),
     resolve(pkgRoot, 'src/contract/instancing.ts'),
     resolve(pkgRoot, 'src/contract/types.ts'),
   ];
-  let needsBuild = !existsSync(stageEngineBundle);
-  if (!needsBuild) {
+  let isFresh = existsSync(stageEngineBundle);
+  if (isFresh) {
     const bundleMtime = statSync(stageEngineBundle).mtimeMs;
-    needsBuild = sources.some((src) => existsSync(src) && statSync(src).mtimeMs > bundleMtime);
+    isFresh = !sources.some((src) => existsSync(src) && statSync(src).mtimeMs > bundleMtime);
   }
-  if (needsBuild) {
-    execFileSync(process.execPath, [resolve(pkgRoot, 'scripts/build.mjs')], { cwd: pkgRoot, stdio: 'inherit' });
+  if (isFresh) {
+    return await readFile(stageEngineBundle);
   }
+  // Build in-memory when running standalone without clobbering `dist/` concurrently with parallel tests.
+  const built = await esbuild({
+    entryPoints: [resolve(pkgRoot, 'src/frame/engine-entry.ts')],
+    bundle: true,
+    write: false,
+    conditions: ['production'],
+    platform: 'browser',
+    format: 'esm',
+    target: 'es2022',
+    minify: true,
+  });
+  assert.ok(built.outputFiles && built.outputFiles.length > 0, 'esbuild must emit stage-engine bundle');
+  return built.outputFiles[0]!.contents;
 }
 
 async function launchWebgl2Chromium(): Promise<Browser> {
@@ -52,7 +65,7 @@ async function launchWebgl2Chromium(): Promise<Browser> {
 }
 
 async function startHarnessServer() {
-  const bundleBytes = await readFile(stageEngineBundle);
+  const bundleBytes = await loadFreshStageEngineBundle();
   const harnessHtml = `<!doctype html>
 <html>
 <head>
@@ -162,8 +175,6 @@ async function startHarnessServer() {
     close: () => new Promise<void>((resolveClose) => server.close(() => resolveClose())),
   };
 }
-
-ensureFreshStageEngineBundle();
 
 test('headless Chromium WebGL2: Stage3DEngine renders THREE.InstancedMesh, updates partition culling on timeline & interactive OrbitControls, and enforces transparent depthWrite', async () => {
   const srv = await startHarnessServer();
