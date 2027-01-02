@@ -16,6 +16,9 @@ export type {
   HostedWorkspaceListInput,
   HostedWorkspaceListEntry,
   HostedWorkspaceListResult,
+  HostedPrerequisiteHelp,
+  HostedPrerequisiteBinary,
+  HostedPrerequisitesDeclaration,
 } from "./hosted.js";
 export * from "./declarative-ui.js";
 export * from "./production-links.js";
