@@ -1,6 +1,6 @@
 {
   "name": "@chengzhiyi/pi-companion",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Character-agnostic, local-first 3D voice companion hosted v2 plugin for pi-webapp supporting .vrm / .glb avatar packs, emotion state sync, and low-latency voice calls",
   "type": "module",
   "license": "MIT",
@@ -143,7 +143,7 @@
     "typescript": "7.0.2"
   },
   "piRelease": {
-    "fingerprint": "c374744ea59a376ea5d146ecbda82dbbd78c78f70e42f839f625a88f1b732b15",
-    "source": "a5090a0d573628ca49bfdbe9c2f9d11d8334cf8d"
+    "fingerprint": "36a8306381917099eaaa401a46e4d8f895378419b12d0bf417e44ed225583397",
+    "source": "da820fb3aba263b671f478904000b5f42c54bd24"
   }
 }

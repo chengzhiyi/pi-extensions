@@ -1,6 +1,6 @@
 {
   "name": "@chengzhiyi/pi-sheets",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "description": "Self-contained hosted v2 spreadsheet plugin for pi-webapp, built on Univer Sheets",
   "type": "module",
   "license": "MIT",
@@ -177,7 +177,7 @@
     "vite": "8.3.6"
   },
   "piRelease": {
-    "source": "d11b5522b3305a8f21f3bbe647174c698a3a89b6",
-    "fingerprint": "0e45ad4fd3bdb8a7aa48dee79f97f0c20b709ed3d79e1977c666a073675eecc2"
+    "fingerprint": "3646e88b6faef7c99b3472e1af6668450688f6d2ea1cb7295609801ae702d565",
+    "source": "da820fb3aba263b671f478904000b5f42c54bd24"
   }
 }
