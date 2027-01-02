@@ -3606,7 +3606,10 @@ def update_instance_groups_for_frame(
         bmax = bounds.get("max") or [10.0, 15.0, 10.0]
         dist = _point_to_aabb_distance(cam_pos_three, bmin, bmax)
         max_d = part.get("maxDistance")
-        if max_d is not None and dist > float(max_d):
+        max_d_val = None
+        if isinstance(max_d, (int, float)) and not isinstance(max_d, bool) and math.isfinite(float(max_d)) and float(max_d) >= 0.0:
+            max_d_val = float(max_d)
+        if max_d_val is not None and dist > max_d_val:
             culled_parts.append(pid)
             culled_set.add(pid)
         else:

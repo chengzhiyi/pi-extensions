@@ -467,6 +467,16 @@ test('buildWorldInspectionReport computes hierarchy AABBs, contact gaps, 16:9 & 
       { id: 'edge-prop', type: 'box', geometry: { width: 1, height: 1, depth: 1 }, position: [4.2, 1, 0] },
       { id: 'glass-hazard', type: 'plane', position: [0, 1, 2], material: { color: '#ffffff', opacity: 0.35, depthWrite: true, map: 'scenes/glass.png' } },
     ],
+    instanceGroups: [
+      {
+        id: 'glass-leaves',
+        prototypes: [
+          { id: 'bad-leaf', type: 'box', material: { color: '#38bdf8', opacity: 0.5, depthWrite: true } },
+          { id: 'safe-leaf', type: 'box', material: { color: '#38bdf8', opacity: 0.5 } },
+        ],
+        instances: [{ position: [0, 1, 0], prototypeIndex: 0 }, { position: [1, 1, 0], prototypeIndex: 1 }],
+      },
+    ],
   });
 
   const assets = collectReferencedWorkspaceAssets(scene);
@@ -474,8 +484,11 @@ test('buildWorldInspectionReport computes hierarchy AABBs, contact gaps, 16:9 & 
   assert.ok(assets.some((a) => a.kind === 'texture' && a.path === 'scenes/glass.png'));
 
   const hazards = scanTransparentDepthWriteHazards(scene);
-  assert.equal(hazards.length, 1);
-  assert.equal(hazards[0]!.id, 'glass-hazard');
+  assert.equal(hazards.length, 2);
+  assert.deepEqual(
+    hazards.map((h) => h.id),
+    ['glass-hazard', 'glass-leaves::bad-leaf'],
+  );
 
   const report = buildWorldInspectionReport(scene, {
     times: [0],

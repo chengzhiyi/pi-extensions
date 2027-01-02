@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, statSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { dirname, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { build as esbuild } from 'esbuild';
@@ -12,17 +12,29 @@ const __testDir = dirname(fileURLToPath(import.meta.url));
 const pkgRoot = resolve(__testDir, '..');
 const stageEngineBundle = resolve(pkgRoot, 'dist/stage-engine.js');
 
+function collectSourceMtimeMax(dir: string): number {
+  if (!existsSync(dir)) return 0;
+  let newest = 0;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      newest = Math.max(newest, collectSourceMtimeMax(full));
+    } else if (entry.name.endsWith('.ts') || entry.name.endsWith('.tsx')) {
+      newest = Math.max(newest, statSync(full).mtimeMs);
+    }
+  }
+  return newest;
+}
+
 async function loadFreshStageEngineBundle(): Promise<Uint8Array> {
-  const sources = [
-    resolve(pkgRoot, 'src/frame/stage-engine.ts'),
-    resolve(pkgRoot, 'src/frame/engine-entry.ts'),
-    resolve(pkgRoot, 'src/contract/instancing.ts'),
-    resolve(pkgRoot, 'src/contract/types.ts'),
-  ];
   let isFresh = existsSync(stageEngineBundle);
   if (isFresh) {
     const bundleMtime = statSync(stageEngineBundle).mtimeMs;
-    isFresh = !sources.some((src) => existsSync(src) && statSync(src).mtimeMs > bundleMtime);
+    const newestSrc = Math.max(
+      collectSourceMtimeMax(resolve(pkgRoot, 'src/frame')),
+      collectSourceMtimeMax(resolve(pkgRoot, 'src/contract')),
+    );
+    isFresh = newestSrc <= bundleMtime;
   }
   if (isFresh) {
     return await readFile(stageEngineBundle);
@@ -672,6 +684,265 @@ test('headless Chromium WebGL2: Stage3DEngine renders THREE.InstancedMesh, updat
         depthWriteResult.leftPx.r - depthWriteResult.rightPx.r > 60,
       `Expected depthWrite=true right InstancedMesh to depth-occlude behind yellow pane vs depthWrite=false left pane: left=${JSON.stringify(depthWriteResult.leftPx)} right=${JSON.stringify(depthWriteResult.rightPx)}`,
     );
+
+    // 4. Cinema post-processing (AO + DoF + Bloom) with opaque, alpha-transparent, and physical transmission InstancedMesh
+    const cinemaResult = await page.evaluate(async () => {
+      const { Stage3DEngine, normalizeScene, samplePixel } = (window as any).__pi3d;
+      const stage = document.getElementById('stage')!;
+
+      // 4a. Physical transmission glass + transparent + opaque InstancedMesh under cinema post-processing
+      stage.innerHTML = '';
+      const engine = new Stage3DEngine(stage, { autoStartLoop: false });
+      const canvas = stage.querySelector('canvas')!;
+      const doc = normalizeScene({
+        background: '#050505',
+        environment: { preset: 'studio', toneMapping: 'aces', grid: false, floor: { enabled: false }, fog: null },
+        render: {
+          qualityPreset: 'cinema',
+          ao: { enabled: true, intensity: 0.6, radius: 0.6 },
+          dof: { enabled: true, focusDistance: 6.0, aperture: 0.04 },
+          bloom: { enabled: true, threshold: 0.8, strength: 0.3, radius: 0.4 },
+        },
+        camera: { position: [0, 0, 6], target: [0, 0, 0], fov: 45 },
+        lights: [{ id: 'key', type: 'directional', position: [3, 5, 6], intensity: 2.0, color: '#ffffff' }],
+        objects: [
+          {
+            id: 'bg-yellow',
+            type: 'box',
+            geometry: { width: 10, height: 6, depth: 0.2 },
+            position: [0, 0, -2],
+            material: { color: '#facc15', emissive: '#facc15', emissiveIntensity: 0.9 },
+          },
+        ],
+        instanceGroups: [
+          {
+            id: 'cinema-opaque',
+            prototypes: [
+              {
+                id: 'p-op',
+                type: 'box',
+                geometry: { width: 1.0, height: 1.8, depth: 1.0 },
+                material: { color: '#10b981', emissive: '#10b981', emissiveIntensity: 0.4 },
+              },
+            ],
+            instances: [{ position: [-2.0, 0, 0] }],
+          },
+          {
+            id: 'cinema-alpha',
+            prototypes: [
+              {
+                id: 'p-tr',
+                type: 'box',
+                geometry: { width: 1.2, height: 1.8, depth: 0.1 },
+                material: { color: '#3b82f6', emissive: '#3b82f6', emissiveIntensity: 0.5, opacity: 0.35 },
+              },
+            ],
+            instances: [{ position: [0, 0, 0.5] }],
+          },
+          {
+            id: 'cinema-transmission',
+            prototypes: [
+              {
+                id: 'p-glass',
+                type: 'box',
+                geometry: { width: 1.2, height: 1.8, depth: 0.2 },
+                material: { color: '#ffffff', transmission: 0.9, ior: 1.5, thickness: 0.5, roughness: 0.05 },
+              },
+            ],
+            instances: [{ position: [2.0, 0, 0.5] }],
+          },
+        ],
+      });
+      engine.applyDocument(doc, false);
+      await engine.waitReady();
+      engine.renderDeterministicFrame(0, 480, 320, { hideGrid: true });
+      const stats = engine.getInstanceGroupStats();
+      const pxOpaque = samplePixel(canvas, 0.22, 0.5);
+      const pxTrans = samplePixel(canvas, 0.5, 0.5);
+      const pxTransmission = samplePixel(canvas, 0.78, 0.5);
+      const pxBg = samplePixel(canvas, 0.5, 0.15);
+      const gl = canvas.getContext('webgl2');
+      const glErr = gl ? gl.getError() : -1;
+      engine.dispose();
+
+      // 4b. Cinema depth-pack pass (`DEPTH_PACK_VERT`) transforms off-origin InstancedMesh instances for DoF focus
+      stage.innerHTML = '';
+      const dofEngine = new Stage3DEngine(stage, { autoStartLoop: false });
+      const dofCanvas = stage.querySelector('canvas')!;
+      const makeDofDoc = (focusDistance: number, dofEnabled: boolean) =>
+        normalizeScene({
+          background: '#000000',
+          environment: { preset: 'minimal', toneMapping: 'none', grid: false, floor: { enabled: false }, fog: null },
+          render: {
+            qualityPreset: 'cinema',
+            ao: { enabled: false },
+            bloom: { enabled: false },
+            dof: { enabled: dofEnabled, focusDistance, aperture: 0.12 },
+          },
+          camera: { position: [0, 0, 6], target: [0, 0, 0], fov: 45 },
+          instanceGroups: [
+            {
+              id: 'dof-off-origin',
+              prototypes: [
+                {
+                  id: 'bar',
+                  type: 'box',
+                  geometry: { width: 0.8, height: 2.0, depth: 0.2 },
+                  material: { color: '#ffffff', emissive: '#ffffff', emissiveIntensity: 1.0 },
+                },
+              ],
+              instances: [
+                { position: [-1.5, 0, 0] },
+                { position: [1.5, 0, -6] },
+              ],
+            },
+          ],
+        });
+      const edgeContrast = (c: HTMLCanvasElement, x0: number, x1: number) => {
+        const tmp = document.createElement('canvas');
+        tmp.width = c.width;
+        tmp.height = c.height;
+        const ctx = tmp.getContext('2d')!;
+        ctx.drawImage(c, 0, 0);
+        const y = Math.floor(c.height * 0.5);
+        const row = ctx.getImageData(0, y, c.width, 1).data;
+        let maxGrad = 0;
+        let prev: number | null = null;
+        for (let x = Math.floor(x0 * c.width); x < Math.floor(x1 * c.width); x++) {
+          const r = row[x * 4]!;
+          if (prev !== null) maxGrad = Math.max(maxGrad, Math.abs(r - prev));
+          prev = r;
+        }
+        return maxGrad;
+      };
+      dofEngine.applyDocument(makeDofDoc(6, true), false);
+      await dofEngine.waitReady();
+      dofEngine.renderDeterministicFrame(0, 480, 320, { hideGrid: true });
+      const focusNear = { near: edgeContrast(dofCanvas, 0.05, 0.45), far: edgeContrast(dofCanvas, 0.55, 0.95) };
+      dofEngine.applyDocument(makeDofDoc(12, true), false);
+      dofEngine.renderDeterministicFrame(0, 480, 320, { hideGrid: true });
+      const focusFar = { near: edgeContrast(dofCanvas, 0.05, 0.45), far: edgeContrast(dofCanvas, 0.55, 0.95) };
+      dofEngine.dispose();
+
+      return { stats, pxOpaque, pxTrans, pxTransmission, pxBg, glErr, focusNear, focusFar };
+    });
+
+    assert.equal(cinemaResult.glErr, 0, `Expected GL_NO_ERROR in cinema post-processing pass, got ${cinemaResult.glErr}`);
+    const glassStat = cinemaResult.stats.find((s: any) => s.groupId === 'cinema-transmission');
+    assert.ok(glassStat && glassStat.transparent === true && glassStat.depthWrite === false);
+    assert.ok(
+      cinemaResult.pxTransmission.r > 150 && cinemaResult.pxTransmission.g > 140,
+      `Expected physical transmission InstancedMesh to transmit yellow backdrop (not render opaque), got ${JSON.stringify(cinemaResult.pxTransmission)} vs bg=${JSON.stringify(cinemaResult.pxBg)}`,
+    );
+    assert.ok(
+      cinemaResult.focusNear.near > cinemaResult.focusNear.far + 20,
+      `Expected cinema DoF focusDistance=6 to keep near InstancedMesh sharper than far: ${JSON.stringify(cinemaResult.focusNear)}`,
+    );
+    assert.ok(
+      cinemaResult.focusFar.far > cinemaResult.focusFar.near + 20,
+      `Expected cinema DoF focusDistance=12 to keep far InstancedMesh sharper than near: ${JSON.stringify(cinemaResult.focusFar)}`,
+    );
+
+    // 5. Animated cameraTransition, focusObject, setCameraView, and partition boundary edge cases
+    const edgeResult = await page.evaluate(async () => {
+      const { Stage3DEngine, normalizeScene } = (window as any).__pi3d;
+      const stage = document.getElementById('stage')!;
+      stage.innerHTML = '';
+      const engine = new Stage3DEngine(stage, { autoStartLoop: true });
+      engine.setPlaying(false);
+
+      // 5a. Empty instanceGroups & partitions should mount cleanly with zero stats
+      engine.applyDocument(
+        normalizeScene({
+          background: '#000000',
+          environment: { preset: 'minimal', toneMapping: 'none', grid: false, floor: { enabled: false }, fog: null },
+          instanceGroups: [],
+          partitions: [],
+        }),
+        false,
+      );
+      await engine.waitReady();
+      const emptyStats = engine.getInstanceGroupStats();
+
+      // 5b. Partition boundaries: enabled=false, maxDistance=0 (interior-only), negative maxDistance, focusObject & animated camera switch
+      const doc = normalizeScene({
+        background: '#000000',
+        environment: { preset: 'minimal', toneMapping: 'none', grid: false, floor: { enabled: false }, fog: null },
+        camera: { position: [0, 1.5, 6], target: [0, 0.5, 0], fov: 45 },
+        cameras: {
+          'far-cam': { position: [25, 1.5, 6], target: [25, 0.5, 0], fov: 45 },
+          'inside-zero': { position: [0, 0.5, 0], target: [0, 0.5, -1], fov: 45 },
+        },
+        objects: [
+          {
+            id: 'far-marker',
+            type: 'box',
+            geometry: { width: 0.6, height: 0.6, depth: 0.6 },
+            position: [25, 0.5, 0],
+            material: { color: '#ffffff' },
+          },
+        ],
+        partitions: [
+          { id: 'near', bounds: { min: [-2, -1, -2], max: [2, 2, 2] }, maxDistance: 8 },
+          { id: 'far', bounds: { min: [23, -1, -2], max: [27, 2, 2] }, maxDistance: 8 },
+          { id: 'disabled-part', bounds: { min: [-5, -5, -5], max: [5, 5, 5] }, maxDistance: 100, enabled: false },
+          { id: 'interior-zero', bounds: { min: [-1, -1, -1], max: [1, 2, 1] }, maxDistance: 0 },
+          { id: 'neg-maxdist', bounds: { min: [80, 0, 80], max: [82, 2, 82] }, maxDistance: -5 },
+        ],
+        instanceGroups: [
+          { id: 'g-near', partitionId: 'near', prototypes: [{ id: 'b', type: 'box', material: { color: '#22c55e' } }], instances: [{ position: [0, 0.5, 0] }] },
+          { id: 'g-far', partitionId: 'far', prototypes: [{ id: 'r', type: 'box', material: { color: '#ef4444' } }], instances: [{ position: [25, 0.5, 0] }] },
+          { id: 'g-disabled', partitionId: 'disabled-part', prototypes: [{ id: 'y', type: 'box', material: { color: '#eab308' } }], instances: [{ position: [0, 0.5, 1] }] },
+          { id: 'g-interior', partitionId: 'interior-zero', prototypes: [{ id: 'c', type: 'box', material: { color: '#06b6d4' } }], instances: [{ position: [0, 0.5, -0.5] }] },
+          { id: 'g-neg', partitionId: 'neg-maxdist', prototypes: [{ id: 'm', type: 'box', material: { color: '#a855f7' } }], instances: [{ position: [81, 1, 81] }] },
+        ],
+      });
+      engine.applyDocument(doc, false);
+      await engine.waitReady();
+      const visMap = () =>
+        Object.fromEntries(engine.getInstanceGroupStats().map((s: any) => [s.groupId, s.visible]));
+
+      const initial = visMap();
+
+      // Switch inside maxDistance=0 AABB -> g-interior must activate
+      engine.setActivePreviewCamera('inside-zero', false);
+      const insideZero = visMap();
+
+      // Animated transition to far-cam (poll until camera reaches x > 20, up to 2.5s under SwiftShader)
+      engine.setActivePreviewCamera('far-cam', true);
+      const deadline = performance.now() + 2500;
+      while (performance.now() < deadline) {
+        await new Promise((r) => requestAnimationFrame(r));
+        if (engine.getCameraPose().position[0] > 23) break;
+      }
+      const afterAnimFar = visMap();
+
+      // setCameraView('reset') jumps back near origin
+      engine.setCameraView('reset');
+      const afterReset = visMap();
+
+      // focusObject('far-marker') jumps camera to frame far-marker in far partition
+      engine.focusObject('far-marker', { commit: false });
+      const afterFocusFar = visMap();
+
+      engine.dispose();
+      return { emptyStats, initial, insideZero, afterAnimFar, afterReset, afterFocusFar };
+    });
+
+    assert.deepEqual(edgeResult.emptyStats, [], 'empty instanceGroups/partitions should produce 0 mounted stats');
+    assert.equal(edgeResult.initial['g-near'], true);
+    assert.equal(edgeResult.initial['g-far'], false);
+    assert.equal(edgeResult.initial['g-disabled'], false, 'enabled:false partition must stay culled');
+    assert.equal(edgeResult.initial['g-interior'], false, 'maxDistance:0 partition must be culled when camera is outside AABB');
+    assert.equal(edgeResult.initial['g-neg'], true, 'negative maxDistance must sanitize to unset/always-active');
+
+    assert.equal(edgeResult.insideZero['g-interior'], true, 'maxDistance:0 partition must activate when camera is inside AABB');
+    assert.equal(edgeResult.afterAnimFar['g-near'], false, 'animated cameraTransition must cull departed partition');
+    assert.equal(edgeResult.afterAnimFar['g-far'], true, 'animated cameraTransition must activate destination partition');
+    assert.equal(edgeResult.afterReset['g-near'], true, 'setCameraView("reset") must restore near partition');
+    assert.equal(edgeResult.afterReset['g-far'], false, 'setCameraView("reset") must cull far partition');
+    assert.equal(edgeResult.afterFocusFar['g-near'], false, 'focusObject("far-marker") must cull near partition');
+    assert.equal(edgeResult.afterFocusFar['g-far'], true, 'focusObject("far-marker") must activate far partition');
 
     assert.deepEqual(pageErrors, [], `Unexpected page errors: ${pageErrors.join('; ')}`);
     assert.deepEqual(consoleErrors, [], `Unexpected console errors: ${consoleErrors.join('; ')}`);
