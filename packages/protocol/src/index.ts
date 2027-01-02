@@ -3,6 +3,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 export * from "./interactions.js";
 export * from "./hosted.js";
 export type {
+  HostedToolTier,
   HostedFileHandler,
   HostedFileHandlerMode,
   HostedFrameErrorReport,
@@ -15,6 +16,9 @@ export type {
   HostedWorkspaceListInput,
   HostedWorkspaceListEntry,
   HostedWorkspaceListResult,
+  HostedPrerequisiteHelp,
+  HostedPrerequisiteBinary,
+  HostedPrerequisitesDeclaration,
 } from "./hosted.js";
 export * from "./declarative-ui.js";
 export * from "./production-links.js";

@@ -229,6 +229,9 @@ export function sheetTools(): HostedToolDescriptor[] {
       label: 'sheet_read',
       action: 'read',
       readonly: true,
+      tier: 'core',
+      summary: 'List workbooks or inspect sheets, formulas, locked cells, and pending proposals.',
+      keywords: ['spreadsheet', 'excel', 'xlsx', 'csv', 'workbook', '表格', '电子表格'],
       description: `List workbooks in this workspace (omit docId) or inspect sheets, cell values, formulas, locked human-edited coordinates, and pending proposals of a workbook. ${UNTRUSTED_NOTE}`,
       parameters: {
         type: 'object',
@@ -246,6 +249,9 @@ export function sheetTools(): HostedToolDescriptor[] {
       label: 'sheet_create',
       action: 'create_tool',
       readonly: false,
+      tier: 'core',
+      summary: 'Create a multi-sheet Univer workbook with formulas, styles, and optional save.',
+      keywords: ['spreadsheet', 'excel', 'workbook', 'formula', '表格', '电子表格'],
       description:
         'Create a new multi-sheet Univer workbook with rows, A1 cells, Excel formulas (e.g. "=SUM(D2:D10)"), styles, and column widths. Optionally save immediately to a workspace .pisheet/.xlsx/.csv file.',
       parameters: {
@@ -278,6 +284,9 @@ export function sheetTools(): HostedToolDescriptor[] {
       label: 'sheet_import_csv',
       action: 'import_csv',
       readonly: false,
+      tier: 'extended',
+      summary: 'Import workspace .csv/.xlsx/.pisheet data into a new or existing workbook.',
+      keywords: ['import', 'csv', 'xlsx', 'pisheet', '导入', '表格'],
       description:
         'Import a workspace .csv, .xlsx, or .pisheet file (or raw CSV text) into a new workbook, or merge it into an existing workbook as a new sheet or appended rows without overwriting human-edited cells.',
       parameters: {
@@ -315,6 +324,9 @@ export function sheetTools(): HostedToolDescriptor[] {
       label: 'sheet_patch',
       action: 'patch',
       readonly: false,
+      tier: 'core',
+      summary: 'Apply structured workbook edits without silently overwriting human-edited cells.',
+      keywords: ['spreadsheet', 'patch', 'edit', 'cells', 'formula', '改表', '表格'],
       description:
         'Apply structured edits (set_cells, append_rows, clear_range, add_sheet, rename_sheet, delete_sheet, set_column_widths) to an existing workbook. Never silently overwrites human-edited cells: if any target cell was edited by the user, creates a reviewable diff proposal with conflicting and non-conflicting changes for the user to inspect in the spreadsheet UI.',
       parameters: {
@@ -339,6 +351,9 @@ export function sheetTools(): HostedToolDescriptor[] {
       label: 'sheet_export',
       action: 'export_tool',
       readonly: false,
+      tier: 'extended',
+      summary: 'Export a workbook to workspace .xlsx, .csv, or .pisheet.',
+      keywords: ['export', 'xlsx', 'csv', 'pisheet', '导出', '表格'],
       description:
         'Export a workbook to the local workspace as .xlsx (multi-sheet with formulas and calculated values), .csv (single worksheet), or .pisheet (full snapshot with human lock metadata).',
       parameters: {

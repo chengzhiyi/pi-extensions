@@ -129,6 +129,27 @@ test("hosted manifest: optional browser permissions and runtime are validated, a
   for (const browser of [{ frames: ["http://127.0.0.1:4747"] }, { frames: "studio" }, { frames: ["a", "a"] }, { wasm: "yes" }, []])
     assert.equal(isHostedPluginManifest({ ...base, browser }), false, JSON.stringify(browser));
   assert.equal(isHostedPluginManifest({ ...base, runtime: { invokeTimeoutMs: -1 } }), false);
+  assert.equal(
+    isHostedPluginManifest({
+      ...base,
+      prerequisites: {
+        binaries: [
+          { name: "ffmpeg", reason: "Render video", help: { darwin: "brew install ffmpeg", linux: "sudo apt install ffmpeg", win32: "winget install ffmpeg" } },
+          { name: "blender", optional: true, help: "Install Blender 4.2+" },
+        ],
+      },
+    }),
+    true,
+  );
+  for (const prerequisites of [
+    { binaries: [{ name: "../ffmpeg" }] },
+    { binaries: [{ name: "ffmpeg" }, { name: "ffmpeg" }] },
+    { binaries: [{ name: "ffmpeg", help: { freebsd: "pkg install ffmpeg" } }] },
+    { binaries: [{ name: "ffmpeg", optional: "yes" }] },
+    "ffmpeg",
+  ]) {
+    assert.equal(isHostedPluginManifest({ ...base, prerequisites }), false, JSON.stringify(prerequisites));
+  }
   assert.equal(HOSTED_CAPABILITIES.frames, "browser.frames");
   assert.equal(HOSTED_CAPABILITIES.jobs, "jobs");
   assert.equal(isHostedToolResult({ $hosted: "tool-result", content: [{ type: "text", text: "ok" }, { type: "image", data: "AA==", mimeType: "image/png" }] }), true);

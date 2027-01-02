@@ -215,6 +215,20 @@
       "draftPrefix": "pi-3d:",
       "draftExtension": ".pi3d"
     },
+    "prerequisites": {
+      "binaries": [
+        {
+          "name": "blender",
+          "optional": true,
+          "reason": "Optional offline Cycles/EEVEE 3D rendering (Blender 4.2+)",
+          "help": {
+            "darwin": "brew install --cask blender",
+            "linux": "Install Blender 4.2+ via your package manager or blender.org",
+            "win32": "winget install BlenderFoundation.Blender"
+          }
+        }
+      ]
+    },
     "runtime": {
       "invokeTimeoutMs": 60000
     }

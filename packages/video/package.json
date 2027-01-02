@@ -139,6 +139,28 @@
         }
       ]
     },
+    "prerequisites": {
+      "binaries": [
+        {
+          "name": "ffmpeg",
+          "reason": "Video rendering, audio mixing, and media inspection",
+          "help": {
+            "darwin": "brew install ffmpeg",
+            "linux": "sudo apt install ffmpeg",
+            "win32": "winget install ffmpeg"
+          }
+        },
+        {
+          "name": "ffprobe",
+          "reason": "Audio and video stream probing for timeline sync",
+          "help": {
+            "darwin": "brew install ffmpeg",
+            "linux": "sudo apt install ffmpeg",
+            "win32": "winget install ffmpeg"
+          }
+        }
+      ]
+    },
     "runtime": {
       "invokeTimeoutMs": 60000
     }
