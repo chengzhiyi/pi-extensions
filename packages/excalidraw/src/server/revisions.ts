@@ -147,15 +147,36 @@ export async function recordDiagramRevisionAfterAction(
     return;
   }
 
-  if (action === "open" || action === "import") {
+  if (action === "open" || action === "import" || action === "reloadDisk") {
     for (const target of targets) {
       await recordRevisionBestEffort(broker, {
         entityId: target.entityId,
         scope: target.scope,
         title: afterDraft.title,
         actor: "import",
-        summary: action === "open" && afterDraft.path ? `Opened ${afterDraft.path}` : `Imported "${afterDraft.title}"`,
+        summary:
+          action === "reloadDisk"
+            ? (afterDraft.path ? `Reloaded ${afterDraft.path}` : `Reloaded "${afterDraft.title}"`)
+            : action === "open" && afterDraft.path
+              ? `Opened ${afterDraft.path}`
+              : `Imported "${afterDraft.title}"`,
         sourceAction: action,
+        pluginRev: afterDraft.revision,
+        payload: afterPayload,
+      });
+    }
+    return;
+  }
+
+  if (action === "undo") {
+    for (const target of targets) {
+      await recordRevisionBestEffort(broker, {
+        entityId: target.entityId,
+        scope: target.scope,
+        title: afterDraft.title,
+        actor: "revert",
+        summary: `Reverted "${afterDraft.title}"`,
+        sourceAction: "undo",
         pluginRev: afterDraft.revision,
         payload: afterPayload,
       });
@@ -247,9 +268,13 @@ export async function restoreDiagramRevision(
     payload: nextPayload,
   });
 
+  const aliasEntityIds: string[] = [];
   // Keep secondary alias (draft.id <-> file:<path>) in sync if both exist
   for (const target of entityTargetsForDraft(draft)) {
     if (target.entityId === entityId && target.scope === snapshot.scope) continue;
+    if (target.entityId !== entityId && !aliasEntityIds.includes(target.entityId)) {
+      aliasEntityIds.push(target.entityId);
+    }
     await recordRevisionBestEffort(broker, {
       entityId: target.entityId,
       scope: target.scope,
@@ -267,6 +292,7 @@ export async function restoreDiagramRevision(
     draft,
     result: {
       entityId,
+      ...(aliasEntityIds.length > 0 ? { aliasEntityIds } : {}),
       restoredToRevId: snapshot.revId,
       restoredToSeq: snapshot.seq,
       newRevId: recorded.meta.revId,

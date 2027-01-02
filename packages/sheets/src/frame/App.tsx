@@ -225,6 +225,8 @@ export function App() {
   const errorsRef = useRef<string[]>([]);
   const lastViewSyncKeyRef = useRef<string | null>(null);
   const lastProposalIdRef = useRef<string | null>(null);
+  const activeSyncPromiseRef = useRef<Promise<void> | null>(null);
+  const revisionEpochRef = useRef(0);
 
   docRef.current = doc;
   dirtyRef.current = dirty;
@@ -248,47 +250,61 @@ export function App() {
 
     const current = docRef.current;
     const editedCells = pendingEditsRef.current.splice(0, pendingEditsRef.current.length);
+    const epoch = revisionEpochRef.current;
     syncingRef.current = true;
     setBusy(true);
     void setHostFlags({ busy: true, dirty: true });
 
-    try {
-      const snapshot = await bridgeRef.current.saveSnapshot();
-      if (!snapshot) return;
-      const res = await invokeAction<{
-        rev: number;
-        newlyLocked: string[];
-        humanEditedCells: HumanLockMap;
-      }>('sync', {
-        docId: current.docId,
-        baseRev: current.rev,
-        workbook: snapshot,
-        editedCells,
-      });
-      setDoc((prev) =>
-        prev && prev.docId === current.docId
-          ? { ...prev, rev: res.rev, workbook: snapshot, humanEditedCells: res.humanEditedCells }
-          : prev,
-      );
-      setDirty(false);
-      void setHostFlags({ dirty: false, busy: false });
-      setErrorMsg(null);
-    } catch (error) {
-      const errObj = error as Error & { reason?: string };
-      if (errObj?.reason === 'stale_base') {
-        // Reload latest server revision so user never loses visibility of updates
-        const fresh = await invokeAction<LoadedDocument>('get', { docId: current.docId });
-        setDoc(fresh);
-        bridgeRef.current?.loadSnapshot(fresh.workbook);
+    const work = (async () => {
+      try {
+        const snapshot = await bridgeRef.current?.saveSnapshot();
+        if (!snapshot || revisionEpochRef.current !== epoch) return;
+        const res = await invokeAction<{
+          rev: number;
+          newlyLocked: string[];
+          humanEditedCells: HumanLockMap;
+        }>('sync', {
+          docId: current.docId,
+          baseRev: current.rev,
+          workbook: snapshot,
+          editedCells,
+        });
+        if (revisionEpochRef.current !== epoch) return;
+        setDoc((prev) =>
+          prev && prev.docId === current.docId
+            ? { ...prev, rev: res.rev, workbook: snapshot, humanEditedCells: res.humanEditedCells }
+            : prev,
+        );
         setDirty(false);
         void setHostFlags({ dirty: false, busy: false });
-      } else {
-        pushError(error);
-        void setHostFlags({ busy: false });
+        setErrorMsg(null);
+      } catch (error) {
+        if (revisionEpochRef.current !== epoch) return;
+        const errObj = error as Error & { reason?: string };
+        if (errObj?.reason === 'stale_base') {
+          // Reload latest server revision so user never loses visibility of updates
+          const fresh = await invokeAction<LoadedDocument>('get', { docId: current.docId });
+          if (revisionEpochRef.current !== epoch) return;
+          setDoc(fresh);
+          bridgeRef.current?.loadSnapshot(fresh.workbook);
+          setDirty(false);
+          void setHostFlags({ dirty: false, busy: false });
+        } else {
+          pushError(error);
+          void setHostFlags({ busy: false });
+        }
+      } finally {
+        syncingRef.current = false;
+        setBusy(false);
       }
+    })();
+    activeSyncPromiseRef.current = work;
+    try {
+      await work;
     } finally {
-      syncingRef.current = false;
-      setBusy(false);
+      if (activeSyncPromiseRef.current === work) {
+        activeSyncPromiseRef.current = null;
+      }
     }
   }, [pushError]);
 
@@ -469,6 +485,7 @@ export function App() {
         current.path === normalizedEntityId.slice('file:'.length);
       if (normalizedEntityId !== current.docId && !fileMatch) return;
       if (!event.forceReload && (dirtyRef.current || syncingRef.current)) return;
+      revisionEpochRef.current += 1;
       if (syncTimerRef.current) {
         clearTimeout(syncTimerRef.current);
         syncTimerRef.current = null;
@@ -476,6 +493,9 @@ export function App() {
       pendingEditsRef.current = [];
       dirtyRef.current = false;
       setDirty(false);
+      if (activeSyncPromiseRef.current) {
+        await activeSyncPromiseRef.current.catch(() => undefined);
+      }
       await setHostFlags({ dirty: false, busy: false });
       await loadDocument(current.docId, true);
     };

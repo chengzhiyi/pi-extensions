@@ -208,6 +208,9 @@ function show(view) {
   $('home').hidden = view !== 'home';
   $('message').hidden = view !== 'message';
   $('studio').hidden = view !== 'studio';
+  if (hosted && port && view !== 'studio') {
+    void hostCall('reportContext', null).catch(() => {});
+  }
   renderRenderBar();
 }
 function message(text) { show('message'); $('message-text').textContent = text; }
@@ -376,6 +379,12 @@ async function openFilm(folder, create = false, forceReloadTag = null) {
       frame.src = embedded.href;
     } else syncStudioAppearance();
     show('studio');
+    if (hosted && port && studio.folder) {
+      void hostCall('reportContext', {
+        detail: studio.folder,
+        entityId: studio.folder,
+      }).catch(() => {});
+    }
     void pollPeers();
     void pollJobs();
     scheduleStudioPeersPoll();

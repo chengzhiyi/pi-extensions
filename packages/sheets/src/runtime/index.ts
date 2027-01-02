@@ -1328,6 +1328,8 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
         nextWorkbook.id = record.docId;
         nextWorkbook.name = nextTitle;
         record.title = nextTitle;
+        // Discard stale pending proposals anchored to pre-restore cells
+        record.proposals = record.proposals.filter((p) => p.status !== 'pending');
         if (
           data.humanEditedCells &&
           typeof data.humanEditedCells === 'object' &&
@@ -1391,8 +1393,10 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
           payload: latestPayload,
         });
 
+        const aliasEntityIds: string[] = [];
         for (const altId of sheetRevisionEntityIds(record)) {
           if (altId === entityId) continue;
+          aliasEntityIds.push(altId);
           await broker.call('revisions.record', {
             entityId: altId,
             scope: 'workspace',
@@ -1408,6 +1412,7 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
 
         const restoreResult: HostedRevisionRestoreResult = {
           entityId,
+          ...(aliasEntityIds.length > 0 ? { aliasEntityIds } : {}),
           restoredToRevId: snapshot.revId,
           restoredToSeq: snapshot.seq,
           newRevId: recorded.meta.revId,

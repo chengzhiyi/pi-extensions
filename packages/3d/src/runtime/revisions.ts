@@ -494,9 +494,13 @@ export async function restoreSceneRevision(
     payload: nextPayload,
   });
 
+  const aliasEntityIds: string[] = [];
   // Keep secondary alias (sceneId <-> file:<workspacePath>) in sync when bound.
   for (const alias of entityTargetsForScene(target)) {
     if (alias.entityId === entityId && alias.scope === snapshot.scope) continue;
+    if (alias.entityId !== entityId && !aliasEntityIds.includes(alias.entityId)) {
+      aliasEntityIds.push(alias.entityId);
+    }
     await recordRevisionBestEffort(broker, {
       entityId: alias.entityId,
       scope: alias.scope,
@@ -514,6 +518,7 @@ export async function restoreSceneRevision(
     scene: target,
     result: {
       entityId,
+      ...(aliasEntityIds.length > 0 ? { aliasEntityIds } : {}),
       restoredToRevId: snapshot.revId,
       restoredToSeq: snapshot.seq,
       newRevId: recorded.meta.revId,

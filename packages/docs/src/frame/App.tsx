@@ -353,6 +353,7 @@ export function App() {
   const diskAutoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const savingHintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeSyncPromiseRef = useRef<Promise<void> | null>(null);
+  const revisionEpochRef = useRef(0);
   const diskConflictRef = useRef(false);
 
   docRef.current = doc;
@@ -501,6 +502,7 @@ export function App() {
       return;
     }
 
+    const epoch = revisionEpochRef.current;
     const work = (async () => {
       savingHintTimerRef.current = setTimeout(() => setShowSavingHint(true), 800);
       await setHostFlags({ busy: true });
@@ -514,12 +516,14 @@ export function App() {
           markdown: syncedMd,
           title: syncedTitle,
         });
+        if (revisionEpochRef.current !== epoch) return;
         if (pendingMarkdownRef.current === mdToSync) pendingMarkdownRef.current = null;
         if (pendingTitleRef.current === titleToSync) pendingTitleRef.current = null;
         applyServerPayload(payload, { forceContent: false });
         await refreshDocList();
         scheduleDiskAutoSave();
       } catch (err) {
+        if (revisionEpochRef.current !== epoch) return;
         showNotice(err instanceof Error ? err.message : String(err), 'error');
         throw err;
       } finally {
@@ -624,6 +628,20 @@ export function App() {
       if (!current || event.forceReload === false) return;
       const fileMatch = event.entityId.startsWith('file:') && current.path === event.entityId.slice('file:'.length);
       if (event.entityId === current.docId || fileMatch) {
+        revisionEpochRef.current += 1;
+        if (syncTimerRef.current) {
+          clearTimeout(syncTimerRef.current);
+          syncTimerRef.current = null;
+        }
+        if (diskAutoSaveTimerRef.current) {
+          clearTimeout(diskAutoSaveTimerRef.current);
+          diskAutoSaveTimerRef.current = null;
+        }
+        pendingMarkdownRef.current = null;
+        pendingTitleRef.current = null;
+        if (activeSyncPromiseRef.current) {
+          await activeSyncPromiseRef.current.catch(() => undefined);
+        }
         await loadDocument(current.docId);
       }
     };
@@ -655,11 +673,13 @@ export function App() {
       void reportHostContext({
         detail: `${title} · “${snippet}${ellipsis}”`,
         reference: `Docs "${title}" (docId: ${doc.docId}${pathPart}). Selected passage: "${selectionAnchor.quote}"${beforePart}${afterPart}. Use doc_read(docId="${doc.docId}") if more context is needed and doc_patch to propose red/green suggestions.`,
+        entityId: doc.docId,
       });
     } else {
       void reportHostContext({
         detail: doc.path ? `${title} · ${doc.path}` : title,
         reference: `Docs "${title}" (docId: ${doc.docId}${pathPart}). Call doc_read(docId="${doc.docId}") to read this document and doc_patch to propose red/green suggestions.`,
+        entityId: doc.docId,
       });
     }
   }, [doc?.docId, doc?.path, doc?.title, isWorkspaceHome, removedActiveDoc, selectionAnchor, titleDraft]);

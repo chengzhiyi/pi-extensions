@@ -342,7 +342,7 @@ export type HostedUiRequest =
   | { method: "pointerActivity"; input?: { kind: "down" | "drag" | "up" } }
   | { method: "sendMessage"; input: { text: string } }
   | { method: "fillComposer"; input: { text: string } }
-  | { method: "reportContext"; input: { detail?: string; reference?: string } | null }
+  | { method: "reportContext"; input: { detail?: string; reference?: string; entityId?: string } | null }
   | { method: "openPanel"; input: { kind: string; contentId: string; title?: string } }
   | { method: "openResource"; input: import("./workflow-assets.js").HostedOpenResourceInput };
 export type HostedEntryCategory = "workspace" | "design";

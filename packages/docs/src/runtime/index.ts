@@ -975,6 +975,11 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
         record.updatedAt = Date.now();
         pushSnapshot(record, 'import', `Reloaded from ${targetPath}`);
         await writeState(`doc.${record.docId}`, revision, record);
+        await recordDocRevision(broker, record, {
+          actor: 'import',
+          summary: `Reloaded from ${targetPath}`,
+          sourceAction: 'reload_disk',
+        });
         return payloadForUi(record);
       }
 
@@ -1288,6 +1293,8 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
         if (typeof data.title === 'string' && data.title.trim()) {
           record.title = data.title.trim().slice(0, 120);
         }
+        // Discard stale pending suggestions anchored to pre-restore markdown
+        record.suggestions = record.suggestions.filter((s) => s.status !== 'pending');
         record.rev += 1;
         record.updatedAt = now;
         const revertSummary = `Reverted to v${snapshot.seq}`;
@@ -1331,8 +1338,10 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
           payload: latestPayload,
         });
 
+        const aliasEntityIds: string[] = [];
         for (const altId of docRevisionEntityIds(record)) {
           if (altId === entityId) continue;
+          aliasEntityIds.push(altId);
           await broker.call('revisions.record', {
             entityId: altId,
             scope: 'workspace',
@@ -1348,6 +1357,7 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
 
         const restoreResult: HostedRevisionRestoreResult = {
           entityId,
+          ...(aliasEntityIds.length > 0 ? { aliasEntityIds } : {}),
           restoredToRevId: snapshot.revId,
           restoredToSeq: snapshot.seq,
           newRevId: recorded.meta.revId,
