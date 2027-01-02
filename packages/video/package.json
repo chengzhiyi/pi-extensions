@@ -49,7 +49,8 @@
       "browser.frames",
       "browser.media",
       "tool.images",
-      "selection.references"
+      "selection.references",
+      "revisions"
     ],
     "display": {
       "name": "Video",

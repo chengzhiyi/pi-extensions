@@ -2,8 +2,11 @@
  * Hosted v2 iframe handshake, MessagePort RPC, chunked uploads, and lifecycle hooks for `@chengzhiyi/pi-3d`.
  */
 import {
+  HOSTED_FRAME_REVISION_CHANGED,
   installHostedFrameErrorReporting,
+  isHostedFrameRevisionChanged,
   type HostedFrameHandshake,
+  type HostedFrameRevisionChanged,
   type HostedSafeAreaInsets,
   type HostedViewContribution,
   type HostedViewMount,
@@ -45,6 +48,7 @@ export interface FrameLifecycleHooks {
   restore?: () => Promise<void> | void;
   dispose?: () => Promise<void> | void;
   onMountChange?: (mount: ExtendedHostedViewMount) => void;
+  onRevisionChanged?: (event: HostedFrameRevisionChanged) => Promise<void> | void;
 }
 
 function sanitizeSafeAreaInsets(raw: unknown): SafeAreaInsets | undefined {
@@ -282,6 +286,30 @@ async function handleHostRequest(method: string, input: unknown): Promise<unknow
     }
     case 'flush':
       return flush();
+    case HOSTED_FRAME_REVISION_CHANGED: {
+      if (!hostState.mount) throw new Error('Not initialized');
+      if (isHostedFrameRevisionChanged(input)) {
+        if (input.forceReload) {
+          await lifecycle.onRevisionChanged?.(input);
+        }
+      } else {
+        const raw = (input ?? {}) as Record<string, unknown>;
+        if (raw.forceReload !== false) {
+          await lifecycle.onRevisionChanged?.({
+            entityId: typeof raw.entityId === 'string' ? raw.entityId : '',
+            revId: typeof raw.revId === 'string' ? raw.revId : '',
+            seq: typeof raw.seq === 'number' && Number.isSafeInteger(raw.seq) && raw.seq >= 1 ? raw.seq : 1,
+            actor:
+              raw.actor === 'agent' || raw.actor === 'human' || raw.actor === 'import' || raw.actor === 'revert'
+                ? raw.actor
+                : 'revert',
+            summary: typeof raw.summary === 'string' ? raw.summary : '',
+            forceReload: true,
+          });
+        }
+      }
+      return { reloaded: true };
+    }
     case 'freeze':
       await flush();
       hostState.frozen = true;

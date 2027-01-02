@@ -52,7 +52,8 @@
       "messages",
       "tool.images",
       "browser.media",
-      "jobs"
+      "jobs",
+      "revisions"
     ],
     "display": {
       "name": "3D Stage",

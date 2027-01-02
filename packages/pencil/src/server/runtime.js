@@ -3,13 +3,15 @@
 // person's frame actions (kind:"action") revert, save, sync or lock. Proposals stored by older
 // builds can still be accepted or rejected.
 import { randomUUID, createHash } from 'node:crypto';
+import { HOSTED_REVISION_RESTORE_ACTION } from '@chengzhiyi/pi-web-protocol';
 import { initEngine, figmaFor, newGraph, readFig, readDocument, writeFig, layout, renderPng, project } from '../adapter/engine.js';
 import { applyOps, OpError } from '../adapter/ops.js';
 import { pencilTools, reference, validateOps, ID } from '../contract/tools.js';
 import { conflicts } from './rebase.js';
+import { recordPencilAiEditRevisions, recordPencilRevision, restorePencilRevision } from './revisions.js';
 
 const ASSETS = new URL('./assets/', import.meta.url).href;
-const HUMAN_ONLY = new Set(['accept', 'reject', 'revert', 'save', 'open', 'import', 'upload', 'create', 'rename', 'selection', 'sync', 'lock']);
+const HUMAN_ONLY = new Set(['accept', 'reject', 'revert', HOSTED_REVISION_RESTORE_ACTION, 'save', 'open', 'import', 'upload', 'create', 'rename', 'selection', 'sync', 'lock']);
 const MAX_FIG_BYTES = 32 * 1024 * 1024;
 const MAX_PROPOSALS = 20;
 // The host caps one frame action at 2 MB of JSON, so the frame sends bigger inputs (an imported file,
@@ -85,6 +87,18 @@ export const createRuntime = (ctx) => {
     if (!rec.value) fail(`Design ${docId} not found`, 404, 'design_unavailable');
     return { ...rec, value: migrate(rec.value) };
   }
+  async function findDesignByPath(targetPath) {
+    const norm = (p) => (typeof p === 'string' ? p.trim().replaceAll('\\', '/').replace(/^\.?\/+/, '') : '');
+    const wanted = norm(targetPath);
+    if (!wanted) return null;
+    const { docs } = await index();
+    for (const docId of docs) {
+      const rec = await readRecord(`design.${docId}`);
+      if (!rec.value || norm(rec.value.path) !== wanted) continue;
+      return { rec, design: migrate(rec.value) };
+    }
+    return null;
+  }
   async function graphOf(design) { return design.fig ? readFig(unb64(design.fig)) : seedGraph(); }
   function seedGraph() { const g = newGraph(); return g; }
   async function index() { const rec = await readRecord('index'); return { rec, docs: rec.value?.docs ?? [] }; }
@@ -150,6 +164,7 @@ export const createRuntime = (ctx) => {
         const ops = validateOps(input.ops);
         const title = typeof input.title === 'string' && input.title.length <= 120 ? input.title : fail('title required', 400, 'invalid_input');
         let docId = input.docId, rec;
+        const isNew = !docId;
         if (docId) rec = await loadDesign(docId);
         else {
           docId = randomUUID().slice(0, 8);
@@ -159,6 +174,7 @@ export const createRuntime = (ctx) => {
         }
         const design = rec.value;
         if (input.baseRev !== undefined && input.baseRev !== design.rev) fail(`Design is at rev ${design.rev} (the person edited it); inspect again and retry`, 409, 'stale_base');
+        const before = design.fig ? { fig: design.fig, rev: design.rev, title: design.title } : null;
         const graph = await graphOf(design);
         const figma = await figmaFor(graph);
         const session = (await readRecord('session', {})).value;
@@ -174,6 +190,10 @@ export const createRuntime = (ctx) => {
         const containing = topFrames(graph).filter((n) => !source(n.id) && applied.touched.some((t) => isWithin(graph, t, n.id))).map((n) => n.id);
         const shownIds = fresh.length ? fresh : containing.length ? containing : applied.roots.filter((nodeId) => graph.getNode(nodeId));
         const rev = await commitGraph(rec, design, graph, { kind: 'agent', title, ops: ops.length, nodeIds: shownIds.slice(0, 20), at: new Date().toISOString() });
+        await recordPencilAiEditRevisions(broker, before, design, {
+          sourceAction: 'pencil_apply_changes',
+          summary: title.trim() || (isNew ? `Created "${design.title}"` : `Updated "${design.title}"`),
+        });
         const images = await renderTargets(graph, shownIds);
         const text = JSON.stringify({ docId, rev, status: 'applied', createdNodes: Object.keys(applied.refs).length, nodes: applied.refs, message: 'Applied. The change is on the OpenPencil canvas now; the person can undo it there. Render it to check your work.' });
         return result(text, images);
@@ -212,12 +232,17 @@ export const createRuntime = (ctx) => {
             throw Object.assign(new PencilError(`${found.length} change(s) conflict with edits made after this proposal; ask the agent to rebase`, 409, 'conflict'), { conflicts: found });
           }
         }
+        const before = design.fig ? { fig: design.fig, rev: design.rev, title: design.title } : null;
         try { await applyOps(await figmaFor(graph), graph, p.ops); }
         catch (error) { if (error instanceof OpError) { p.status = 'conflicted'; await writeRecord(`design.${design.docId}`, rec, design); fail(error.message, error.status, error.reason); } throw error; }
         layout(graph);
         const rebased = p.baseRev !== design.rev;
         p.status = 'accepted'; p.preview = []; p.rebased = rebased;
         const rev = await commitGraph(rec, design, graph, { kind: 'agent', proposalId: p.id });
+        await recordPencilAiEditRevisions(broker, before, design, {
+          sourceAction: 'accept',
+          summary: (p.title && String(p.title).trim()) || 'Accepted proposal',
+        });
         return { status: 'accepted', rev, rebased };
       }
       case 'revert': {
@@ -230,7 +255,25 @@ export const createRuntime = (ctx) => {
         const graph = last.before ? await readFig(unb64(last.before)) : newGraph();
         last.reverted = true;
         const rev = await commitGraph(rec, design, graph, { kind: 'revert', title: last.title });
+        await recordPencilRevision(broker, design, {
+          actor: 'revert',
+          summary: last.title ? `Reverted "${last.title}"` : 'Reverted last AI edit',
+          sourceAction: 'revert',
+        });
         return { rev, title: last.title };
+      }
+      case HOSTED_REVISION_RESTORE_ACTION: {
+        return restorePencilRevision({
+          broker,
+          rawInput: input,
+          loadDesign: async (docId) => {
+            const loaded = await loadDesign(docId);
+            return { rec: loaded, design: loaded.value };
+          },
+          findDesignByPath,
+          writeDesign: (docId, rec, design) => writeRecord(`design.${docId}`, rec, design),
+          fail,
+        });
       }
       case 'save': {
         const rec = await loadDesign(input.docId); const design = rec.value;
@@ -242,6 +285,11 @@ export const createRuntime = (ctx) => {
         if (saved.hash !== sha(bytes)) fail('Saved hash mismatch', 500);
         design.path = path; design.diskHash = saved.hash; design.savedRev = design.rev;
         await writeRecord(`design.${design.docId}`, rec, design);
+        await recordPencilRevision(broker, design, {
+          actor: 'human',
+          summary: `Saved ${path}`,
+          sourceAction: 'save',
+        });
         const poster = input?.poster;
         if (poster && typeof poster.dataBase64 === 'string' && (poster.mime === 'image/webp' || poster.mime === 'image/png')) {
           await broker.call('assets.reportPoster', {
@@ -271,6 +319,11 @@ export const createRuntime = (ctx) => {
         const design = { schema: DESIGN_SCHEMA, docId, title: titleOf(path), rev: 1, fig: b64(await writeFig(graph)), path, diskHash: file.hash, savedRev: 1, proposals: [], batches: [{ kind: 'human', appliedRev: 1, before: null }] };
         await writeRecord(`design.${docId}`, { revision: 0 }, design);
         await writeRecord('index', idx.rec, { docs: [...idx.docs, docId] });
+        await recordPencilRevision(broker, design, {
+          actor: 'import',
+          summary: `Opened ${path}`,
+          sourceAction: 'open',
+        });
         return { docId, rev: design.rev, title: design.title, nodes: project(graph, graph.getPages()[0].id, 1).length };
       }
       case 'import': {
@@ -284,6 +337,11 @@ export const createRuntime = (ctx) => {
         await writeRecord(`design.${docId}`, { revision: 0 }, design);
         const idx = await index();
         await writeRecord('index', idx.rec, { docs: [...idx.docs, docId] });
+        await recordPencilRevision(broker, design, {
+          actor: 'import',
+          summary: `Imported "${design.title}"`,
+          sourceAction: 'import',
+        });
         return { docId, rev: design.rev, title: design.title, nodes: project(graph, graph.getPages()[0].id, 1).length };
       }
       case 'create': {
@@ -297,6 +355,11 @@ export const createRuntime = (ctx) => {
         await writeRecord(`design.${docId}`, { revision: 0 }, design);
         const idx = await index();
         await writeRecord('index', idx.rec, { docs: [...idx.docs, docId] });
+        await recordPencilRevision(broker, design, {
+          actor: 'human',
+          summary: `Created "${design.title}"`,
+          sourceAction: 'create',
+        });
         return { docId, rev: design.rev, title };
       }
       case 'rename': {
@@ -314,6 +377,12 @@ export const createRuntime = (ctx) => {
         if (typeof input.fig !== 'string' || input.fig.length > MAX_FIG_BYTES * 1.4) fail('Invalid document', 400, 'invalid_input');
         const graph = await readFig(unb64(input.fig)); // validates
         const rev = await commitGraph(rec, design, graph, { kind: 'human' });
+        await recordPencilRevision(broker, design, {
+          actor: 'human',
+          summary: 'Manual design edit',
+          sourceAction: 'sync',
+          coalesceKey: 'human:sync',
+        });
         return { rev };
       }
       case 'lock': {
@@ -323,6 +392,12 @@ export const createRuntime = (ctx) => {
         const graph = await graphOf(design); const figma = await figmaFor(graph);
         for (const nodeId of ids) { const node = figma.getNodeById(nodeId) ?? fail(`Unknown node ${nodeId}`, 404, 'unknown_node'); node.locked = input.locked !== false; }
         const rev = await commitGraph(rec, design, graph, { kind: 'lock', nodeIds: ids });
+        await recordPencilRevision(broker, design, {
+          actor: 'human',
+          summary: input.locked !== false ? `Locked ${ids.length} layer(s)` : `Unlocked ${ids.length} layer(s)`,
+          sourceAction: 'lock',
+          coalesceKey: 'human:lock',
+        });
         return { rev, locked: input.locked !== false, nodeIds: ids };
       }
       case 'selection': {

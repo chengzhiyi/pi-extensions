@@ -2,7 +2,12 @@
  * Hosted v2 runtime entrypoint for `@chengzhiyi/pi-3d`.
  * Runs inside pi-webapp's isolated plugin worker; communicates exclusively via broker & JSON IPC.
  */
-import type { HostedRuntime, HostedRuntimeContext, HostedStateRecord } from '@chengzhiyi/pi-web-protocol';
+import {
+  HOSTED_REVISION_RESTORE_ACTION,
+  type HostedRuntime,
+  type HostedRuntimeContext,
+  type HostedStateRecord,
+} from '@chengzhiyi/pi-web-protocol';
 import { scene3dTools } from '../contract/tools.ts';
 import { isRecord, Scene3DError } from '../contract/types.ts';
 import { createWorkspaceIO } from './files.ts';
@@ -12,7 +17,8 @@ import {
   type HeadlessRenderBridgeOptions,
 } from './headless-render-bridge.ts';
 import { createDefaultRenderBackendRegistry, type RenderBackendRegistry } from '../render/backend.ts';
-import { normalizeCheckpoint, Scene3DStore, type Scene3DRenderBridge } from './store.ts';
+import { recordSceneRevisionAfterInvocation, restoreSceneRevision } from './revisions.ts';
+import { normalizeCheckpoint, Scene3DStore, type Scene3DRenderBridge, type StoreCheckpoint } from './store.ts';
 
 export { createHeadlessRenderBridge, type HeadlessRenderBridge, type HeadlessRenderBridgeOptions };
 
@@ -108,6 +114,10 @@ export const createRuntime = (
           throw new Scene3DError('Invalid invocation input', 400, 'invalid_input');
         }
 
+        if (request.kind === 'tool' && request.action === HOSTED_REVISION_RESTORE_ACTION) {
+          throw new Scene3DError('revision_restore cannot be invoked as an agent tool', 403, 'forbidden');
+        }
+
         if (request.kind === 'action' && request.action === 'upload') {
           return handleUploadChunk(request.input);
         }
@@ -131,6 +141,27 @@ export const createRuntime = (
           throw new Scene3DError('Unsupported state schema or invalid revision', 409, 'invalid_storage');
         }
         const before = state ? normalizeCheckpoint(state.value) : { focusedId: null, scenes: [] };
+        if (request.kind === 'action' && request.action === HOSTED_REVISION_RESTORE_ACTION) {
+          const nextState = JSON.parse(JSON.stringify(before)) as StoreCheckpoint;
+          const { result: restoreResult } = await restoreSceneRevision(
+            ctx.broker,
+            io,
+            nextState.scenes,
+            resolvedInput,
+            guard,
+          );
+          guard();
+          if (JSON.stringify(nextState) !== JSON.stringify(before)) {
+            await ctx.broker.call('state.compareAndSwap', {
+              key: STATE_KEY,
+              expectedRevision: state?.revision ?? 0,
+              schema: 1,
+              value: nextState,
+            });
+          }
+          return restoreResult;
+        }
+
         store.restore(JSON.parse(JSON.stringify(before)));
 
         const result =
@@ -150,6 +181,17 @@ export const createRuntime = (
             expectedRevision: state?.revision ?? 0,
             schema: 1,
             value: after,
+          });
+        }
+        if (request.kind === 'tool' || request.kind === 'action') {
+          await recordSceneRevisionAfterInvocation({
+            broker: ctx.broker,
+            kind: request.kind,
+            action: request.action,
+            input: resolvedInput,
+            result,
+            before,
+            after,
           });
         }
         return result;

@@ -1,7 +1,14 @@
 /**
  * Hosted v2 iframe handshake, MessagePort RPC, chunked uploads, and lifecycle hooks.
  */
-import { installHostedFrameErrorReporting, type HostedFrameHandshake, type HostedViewContribution, type HostedViewMount } from '@chengzhiyi/pi-web-protocol';
+import {
+  HOSTED_FRAME_REVISION_CHANGED,
+  installHostedFrameErrorReporting,
+  type HostedFrameHandshake,
+  type HostedFrameRevisionChanged,
+  type HostedViewContribution,
+  type HostedViewMount,
+} from '@chengzhiyi/pi-web-protocol';
 
 export interface HostState {
   connected: boolean;
@@ -17,6 +24,7 @@ export interface FrameLifecycleHooks {
   restore?: () => Promise<void> | void;
   dispose?: () => Promise<void> | void;
   onMountChange?: (mount: HostedViewMount) => void;
+  onRevisionChanged?: (event: HostedFrameRevisionChanged) => Promise<void> | void;
 }
 
 const params = new URL(window.location.href).searchParams;
@@ -207,6 +215,13 @@ async function handleHostRequest(method: string, input: unknown): Promise<unknow
     }
     case 'flush':
       return flush();
+    case HOSTED_FRAME_REVISION_CHANGED: {
+      if (!hostState.mount) throw new Error('Not initialized');
+      if (input && typeof input === 'object') {
+        await lifecycle.onRevisionChanged?.(input as HostedFrameRevisionChanged);
+      }
+      return { reloaded: true };
+    }
     case 'freeze': {
       await flush();
       hostState.frozen = true;

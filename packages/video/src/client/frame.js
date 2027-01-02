@@ -62,6 +62,7 @@ function hostCall(method, input) {
   });
 }
 const action = (name, input = {}) => hostCall('action', { action: name, input }).then((r) => r?.value ?? r);
+const HOSTED_FRAME_REVISION_CHANGED = 'revisionChanged';
 const contribution = {
   entry: { label: 'Video', description: { zh: '视频', en: 'Video' }, kind: 'workspace' },
   panels: ['workspace'], artifactTools: [], toolViews: [], panelAlias: { prefix: 'video:', kind: 'workspace', title: 'Video' },
@@ -82,6 +83,12 @@ async function handle(method, input) {
       return contribution;
     case 'update': state.mount = { ...state.mount, ...input }; labels(); if (state.phase === 'home') renderHome(); return null;
     case 'flush': return { dirty: false, busy: false };
+    case HOSTED_FRAME_REVISION_CHANGED:
+      if (!state.mount) throw new Error('Not initialized');
+      if (state.mount.kind !== 'controller' && input?.forceReload !== false) {
+        await reloadAfterRevisionChange(input);
+      }
+      return { reloaded: true };
     case 'freeze': stopTimers(); return { mount: state.mount };
     case 'restore': if (state.mount?.kind !== 'controller') void boot(); return {};
     case 'dispose': stopTimers(); removeEventListener('keydown', onShortcutKey); setTimeout(() => port?.close(), 0); return null;
@@ -331,7 +338,23 @@ function renderStarters() {
     return b;
   }));
 }
-async function openFilm(folder, create = false) {
+async function reloadAfterRevisionChange(event) {
+  stopTimers();
+  filmViewKey = undefined;
+  const activeFolder = state.seenCurrent;
+  if (state.phase === 'studio' && activeFolder && !state.opening) {
+    const revTag = event?.revId || (event?.seq != null ? `v${event.seq}` : String(Date.now()));
+    await openFilm(activeFolder, false, revTag);
+    return;
+  }
+  if (state.opening) {
+    later(() => void boot(), 0);
+    return;
+  }
+  await boot();
+}
+
+async function openFilm(folder, create = false, forceReloadTag = null) {
   if (state.opening) return;
   state.opening = true;
   stopTimers();
@@ -346,6 +369,7 @@ async function openFilm(folder, create = false) {
     // along to that page so the embedded Studio can accept appearance updates.
     const target = new URL(embedded.searchParams.get('to'), embedded.origin);
     target.searchParams.set('piAppearanceParent', location.origin);
+    if (forceReloadTag) target.searchParams.set('piRev', String(forceReloadTag));
     embedded.searchParams.set('to', target.pathname + target.search);
     if (frame.src !== embedded.href) {
       frame.onload = () => { globalThis.__video.studioLoaded = true; syncStudioAppearance(); };

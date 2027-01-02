@@ -122,6 +122,40 @@ import {
   runVerticalCrop,
   wrapCaptionLines,
 } from './dual-aspect.js';
+import {
+  acceptCandidateForSelectedShot,
+  computeShotBaselineDigest,
+  rejectCandidate,
+  undoPartialAccept,
+} from './review-take.js';
+import {
+  HOSTED_FRAME_REVISION_CHANGED,
+  HOSTED_REVISION_CAPABILITY,
+  HOSTED_REVISION_RESTORE_ACTION,
+  REVISION_LIMITS,
+  VIDEO_PANEL_ALIAS_PREFIX,
+  VIDEO_REVISION_FORMAT,
+  buildVideoProjectRevisionPayload,
+  collectMediaExternalRefs,
+  isAllowedLightweightTextPath,
+  isBinaryMediaPath,
+  isHostedRevisionRestoreInput,
+  isProjectJsonPath,
+  isRevisionsUnsupportedError,
+  normalizeRevisionEntityId,
+  readOptionalJsonFile,
+  readOptionalTextFile,
+  recordAiEditRevisions,
+  recordRevisionBestEffort,
+  recordVideoProjectAiEdit,
+  recordVideoProjectRevision,
+  restoreVideoProjectRevision,
+  sanitizeProjectDataForRevision,
+  videoFileEntityId,
+  videoFolderEntityId,
+  videoProjectEntityId,
+  writeFileAtomic,
+} from './revisions.js';
 
 export {
   DEFAULT_AUDIO_PROFILE,
@@ -219,6 +253,33 @@ export {
   deriveVerticalFilmHtml,
   buildVerticalCropFfmpegArgs,
   runVerticalCrop,
+  HOSTED_REVISION_CAPABILITY,
+  HOSTED_REVISION_RESTORE_ACTION,
+  HOSTED_FRAME_REVISION_CHANGED,
+  VIDEO_REVISION_FORMAT,
+  VIDEO_PANEL_ALIAS_PREFIX,
+  REVISION_LIMITS,
+  normalizeRevisionEntityId,
+  videoFileEntityId,
+  videoFolderEntityId,
+  videoProjectEntityId,
+  isBinaryMediaPath,
+  isAllowedLightweightTextPath,
+  isProjectJsonPath,
+  isHostedRevisionRestoreInput,
+  isRevisionsUnsupportedError,
+  sanitizeProjectDataForRevision,
+  collectMediaExternalRefs,
+  buildVideoProjectRevisionPayload,
+  recordRevisionBestEffort,
+  recordAiEditRevisions,
+  recordVideoProjectRevision,
+  recordVideoProjectAiEdit,
+  restoreVideoProjectRevision,
+  acceptCandidateForSelectedShot,
+  computeShotBaselineDigest,
+  rejectCandidate,
+  undoPartialAccept,
 };
 
 const ENGINE = 'openfilm';
@@ -1056,17 +1117,57 @@ export const createRuntime = (ctx, options = {}) => {
           ? join(folder, DEFAULT_CAPTIONS_STATE_REL)
           : join(dirname(vttTarget.relative), DEFAULT_CAPTIONS_STATE_REL);
         const stateTarget = resolveWorkspacePath(scope.cwd, input?.statePath ?? defaultStateRel, { folder, label: 'statePath' });
+        const dryRun = Boolean(input?.dryRun);
+        const beforeVtt = dryRun ? null : await readOptionalTextFile(vttTarget.absolute);
+        const beforeState = dryRun ? null : await readOptionalTextFile(stateTarget.absolute);
         const patched = await patchVttFileWithGuard({
           vttPath: vttTarget.absolute,
           statePath: stateTarget.absolute,
           vttKey: vttTarget.relative,
           incomingCues: input.incomingCues,
           mode: input?.mode ?? 'safe',
-          dryRun: Boolean(input?.dryRun),
+          dryRun,
           header: input?.header,
           headerNotes: input?.headerNotes,
           allowDelete: Boolean(input?.allowDelete),
         });
+        if (!dryRun) {
+          const afterVtt = await readOptionalTextFile(vttTarget.absolute);
+          const afterState = await readOptionalTextFile(stateTarget.absolute);
+          if (afterVtt !== null && (afterVtt !== beforeVtt || afterState !== beforeState)) {
+            const entityId = videoFileEntityId(vttTarget.relative);
+            const aliasEntityIds = folder ? [videoFolderEntityId(folder)].filter(Boolean) : [];
+            const beforePayload = beforeVtt !== null
+              ? await buildVideoProjectRevisionPayload({
+                  folder,
+                  files: {
+                    [vttTarget.relative]: beforeVtt,
+                    ...(beforeState !== null ? { [stateTarget.relative]: beforeState } : {}),
+                  },
+                  cwd: scope.cwd,
+                })
+              : null;
+            const afterPayload = await buildVideoProjectRevisionPayload({
+              folder,
+              files: {
+                [vttTarget.relative]: afterVtt,
+                ...(afterState !== null ? { [stateTarget.relative]: afterState } : {}),
+              },
+              cwd: scope.cwd,
+            });
+            const revSummary = `Patched captions ${vttTarget.relative} (${patched.appliedCueIds.length} updated, ${patched.addedCueIds.length} added)`;
+            if (entityId) {
+              await recordVideoProjectAiEdit(broker, {
+                entityId,
+                aliasEntityIds,
+                sourceAction: 'video_captions_patch',
+                summary: revSummary,
+                beforePayload,
+                afterPayload,
+              });
+            }
+          }
+        }
         const summary = `Captions patch (${patched.mode}${patched.dryRun ? ', dry-run' : ''}) on ${vttTarget.relative}: ` +
           `${patched.appliedCueIds.length} updated, ${patched.addedCueIds.length} added, ` +
           `${patched.preservedHumanCueIds.length} human-edited preserved, ${patched.conflicts.length} conflict(s).`;
@@ -1098,6 +1199,7 @@ export const createRuntime = (ctx, options = {}) => {
         const dryRun = Boolean(input?.dryRun);
         const details = { dryRun, html: null, video: null };
         const summaryLines = [];
+        let htmlRevContext = null;
 
         if (wantHtml) {
           const sourceTarget = resolveWorkspacePath(scope.cwd, input?.sourceHtmlPath ?? 'film.html', { folder, label: 'sourceHtmlPath' });
@@ -1126,6 +1228,7 @@ export const createRuntime = (ctx, options = {}) => {
             verticalCaptions: input?.verticalCaptions,
           });
 
+          const beforeDerivedHtml = dryRun ? null : await readOptionalTextFile(outputHtmlTarget.absolute);
           if (!dryRun) {
             await mkdir(dirname(outputHtmlTarget.absolute), { recursive: true });
             const tmpPath = join(dirname(outputHtmlTarget.absolute), `.tmp-${process.pid}-${randomBytes(4).toString('hex')}`);
@@ -1136,6 +1239,12 @@ export const createRuntime = (ctx, options = {}) => {
               await rm(tmpPath, { force: true }).catch(() => {});
               throw error;
             }
+            htmlRevContext = {
+              outputHtmlRel: outputHtmlTarget.relative,
+              beforeDerivedHtml,
+              afterDerivedHtml: derivedHtml,
+              cropMode,
+            };
           }
 
           details.html = {
@@ -1216,6 +1325,34 @@ export const createRuntime = (ctx, options = {}) => {
             summaryLines.push(
               `Vertical crop complete: ${inVideoTarget.relative} -> ${outVideoTarget.relative} (${cropped.target.width}x${cropped.target.height}, ${cropped.encoder}).`,
             );
+          }
+        }
+
+        if (htmlRevContext && !dryRun) {
+          const extraMediaPaths = [details.video?.inputVideoPath, details.video?.outputVideoPath].filter(Boolean);
+          const entityId = videoFileEntityId(htmlRevContext.outputHtmlRel);
+          const aliasEntityIds = folder ? [videoFolderEntityId(folder)].filter(Boolean) : [];
+          const beforePayload = await buildVideoProjectRevisionPayload({
+            folder,
+            files: { [htmlRevContext.outputHtmlRel]: htmlRevContext.beforeDerivedHtml },
+            extraMediaPaths,
+            cwd: scope.cwd,
+          });
+          const afterPayload = await buildVideoProjectRevisionPayload({
+            folder,
+            files: { [htmlRevContext.outputHtmlRel]: htmlRevContext.afterDerivedHtml },
+            extraMediaPaths,
+            cwd: scope.cwd,
+          });
+          if (entityId) {
+            await recordVideoProjectAiEdit(broker, {
+              entityId,
+              aliasEntityIds,
+              sourceAction: 'video_dual_aspect',
+              summary: `Derived 9:16 HTML (${htmlRevContext.cropMode}) -> ${htmlRevContext.outputHtmlRel}`,
+              beforePayload,
+              afterPayload,
+            });
           }
         }
 
@@ -1335,6 +1472,13 @@ export const createRuntime = (ctx, options = {}) => {
         const resolveOptOut = (raw, label) => (typeof raw === 'string' && raw.trim()
           ? resolveWorkspacePath(scope.cwd, raw, { folder, label }).absolute
           : undefined);
+        const timingAbsPre = resolveOptOut(input?.timingPath, 'timingPath') ?? join(voiceTarget.absolute, 'timing.json');
+        const selectedAbsPre = join(voiceTarget.absolute, 'selected.json');
+        const vttAbsPre = resolveOptOut(input?.vttPath, 'vttPath') ?? join(voiceTarget.absolute, 'captions.vtt');
+        const beforeTimingRaw = await readOptionalTextFile(timingAbsPre);
+        const beforeSelectedRaw = await readOptionalTextFile(selectedAbsPre);
+        const beforeVttRaw = await readOptionalTextFile(vttAbsPre);
+
         const voiceRunner = typeof options.runVoiceDirector === 'function' ? options.runVoiceDirector : runVoiceDirector;
         const directed = await voiceRunner({
           cwd: scope.cwd,
@@ -1365,6 +1509,63 @@ export const createRuntime = (ctx, options = {}) => {
           synthesizeLine: options.ttsSynthesizeLine,
           providers: options.ttsProviders,
         });
+
+        // Best-effort lightweight revision recording: only timing/caption/selection JSON/text;
+        // master narration.wav stays strictly in externalRefs (NEVER inlined).
+        if (typeof directed?.timingPath === 'string' && directed.timingPath) {
+          const timingRes = resolveWorkspacePath(scope.cwd, directed.timingPath, { folder, label: 'timingPath' });
+          const afterTimingJson = await readOptionalJsonFile(timingRes.absolute);
+          if (afterTimingJson) {
+            const afterSelectedRaw = await readOptionalTextFile(selectedAbsPre);
+            const selectedRel = relative(resolve(scope.cwd), selectedAbsPre).split(sep).join('/');
+            const vttRel = typeof directed?.captions?.vtt === 'string' ? directed.captions.vtt : null;
+            const afterVttRaw = vttRel
+              ? await readOptionalTextFile(resolveWorkspacePath(scope.cwd, vttRel, { folder, label: 'vttPath' }).absolute)
+              : null;
+            const extraMediaPaths = [directed?.narration?.outputPath].filter(Boolean);
+            let beforeTimingJson = null;
+            if (beforeTimingRaw) {
+              try { beforeTimingJson = JSON.parse(beforeTimingRaw); } catch { beforeTimingJson = null; }
+            }
+            const beforePayload = beforeTimingJson
+              ? await buildVideoProjectRevisionPayload({
+                  project: beforeTimingJson,
+                  projectPath: timingRes.relative,
+                  folder,
+                  files: {
+                    ...(beforeSelectedRaw !== null ? { [selectedRel]: beforeSelectedRaw } : {}),
+                    ...(vttRel && beforeVttRaw !== null ? { [vttRel]: beforeVttRaw } : {}),
+                  },
+                  extraMediaPaths,
+                  cwd: scope.cwd,
+                })
+              : null;
+            const afterPayload = await buildVideoProjectRevisionPayload({
+              project: afterTimingJson,
+              projectPath: timingRes.relative,
+              folder,
+              files: {
+                ...(afterSelectedRaw !== null ? { [selectedRel]: afterSelectedRaw } : {}),
+                ...(vttRel && afterVttRaw !== null ? { [vttRel]: afterVttRaw } : {}),
+              },
+              extraMediaPaths,
+              cwd: scope.cwd,
+            });
+            const entityId = videoFileEntityId(timingRes.relative);
+            const aliasEntityIds = folder ? [videoFolderEntityId(folder)].filter(Boolean) : [];
+            if (entityId) {
+              await recordVideoProjectAiEdit(broker, {
+                entityId,
+                aliasEntityIds,
+                sourceAction: 'video_voice_direct',
+                summary: `Voice direct (${directed.lines.length} lines, ${directed.totalDurationSec}s)`,
+                beforePayload,
+                afterPayload,
+              });
+            }
+          }
+        }
+
         const summary = [
           `Voice director complete (${directed.lines.length} lines, ${directed.totalDurationSec}s / ${directed.totalFrames} frames @ ${directed.fps} fps):`,
           `${directed.generatedTakes} take(s) generated, ${directed.lockedCount} locked, ${directed.flaggedCount} flagged with anomalies.`,
@@ -1372,6 +1573,203 @@ export const createRuntime = (ctx, options = {}) => {
           `Timing: ${directed.timingPath} · Captions: ${directed.captions.vtt}, ${directed.captions.srt}, ${directed.captions.ass}`,
         ].join('\n');
         return result([text(summary)], directed);
+      }
+      // ── unified revision actions & lightweight project timeline persistence ──
+      case HOSTED_REVISION_RESTORE_ACTION: {
+        if (request.kind === 'tool') {
+          fail('revision_restore cannot be invoked as a tool', 'action_denied', 403);
+        }
+        return restoreVideoProjectRevision(broker, scope.cwd, input);
+      }
+      case 'project_save': {
+        const folder = typeof input?.folder === 'string' && input.folder.trim() ? input.folder.trim() : current.get(sessionId);
+        const rawPath = input?.projectPath ?? input?.path;
+        if (typeof rawPath !== 'string' || !rawPath.trim()) fail('projectPath is required');
+        const target = resolveWorkspacePath(scope.cwd, rawPath, { folder, label: 'projectPath' });
+        if (!isProjectJsonPath(target.relative)) {
+          fail(`projectPath must be a .json or .pi3d file: ${target.relative}`);
+        }
+        if (!input?.project || typeof input.project !== 'object' || Array.isArray(input.project)) {
+          fail('project object is required');
+        }
+        const beforeProject = await readOptionalJsonFile(target.absolute);
+        const sanitizedProject = sanitizeProjectDataForRevision(input.project);
+        await writeFileAtomic(target.absolute, `${JSON.stringify(sanitizedProject, null, 2)}\n`);
+
+        const title = typeof input?.title === 'string' && input.title.trim()
+          ? input.title.trim()
+          : (typeof sanitizedProject.title === 'string' && sanitizedProject.title.trim() ? sanitizedProject.title.trim() : undefined);
+        const extraMediaPaths = Array.isArray(input?.mediaPaths) ? input.mediaPaths : [];
+        const afterPayload = await buildVideoProjectRevisionPayload({
+          project: sanitizedProject,
+          projectPath: target.relative,
+          folder,
+          title,
+          extraMediaPaths,
+          cwd: scope.cwd,
+        });
+        const entityId = videoFileEntityId(target.relative);
+        const aliasEntityIds = folder ? [videoFolderEntityId(folder)].filter(Boolean) : [];
+        const afterPluginRev = Number.isSafeInteger(sanitizedProject.version) && sanitizedProject.version >= 0
+          ? sanitizedProject.version
+          : undefined;
+        const beforePluginRev = Number.isSafeInteger(beforeProject?.version) && beforeProject.version >= 0
+          ? beforeProject.version
+          : undefined;
+        const isAgentEdit = request.kind === 'tool' || input?.actor === 'agent';
+        const revSummary = typeof input?.summary === 'string' && input.summary.trim()
+          ? input.summary.trim()
+          : (isAgentEdit ? `Updated ${target.relative}` : `Saved ${target.relative}`);
+
+        let revision = null;
+        if (entityId) {
+          if (isAgentEdit) {
+            const beforePayload = beforeProject
+              ? await buildVideoProjectRevisionPayload({
+                  project: beforeProject,
+                  projectPath: target.relative,
+                  folder,
+                  title: typeof beforeProject.title === 'string' ? beforeProject.title : title,
+                  extraMediaPaths,
+                  cwd: scope.cwd,
+                })
+              : null;
+            const recorded = await recordVideoProjectAiEdit(broker, {
+              entityId,
+              aliasEntityIds,
+              title,
+              beforeTitle: typeof beforeProject?.title === 'string' ? beforeProject.title : title,
+              sourceAction: typeof input?.sourceAction === 'string' && input.sourceAction.trim() ? input.sourceAction.trim() : 'project_save',
+              summary: revSummary,
+              beforePayload,
+              beforePluginRev,
+              afterPayload,
+              afterPluginRev,
+            });
+            revision = recorded.applied;
+          } else {
+            revision = await recordVideoProjectRevision(broker, {
+              entityId,
+              aliasEntityIds,
+              title,
+              actor: input?.actor === 'import' ? 'import' : 'human',
+              summary: revSummary,
+              sourceAction: typeof input?.sourceAction === 'string' && input.sourceAction.trim() ? input.sourceAction.trim() : 'project_save',
+              pluginRev: afterPluginRev,
+              ...(input?.coalesce ? { coalesceKey: 'human:project_save' } : {}),
+              payload: afterPayload,
+            });
+          }
+        }
+        return {
+          ok: true,
+          projectPath: target.relative,
+          entityId,
+          ...(title ? { title } : {}),
+          ...(afterPluginRev !== undefined ? { version: afterPluginRev } : {}),
+          externalRefs: afterPayload.externalRefs ?? [],
+          revision,
+        };
+      }
+      case 'project_accept_candidate': {
+        const folder = typeof input?.folder === 'string' && input.folder.trim() ? input.folder.trim() : current.get(sessionId);
+        const rawPath = input?.projectPath ?? input?.path;
+        if (typeof rawPath !== 'string' || !rawPath.trim()) fail('projectPath is required');
+        const target = resolveWorkspacePath(scope.cwd, rawPath, { folder, label: 'projectPath' });
+        if (!isProjectJsonPath(target.relative)) fail(`projectPath must be a .json file: ${target.relative}`);
+        const currentProject = await readOptionalJsonFile(target.absolute);
+        if (!currentProject || typeof currentProject !== 'object') {
+          fail(`Project file not found or invalid JSON: ${target.relative}`, 'file_not_found', 404);
+        }
+        const accepted = acceptCandidateForSelectedShot({
+          project: currentProject,
+          selection: input?.selection,
+          candidate: input?.candidate,
+          compatibility: input?.compatibility,
+        });
+        if (!accepted.ok) return accepted;
+        const sanitizedNext = sanitizeProjectDataForRevision(accepted.project);
+        await writeFileAtomic(target.absolute, `${JSON.stringify(sanitizedNext, null, 2)}\n`);
+        const entityId = videoFileEntityId(target.relative);
+        const aliasEntityIds = folder ? [videoFolderEntityId(folder)].filter(Boolean) : [];
+        const beforePayload = await buildVideoProjectRevisionPayload({
+          project: currentProject,
+          projectPath: target.relative,
+          folder,
+          cwd: scope.cwd,
+        });
+        const afterPayload = await buildVideoProjectRevisionPayload({
+          project: sanitizedNext,
+          projectPath: target.relative,
+          folder,
+          cwd: scope.cwd,
+        });
+        const shotId = String(input?.selection?.shotId ?? 'shot');
+        const recorded = entityId
+          ? await recordVideoProjectAiEdit(broker, {
+              entityId,
+              aliasEntityIds,
+              sourceAction: 'project_accept_candidate',
+              summary: typeof input?.summary === 'string' && input.summary.trim()
+                ? input.summary.trim()
+                : `Accepted candidate for ${shotId}`,
+              beforePayload,
+              beforePluginRev: Number.isSafeInteger(currentProject.version) ? currentProject.version : undefined,
+              afterPayload,
+              afterPluginRev: Number.isSafeInteger(sanitizedNext.version) ? sanitizedNext.version : undefined,
+            })
+          : { baseline: null, applied: null };
+        return {
+          ...accepted,
+          project: sanitizedNext,
+          projectPath: target.relative,
+          entityId,
+          externalRefs: afterPayload.externalRefs ?? [],
+          revision: recorded.applied,
+        };
+      }
+      case 'project_undo_partial': {
+        const folder = typeof input?.folder === 'string' && input.folder.trim() ? input.folder.trim() : current.get(sessionId);
+        const rawPath = input?.projectPath ?? input?.path;
+        if (typeof rawPath !== 'string' || !rawPath.trim()) fail('projectPath is required');
+        const target = resolveWorkspacePath(scope.cwd, rawPath, { folder, label: 'projectPath' });
+        if (!isProjectJsonPath(target.relative)) fail(`projectPath must be a .json file: ${target.relative}`);
+        const currentProject = await readOptionalJsonFile(target.absolute);
+        if (!currentProject || typeof currentProject !== 'object') {
+          fail(`Project file not found or invalid JSON: ${target.relative}`, 'file_not_found', 404);
+        }
+        const undone = undoPartialAccept(currentProject, input?.undoRecord);
+        if (!undone.ok) return undone;
+        const sanitizedNext = sanitizeProjectDataForRevision(undone.project);
+        await writeFileAtomic(target.absolute, `${JSON.stringify(sanitizedNext, null, 2)}\n`);
+        const entityId = videoFileEntityId(target.relative);
+        const aliasEntityIds = folder ? [videoFolderEntityId(folder)].filter(Boolean) : [];
+        const afterPayload = await buildVideoProjectRevisionPayload({
+          project: sanitizedNext,
+          projectPath: target.relative,
+          folder,
+          cwd: scope.cwd,
+        });
+        const shotId = String(input?.undoRecord?.shotId ?? 'shot');
+        const revision = entityId
+          ? await recordVideoProjectRevision(broker, {
+              entityId,
+              aliasEntityIds,
+              actor: 'human',
+              summary: `Undid partial accept for ${shotId}`,
+              sourceAction: 'project_undo_partial',
+              pluginRev: Number.isSafeInteger(sanitizedNext.version) ? sanitizedNext.version : undefined,
+              payload: afterPayload,
+            })
+          : null;
+        return {
+          ...undone,
+          project: sanitizedNext,
+          projectPath: target.relative,
+          entityId,
+          externalRefs: afterPayload.externalRefs ?? [],
+          revision,
+        };
       }
       // ── frame actions (the person's panel) ──
       case 'setup': {
@@ -1403,6 +1801,50 @@ export const createRuntime = (ctx, options = {}) => {
         if (!name) fail('Give the film a name');
         const studio = await broker.call('services.ensure', { service: 'studio', folder: `videos/${name}` });
         current.set(sessionId, studio.folder);
+        // Best-effort initial human revision if the film folder already has project.json or film.html on disk
+        if (typeof scope?.cwd === 'string' && scope.cwd.trim()) {
+          const folderRel = studio.folder;
+          const projJsonPath = resolve(scope.cwd, folderRel, 'project.json');
+          const filmHtmlPath = resolve(scope.cwd, folderRel, 'film.html');
+          const existingProj = await readOptionalJsonFile(projJsonPath);
+          const existingFilmHtml = existingProj ? null : await readOptionalTextFile(filmHtmlPath);
+          if (existingProj) {
+            const relProj = `${folderRel}/project.json`;
+            const payload = await buildVideoProjectRevisionPayload({
+              project: existingProj,
+              projectPath: relProj,
+              folder: folderRel,
+              title: name,
+              cwd: scope.cwd,
+            });
+            await recordVideoProjectRevision(broker, {
+              entityId: videoFileEntityId(relProj),
+              aliasEntityIds: [videoFolderEntityId(folderRel)].filter(Boolean),
+              title: name,
+              actor: 'human',
+              summary: `Created ${name}`,
+              sourceAction: 'create',
+              payload,
+            });
+          } else if (existingFilmHtml !== null) {
+            const relHtml = `${folderRel}/film.html`;
+            const payload = await buildVideoProjectRevisionPayload({
+              folder: folderRel,
+              title: name,
+              files: { [relHtml]: existingFilmHtml },
+              cwd: scope.cwd,
+            });
+            await recordVideoProjectRevision(broker, {
+              entityId: videoFolderEntityId(folderRel),
+              aliasEntityIds: [videoFileEntityId(relHtml)].filter(Boolean),
+              title: name,
+              actor: 'human',
+              summary: `Created ${name}`,
+              sourceAction: 'create',
+              payload,
+            });
+          }
+        }
         return { open: true, url: studio.url, origin: studio.origin, folder: studio.folder };
       }
       case 'peers': {
