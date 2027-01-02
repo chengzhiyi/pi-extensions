@@ -106,6 +106,7 @@ export interface ExportBlendRequest {
   height?: number;
   overwrite?: boolean;
   reportOutput?: string;
+  maxChunkBytes?: number;
   workspacePath?: string | null;
   waitMs?: number;
 }
@@ -206,6 +207,28 @@ export interface BlenderRenderPayload {
 
 const DEFAULT_BLENDER_HELP =
   'macOS: brew install --cask blender · Linux: install Blender 4.2+ via package manager or blender.org · Windows: winget install BlenderFoundation.Blender';
+
+/**
+ * Parses the latest `PI3D_EXPORT_REPORT <json>` marker emitted by `blender-bridge.py` so callers
+ * always see runtime missing-asset audits and packed-image counts rather than stale pre-flight estimates.
+ */
+export function parseBridgeExportReport(output: string): BlendExportCompatibilityReport | undefined {
+  const lines = String(output || '').split(/\r?\n/);
+  let latest: BlendExportCompatibilityReport | undefined;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('PI3D_EXPORT_REPORT ')) continue;
+    try {
+      const parsed = JSON.parse(trimmed.slice('PI3D_EXPORT_REPORT '.length)) as BlendExportCompatibilityReport;
+      if (parsed && parsed.schema === 'pi3d-blend-export-report/v1') {
+        latest = parsed;
+      }
+    } catch {
+      // ignore malformed report line
+    }
+  }
+  return latest;
+}
 
 /**
  * Evaluate exact deterministic `.pi3d` timeline/constraint/acting/clip states for each requested
@@ -399,6 +422,7 @@ export class BlenderHostedBackend implements RenderBackend {
   }
 
   private mapJobView(view: HostJobViewResponse): OfflineRenderJobView {
+    const runtimeExportReport = view.command === 'export_blend' ? parseBridgeExportReport(view.output) : undefined;
     return {
       jobId: view.jobId,
       backend: this.id,
@@ -411,6 +435,7 @@ export class BlenderHostedBackend implements RenderBackend {
       output: view.output,
       ...(view.images ? { images: view.images } : {}),
       ...(view.files ? { files: view.files } : {}),
+      ...(runtimeExportReport ? { exportReport: runtimeExportReport } : {}),
     };
   }
 
@@ -434,6 +459,15 @@ export class BlenderHostedBackend implements RenderBackend {
     const device = req.device ?? req.scene.render?.device ?? 'auto';
     const transparent = req.scene.background === 'transparent';
 
+    let simCachePath: string | undefined;
+    if (req.scene.simulations && req.scene.simulations.length > 0) {
+      const fps = Math.max(1, Math.min(120, Math.round(req.scene.timeline.fps || 24)));
+      const neededFrames = Math.max(1, Math.round(time * fps) + 1);
+      const resolvedSims = resolveSceneSimulations(req.scene, fps, neededFrames);
+      simCachePath = `scenes/_sim_cache/combined_${resolvedSims.combinedDigest.slice(0, 16)}.json`;
+      await this.deps.io.saveJson(simCachePath, resolvedSims.doc, null, this.deps.guard ?? (() => {}));
+    }
+
     const view = (await this.deps.broker.call('jobs.start', {
       command: 'render_frame',
       folder: '.',
@@ -449,6 +483,7 @@ export class BlenderHostedBackend implements RenderBackend {
         device,
         transparent,
         showSafeZone: Boolean(req.showSafeZone),
+        ...(simCachePath ? { simCache: simCachePath } : {}),
         ...(sceneBaseDir && sceneBaseDir !== '.' ? { sceneBaseDir } : {}),
       },
       waitMs: req.waitMs ?? 0,
@@ -623,10 +658,11 @@ export class BlenderHostedBackend implements RenderBackend {
         },
         waitMs: req.waitMs ?? 15_000,
       })) as HostJobViewResponse;
-      return { ...this.mapJobView(view), exportReport };
+      const mapped = this.mapJobView(view);
+      return { ...mapped, exportReport: mapped.exportReport ?? exportReport };
     }
 
-    // P1 Animation baking: use static scene + delta-compressed chunk so 192+ frame scenes stay strictly <= 4 MiB
+    // P1 Animation baking: use static scene + delta-compressed chunk(s) so every JSON stays strictly <= 4 MiB
     const range: FrameRange = req.frameRange ?? {
       firstFrame: 0,
       endExclusive: Math.max(1, Math.round((req.scene.timeline.duration || 4) * fps)),
@@ -660,23 +696,34 @@ export class BlenderHostedBackend implements RenderBackend {
       simulationCacheDigest: simDigest,
     });
 
-    const gen = iterateSequenceChunks({
+    const chunkLimitBytes = Math.min(req.maxChunkBytes ?? MAX_CHUNK_JSON_BYTES, MAX_CHUNK_JSON_BYTES);
+    const bakeId = randomUUID().slice(0, 8);
+    const chunkPaths: string[] = [];
+    for (const item of iterateSequenceChunks({
       scene: req.scene,
       frameRange: range,
       fps,
       sourceStartSec,
       renderKey,
       staticSceneSha256: staticBuilt.sha256,
-      targetChunkBytes: MAX_CHUNK_JSON_BYTES,
-      maxChunkBytes: MAX_CHUNK_JSON_BYTES,
+      targetChunkBytes: chunkLimitBytes,
+      maxChunkBytes: chunkLimitBytes,
       maxFramesPerChunk: range.endExclusive - range.firstFrame,
-    });
-    const first = gen.next();
-    if (first.done || !first.value) {
+    })) {
+      if (chunkPaths.length >= 64) {
+        throw new Scene3DError(
+          `export_blend animation exceeds maximum 64 chunks for frameRange [${range.firstFrame}, ${range.endExclusive}); split into shorter frameRange exports.`,
+          400,
+          'export_too_many_chunks',
+        );
+      }
+      const chunkPath = `scenes/_pi3d_render_chunk_bake_${bakeId}_${item.chunk.chunkIndex}.json`;
+      await this.deps.io.saveJson(chunkPath, item.chunk, null, this.deps.guard ?? (() => {}));
+      chunkPaths.push(chunkPath);
+    }
+    if (chunkPaths.length === 0) {
       throw new Scene3DError('Failed to build animation bake chunk for export_blend', 500, 'export_chunk_failed');
     }
-    const chunkPath = `scenes/_pi3d_render_chunk_bake_${randomUUID().slice(0, 8)}.json`;
-    await this.deps.io.saveJson(chunkPath, first.value.chunk, null, this.deps.guard ?? (() => {}));
 
     const exportReport = analyzeBlendExportCompatibility(req.scene, {
       bakedAnimation: true,
@@ -691,7 +738,7 @@ export class BlenderHostedBackend implements RenderBackend {
       folder: '.',
       args: {
         scene: staticScenePath,
-        chunk: chunkPath,
+        ...(chunkPaths.length === 1 ? { chunk: chunkPaths[0] } : { chunks: chunkPaths }),
         ...(simCachePath ? { simCache: simCachePath } : {}),
         output: req.outputPath,
         reportOutput,
@@ -708,7 +755,8 @@ export class BlenderHostedBackend implements RenderBackend {
       },
       waitMs: req.waitMs ?? 25_000,
     })) as HostJobViewResponse;
-    return { ...this.mapJobView(view), exportReport };
+    const mapped = this.mapJobView(view);
+    return { ...mapped, exportReport: mapped.exportReport ?? exportReport };
   }
 
   async startForgeCharacterJob(req: ForgeCharacterRequest): Promise<OfflineRenderJobView> {

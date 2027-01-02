@@ -827,6 +827,7 @@ export class Stage3DEngine {
   private readonly lightMap = new Map<string, { light: THREE.Light; spec: Scene3DLight }>();
   private readonly helpersGroup = new THREE.Group();
   private readonly objectMap = new Map<string, THREE.Object3D>();
+  private instanceGroupMeshes: Array<{ groupId: string; partitionId?: string; visible: boolean; mesh: THREE.InstancedMesh }> = [];
   private readonly glbRuntimes = new Map<string, GlbRuntime>();
   private readonly displaySurfaces = new Map<string, DisplaySurfaceRuntime>();
   private readonly crossingClipPlanes = new Map<string, THREE.Plane>();
@@ -1873,6 +1874,7 @@ export class Stage3DEngine {
       this.crossingClipPlanes.clear();
       this.clearGroup(this.contentGroup);
       this.objectMap.clear();
+      this.instanceGroupMeshes = [];
       for (const rt of this.glbRuntimes.values()) {
         rt.mixer?.stopAllAction();
       }
@@ -1905,12 +1907,8 @@ export class Stage3DEngine {
 
       // Mount declarative shared-mesh instanceGroups via THREE.InstancedMesh (P1/T10)
       if (doc.instanceGroups && doc.instanceGroups.length > 0) {
-        const partVis = evaluatePartitionVisibility(doc.partitions, doc.camera.position);
-        const culledParts = new Set(partVis.culledPartitionIds);
         const dummy = new THREE.Object3D();
         for (const groupSpec of doc.instanceGroups) {
-          if (groupSpec.visible === false) continue;
-          if (groupSpec.partitionId && culledParts.has(groupSpec.partitionId)) continue;
           const expanded = expandInstanceGroup(groupSpec);
           if (expanded.length === 0) continue;
           const byProto = new Map<number, typeof expanded>();
@@ -1935,10 +1933,15 @@ export class Stage3DEngine {
               locked: false,
             };
             const geo = buildGeometry(proxySpec);
+            const opacity = proto.material?.opacity ?? 1;
             const mat = new THREE.MeshStandardMaterial({
               color: proto.material?.color ?? '#94a3b8',
               roughness: proto.material?.roughness ?? 0.65,
               metalness: proto.material?.metalness ?? 0.1,
+              ...(proto.material?.emissive ? { emissive: proto.material.emissive } : {}),
+              ...(proto.material?.emissiveIntensity !== undefined ? { emissiveIntensity: proto.material.emissiveIntensity } : {}),
+              opacity,
+              transparent: opacity < 1,
             });
             const imesh = new THREE.InstancedMesh(geo, mat, list.length);
             imesh.castShadow = true;
@@ -1955,9 +1958,16 @@ export class Stage3DEngine {
             }
             imesh.instanceMatrix.needsUpdate = true;
             this.contentGroup.add(imesh);
+            this.instanceGroupMeshes.push({
+              groupId: groupSpec.id,
+              partitionId: groupSpec.partitionId,
+              visible: groupSpec.visible !== false,
+              mesh: imesh,
+            });
           }
         }
       }
+      this.updateInstanceGroupPartitions(doc);
     } else {
       for (const objSpec of doc.objects) {
         const node = this.objectMap.get(objSpec.id);
@@ -2902,6 +2912,22 @@ export class Stage3DEngine {
         this.camera.up.set(0, 1, 0);
         this.orbit.update();
       }
+    }
+    this.updateInstanceGroupPartitions(doc);
+  }
+
+  private updateInstanceGroupPartitions(doc: Scene3DDocument) {
+    if (this.instanceGroupMeshes.length === 0) return;
+    const camPos: [number, number, number] = [
+      this.camera.position.x,
+      this.camera.position.y,
+      this.camera.position.z,
+    ];
+    const partVis = evaluatePartitionVisibility(doc.partitions, camPos);
+    const culledParts = new Set(partVis.culledPartitionIds);
+    for (const entry of this.instanceGroupMeshes) {
+      const culled = Boolean(entry.partitionId && culledParts.has(entry.partitionId));
+      entry.mesh.visible = entry.visible && !culled;
     }
   }
 

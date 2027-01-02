@@ -81,7 +81,7 @@ def parse_cli_args() -> argparse.Namespace:
     p.add_argument("--pack-resources", default="1")
     p.add_argument("--cleanup-scene", default="0")
     p.add_argument("--scene-base-dir", default="")
-    p.add_argument("--chunk", default="")
+    p.add_argument("--chunk", action="append", default=[])
     p.add_argument("--output-mode", choices=["mp4", "frames"], default="mp4")
     p.add_argument("--first-frame", type=int, default=-1)
     p.add_argument("--end-exclusive", type=int, default=-1)
@@ -1935,9 +1935,10 @@ def create_primitive_mesh(obj_id: str, obj_type: str, geom: dict) -> bpy.types.M
         bmesh.ops.create_uvsphere(bm, u_segments=segs, v_segments=max(6, segs // 2), radius=r)
         # create_uvsphere aligns poles along Z; rotate so poles align along Three.js Y before B transform
         bmesh.ops.rotate(bm, verts=bm.verts[:], matrix=Matrix.Rotation(math.radians(-90.0), 3, 'X'))
-    elif obj_type == "icosahedron":
+    elif obj_type in ("icosahedron", "icosphere"):
         r = float(geom.get("radius", 0.5))
-        bmesh.ops.create_icosphere(bm, subdivisions=2, radius=r)
+        subdiv = int(clamp(geom.get("segments", 2), 1, 4))
+        bmesh.ops.create_icosphere(bm, subdivisions=subdiv, radius=r)
     elif obj_type == "cylinder":
         rt = float(geom.get("radiusTop", geom.get("radius", 0.5)))
         rb = float(geom.get("radiusBottom", geom.get("radius", 0.5)))
@@ -2080,7 +2081,7 @@ def create_primitive_mesh(obj_id: str, obj_type: str, geom: dict) -> bpy.types.M
     bm.free()
 
     # Smooth shading on curved primitives
-    if obj_type in ("sphere", "cylinder", "cone", "capsule", "torus", "lathe", "tube", "roundedBox", "mascot"):
+    if obj_type in ("sphere", "icosphere", "cylinder", "cone", "capsule", "torus", "lathe", "tube", "roundedBox", "mascot"):
         mesh.polygons.foreach_set("use_smooth", [True] * len(mesh.polygons))
 
     transform_mesh_three_to_blender(mesh)
@@ -2931,12 +2932,36 @@ def apply_evaluated_frame(
         glb_action_targets,
     )
 
-    # 3. GLB sub-node transform offsets
+    # 3. GLB sub-node & pose-bone transform offsets
+    active_clip_oids = {str(e.get("objectId") or "") for e in (eval_entry.get("glbClips") or []) if isinstance(e, dict)}
+    if frame.get("subNodes"):
+        for oid, children in glb_children_map.items():
+            if oid in active_clip_oids:
+                continue
+            for imp in children:
+                if imp.type == 'ARMATURE' and imp.pose:
+                    for pb in imp.pose.bones:
+                        pb.location = Vector((0.0, 0.0, 0.0))
+                        pb.rotation_mode = 'XYZ'
+                        pb.rotation_euler = Euler((0.0, 0.0, 0.0), 'XYZ')
+                        pb.scale = Vector((1.0, 1.0, 1.0))
     for key, tf in (frame.get("subNodes") or {}).items():
         if "::" not in key:
             continue
         oid, sub_name = key.split("::", 1)
         for imp in glb_children_map.get(oid, []):
+            if imp.type == 'ARMATURE' and imp.pose and sub_name in imp.pose.bones:
+                pbone = imp.pose.bones[sub_name]
+                rot = tf.get("rotation") or [0.0, 0.0, 0.0]
+                pos_off = three_vec_to_blender(tf.get("position") or [0.0, 0.0, 0.0])
+                scl = tf.get("scale") or [1.0, 1.0, 1.0]
+                pbone.rotation_mode = 'XYZ'
+                delta_eul = Euler((float(rot[0]), -float(rot[2]), float(rot[1])), 'XYZ')
+                base_eul = pbone.matrix_basis.to_euler('XYZ')
+                pbone.location = pbone.location + pos_off
+                pbone.rotation_euler = Euler((base_eul.x + delta_eul.x, base_eul.y + delta_eul.y, base_eul.z + delta_eul.z), 'XYZ')
+                pbone.scale = Vector((pbone.scale.x * float(scl[0]), pbone.scale.y * float(scl[2]), pbone.scale.z * float(scl[1])))
+                continue
             if imp.name != sub_name and strip_blender_dup_suffix(imp.name) != sub_name:
                 continue
             rest = glb_subnode_rest.get(f"{oid}::{imp.name}") or glb_subnode_rest.get(key)
@@ -3228,8 +3253,10 @@ def expand_instance_group_py(group_spec: dict) -> list[dict]:
     sc = group_spec.get("scatter")
     if isinstance(sc, dict):
         mode = str(sc.get("mode") or "grid")
-        count = max(1, min(50000, int(sc.get("count") or 16)))
-        rng = Mulberry32(int(sc.get("seed") or 42))
+        raw_count = sc.get("count")
+        count = max(1, min(50000, int(raw_count) if raw_count is not None else 16))
+        raw_seed = sc.get("seed")
+        rng = Mulberry32(int(raw_seed) if raw_seed is not None else 42)
         rot_range = sc.get("rotationRange") or {}
         rot_min = rot_range.get("min") or [0.0, 0.0, 0.0]
         rot_max = rot_range.get("max") or [0.0, 0.0, 0.0]
@@ -3238,7 +3265,8 @@ def expand_instance_group_py(group_spec: dict) -> list[dict]:
         scale_hi = float(scale_range[1]) if len(scale_range) > 1 else scale_lo
         jitter = sc.get("jitterPosition") or [0.0, 0.0, 0.0]
         align_y = sc.get("alignY")
-        min_spacing = float(sc.get("minSpacing") or 0.0)
+        raw_min_spacing = sc.get("minSpacing")
+        min_spacing = float(raw_min_spacing) if raw_min_spacing is not None else 0.0
         min_spacing_sq = min_spacing * min_spacing if min_spacing > 0 else 0.0
         accepted_xz: list[tuple[float, float]] = []
 
@@ -3401,6 +3429,39 @@ def _create_instance_on_points_gn(name: str, proto_obj: bpy.types.Object) -> bpy
     return ng
 
 
+def _create_collection_instance_on_points_gn(name: str, proto_col: bpy.types.Collection) -> bpy.types.NodeTree:
+    """Package-reviewed Geometry Nodes template instancing a shared GLB prototype collection on point-cloud vertices."""
+    ng = bpy.data.node_groups.new(name=name, type='GeometryNodeTree')
+    ng.interface.new_socket(name="Geometry", in_out='INPUT', socket_type='NodeSocketGeometry')
+    ng.interface.new_socket(name="Geometry", in_out='OUTPUT', socket_type='NodeSocketGeometry')
+
+    n_in = ng.nodes.new("NodeGroupInput")
+    n_out = ng.nodes.new("NodeGroupOutput")
+    n_info = ng.nodes.new("GeometryNodeCollectionInfo")
+    n_info.inputs["Collection"].default_value = proto_col
+    if "Separate Children" in n_info.inputs:
+        n_info.inputs["Separate Children"].default_value = False
+    if "Reset Children" in n_info.inputs:
+        n_info.inputs["Reset Children"].default_value = False
+
+    n_rot = ng.nodes.new("GeometryNodeInputNamedAttribute")
+    n_rot.data_type = 'FLOAT_VECTOR'
+    n_rot.inputs["Name"].default_value = "pi3d_rot"
+
+    n_scl = ng.nodes.new("GeometryNodeInputNamedAttribute")
+    n_scl.data_type = 'FLOAT_VECTOR'
+    n_scl.inputs["Name"].default_value = "pi3d_scale"
+
+    n_iop = ng.nodes.new("GeometryNodeInstanceOnPoints")
+    ng.links.new(n_in.outputs["Geometry"], n_iop.inputs["Points"])
+    out_sock = n_info.outputs.get("Instances") or n_info.outputs.get("Geometry") or n_info.outputs[0]
+    ng.links.new(out_sock, n_iop.inputs["Instance"])
+    ng.links.new(n_rot.outputs["Attribute"], n_iop.inputs["Rotation"])
+    ng.links.new(n_scl.outputs["Attribute"], n_iop.inputs["Scale"])
+    ng.links.new(n_iop.outputs["Instances"], n_out.inputs["Geometry"])
+    return ng
+
+
 def _update_point_cloud_mesh(
     mesh: bpy.types.Mesh,
     coords: list[tuple[float, float, float]],
@@ -3454,11 +3515,13 @@ def build_instance_groups_runtime(
 
         for p_idx, proto in enumerate(protos):
             pid = str(proto.get("id") or f"proto-{p_idx}")
-            lods = proto.get("lods") or []
+            raw_lods = [t for t in (proto.get("lods") or []) if isinstance(t, dict)]
+            lods = sorted(raw_lods, key=lambda t: float(t.get("minScreenFraction") or 0.0), reverse=True)
             tier_specs = lods if lods else [{}]
+            raw_br = proto.get("boundingRadius")
             proto_meta.append({
                 "id": pid,
-                "boundingRadius": float(proto.get("boundingRadius", 0.75)),
+                "boundingRadius": float(raw_br) if raw_br is not None else 0.75,
                 "lods": lods,
                 "tierCount": len(tier_specs),
             })
@@ -3468,31 +3531,51 @@ def build_instance_groups_runtime(
                 pgeom = tier.get("geometry") if isinstance(tier.get("geometry"), dict) else (proto.get("geometry") or {})
                 pmat = tier.get("material") if isinstance(tier.get("material"), dict) else proto.get("material")
 
-                mesh = create_primitive_mesh(f"{gid}_{pid}_lod{t_idx}_mesh", ptype, pgeom)
-                mat = build_pbr_material(
-                    f"{gid}_{pid}_lod{t_idx}_mat",
-                    pmat,
-                    workspace_root,
-                    scene_base_dir,
-                    temp_dir,
-                )
-                mesh.materials.append(mat)
-                proto_obj = bpy.data.objects.new(name=f"Proto_{gid}_{pid}_lod{t_idx}", object_data=mesh)
-                proto_col.objects.link(proto_obj)
-                runtime["uniquePrototypeMeshes"] += 1
+                gn_tree = None
+                if ptype == "glb":
+                    asset_ref = pgeom.get("assetPath")
+                    glb_path = resolve_jailed_path(workspace_root, asset_ref, scene_base_dir) if asset_ref else None
+                    if glb_path is not None:
+                        before_objs = set(bpy.data.objects)
+                        before_meshes = set(bpy.data.meshes)
+                        bpy.ops.import_scene.gltf(filepath=str(glb_path))
+                        imported = [o for o in bpy.data.objects if o not in before_objs]
+                        new_meshes = [m for m in bpy.data.meshes if m not in before_meshes]
+                        glb_col = bpy.data.collections.new(f"ProtoCol_{gid}_{pid}_lod{t_idx}")
+                        for imp in imported:
+                            for col in list(imp.users_collection):
+                                col.objects.unlink(imp)
+                            glb_col.objects.link(imp)
+                        runtime["uniquePrototypeMeshes"] += max(1, len(new_meshes))
+                        gn_tree = _create_collection_instance_on_points_gn(f"GN_{gid}_{pid}_lod{t_idx}", glb_col)
+
+                if gn_tree is None:
+                    mesh = create_primitive_mesh(f"{gid}_{pid}_lod{t_idx}_mesh", ptype, pgeom)
+                    mat = build_pbr_material(
+                        f"{gid}_{pid}_lod{t_idx}_mat",
+                        pmat,
+                        workspace_root,
+                        scene_base_dir,
+                        temp_dir,
+                    )
+                    mesh.materials.append(mat)
+                    proto_obj = bpy.data.objects.new(name=f"Proto_{gid}_{pid}_lod{t_idx}", object_data=mesh)
+                    proto_col.objects.link(proto_obj)
+                    runtime["uniquePrototypeMeshes"] += 1
+                    gn_tree = _create_instance_on_points_gn(f"GN_{gid}_{pid}_lod{t_idx}", proto_obj)
 
                 pc_mesh = bpy.data.meshes.new(name=f"PC_{gid}_{pid}_lod{t_idx}")
                 pc_obj = bpy.data.objects.new(name=f"Inst_{gid}_{pid}_lod{t_idx}", object_data=pc_mesh)
                 bpy.context.collection.objects.link(pc_obj)
-                gn_tree = _create_instance_on_points_gn(f"GN_{gid}_{pid}_lod{t_idx}", proto_obj)
                 mod = pc_obj.modifiers.new(name="Pi3DInstanceOnPoints", type='NODES')
                 mod.node_group = gn_tree
                 buckets[(p_idx, t_idx)] = pc_obj
 
+        raw_hyst = grp.get("lodHysteresis")
         runtime["groups"].append({
             "id": gid,
             "partitionId": grp.get("partitionId"),
-            "lodHysteresis": float(grp.get("lodHysteresis", 0.015)),
+            "lodHysteresis": float(raw_hyst) if raw_hyst is not None else 0.015,
             "expanded": expanded,
             "protoMeta": proto_meta,
             "buckets": buckets,
@@ -3692,8 +3775,10 @@ def apply_simulation_frame(
                     continue
                 bend = body.get("bendRotation") or [0.0, 0.0, 0.0]
                 sway = body.get("swayOffset") or [0.0, 0.0, 0.0]
-                delta_m = three_trs_to_blender_matrix(sway, bend, [1.0, 1.0, 1.0])
-                bobj.matrix_basis = bobj.matrix_basis @ delta_m
+                loc, quat, scl = bobj.matrix_basis.decompose()
+                delta_loc = three_vec_to_blender(sway)
+                delta_quat = three_trs_to_blender_matrix([0.0, 0.0, 0.0], bend, [1.0, 1.0, 1.0]).to_quaternion()
+                bobj.matrix_basis = Matrix.LocRotScale(loc + delta_loc, delta_quat @ quat, scl)
             for gid, bends in (fr.get("windInstances") or {}).items():
                 wind_instances[gid] = bends
         elif kind == "fountain":
@@ -3781,6 +3866,80 @@ def _audit_blend_export_compatibility(
                 "reason": f'Track "{tid}" ({prop}) was not baked because bakeAnimation=false.',
                 "handling": "unsupported_omitted",
             })
+
+    for ct in (scene_doc.get("timeline") or {}).get("clipTracks") or []:
+        if not baked_animation:
+            unsupported_items.append({
+                "category": "track",
+                "id": str(ct.get("id") or "clipTrack"),
+                "reason": f'GLB clipTrack "{ct.get("clip")}" on "{ct.get("objectId")}" was not baked because bakeAnimation=false.',
+                "handling": "unsupported_omitted",
+            })
+
+    if not baked_animation:
+        for obj in scene_doc.get("objects") or []:
+            ga = obj.get("glbAnimation")
+            if obj.get("type") == "glb" and isinstance(ga, dict) and ga.get("clip") and ga.get("enabled") is not False:
+                unsupported_items.append({
+                    "category": "track",
+                    "id": f'{obj.get("id")}.glbAnimation',
+                    "reason": f'GLB embedded animation "{ga.get("clip")}" on "{obj.get("id")}" was not baked because bakeAnimation=false.',
+                    "handling": "unsupported_omitted",
+                })
+
+    inst_group_ids = {str(g.get("id") or "") for g in (scene_doc.get("instanceGroups") or []) if isinstance(g, dict)}
+    for sim in scene_doc.get("simulations") or []:
+        if not isinstance(sim, dict):
+            continue
+        sid = str(sim.get("id") or "sim")
+        skind = str(sim.get("kind") or "")
+        if skind == "fountain":
+            unsupported_items.append({
+                "category": "simulation",
+                "id": sid,
+                "reason": (
+                    "Fountain droplet point-cloud simulation is exported as static last-frame geometry in .blend rather than an animated point cache."
+                    if baked_animation
+                    else "Fountain droplet simulation is exported as a single-frame snapshot (bakeAnimation=false)."
+                ),
+                "handling": "partial",
+            })
+        elif skind == "wind":
+            targets = [str(t) for t in (sim.get("targetIds") or [])]
+            if not baked_animation:
+                unsupported_items.append({
+                    "category": "simulation",
+                    "id": sid,
+                    "reason": "Wind simulation is only evaluated at snapshot time (bakeAnimation=false).",
+                    "handling": "unsupported_omitted",
+                })
+            elif any(t in inst_group_ids for t in targets):
+                unsupported_items.append({
+                    "category": "simulation",
+                    "id": sid,
+                    "reason": "Wind sway on instanceGroups is applied to static point-cloud attributes rather than animated per-instance F-curves in .blend.",
+                    "handling": "partial",
+                })
+        elif skind == "water" and not baked_animation:
+            unsupported_items.append({
+                "category": "simulation",
+                "id": sid,
+                "reason": "Water surface simulation is only evaluated at snapshot time (bakeAnimation=false).",
+                "handling": "unsupported_omitted",
+            })
+
+    if baked_animation:
+        for grp in scene_doc.get("instanceGroups") or []:
+            if not isinstance(grp, dict):
+                continue
+            has_multi_lod = any(len(p.get("lods") or []) > 1 for p in (grp.get("prototypes") or []) if isinstance(p, dict))
+            if has_multi_lod or grp.get("partitionId"):
+                unsupported_items.append({
+                    "category": "object",
+                    "id": str(grp.get("id") or "inst-group"),
+                    "reason": "Dynamic per-frame LOD tier / partition switching on instanceGroups is frozen to the final baked frame in static Geometry Nodes point clouds.",
+                    "handling": "partial",
+                })
 
     for c in scene_doc.get("constraints") or []:
         cid = str(c.get("id") or "constraint")
@@ -3896,17 +4055,42 @@ def bake_animation_to_blend(
     inst_runtime: dict,
     sim_runtime: dict,
 ) -> None:
+    """Two-pass GLB-safe animation baker.
+
+    Pass 1 evaluates every frame (including GLB NLA clips, sub-node offsets, morphs, and simulations)
+    into memory WITHOUT writing keyframes yet so `configure_glb_nla_clips` calling `scene.frame_set(1)`
+    can never clobber previously inserted F-curves.
+    Pass 2 strips temporary NLA strips on GLB children and writes clean editable F-curves with Euler
+    continuity across `[first_frame, first_frame + len(frames_to_bake))`.
+    """
     scene = bpy.context.scene
     scene.render.fps = max(1, min(120, int(fps)))
     scene.render.fps_base = 1.0
     scene.frame_start = first_frame
     scene.frame_end = first_frame + max(0, len(frames_to_bake) - 1)
-    prev_eulers: dict[str, Euler] = {}
-
     total = len(frames_to_bake)
+
+    # Identify GLB child objects that may be animated via clips, subNodes, or shape keys
+    glb_animated_objs: list[bpy.types.Object] = []
+    glb_armatures: list[bpy.types.Object] = []
+    glb_shape_meshes: list[bpy.types.Object] = []
+    seen_glb_ids: set[int] = set()
+    for oid, children in glb_children_map.items():
+        for imp in children:
+            pid = id(imp)
+            if pid in seen_glb_ids:
+                continue
+            seen_glb_ids.add(pid)
+            if imp.type == 'ARMATURE' and imp.pose:
+                glb_armatures.append(imp)
+            glb_animated_objs.append(imp)
+            if imp.type == 'MESH' and imp.data and getattr(imp.data, "shape_keys", None):
+                glb_shape_meshes.append(imp)
+
+    # Pass 1: Sample evaluated state per frame cleanly
+    sampled_frames: list[dict] = []
     for idx, entry in enumerate(frames_to_bake):
         frame_num = first_frame + idx
-        scene.frame_set(frame_num)
         apply_evaluated_frame(
             entry,
             scene_doc,
@@ -3927,70 +4111,148 @@ def bake_animation_to_blend(
                 float(cam_state.get("fov", 42.0)),
                 wind_inst,
             )
+        bpy.context.view_layer.update()
 
+        obj_samples: dict[str, tuple[Matrix, bool, bool, list[tuple[object, float]]]] = {}
         for oid, bobj in obj_map.items():
-            _set_decomposed_trs_and_keyframe(bobj, bobj.matrix_basis, frame_num, prev_eulers, f"obj:{oid}", True)
+            opacities: list[tuple[object, float]] = []
             if bobj.type == 'MESH' and bobj.data and getattr(bobj.data, "materials", None):
                 for mat in bobj.data.materials:
                     if mat and mat.node_tree:
                         mul_node = mat.node_tree.nodes.get("Pi3DOpacityMul")
                         if mul_node is not None and len(mul_node.inputs) > 1:
-                            mul_node.inputs[1].keyframe_insert(data_path="default_value", frame=frame_num)
+                            opacities.append((mul_node.inputs[1], float(mul_node.inputs[1].default_value)))
+            obj_samples[oid] = (bobj.matrix_basis.copy(), bool(bobj.hide_render), bool(bobj.hide_viewport), opacities)
 
-        _set_decomposed_trs_and_keyframe(cam_obj, cam_obj.matrix_world, frame_num, prev_eulers, "camera", False)
+        cam_sample = (
+            cam_obj.matrix_world.copy(),
+            float(cam_obj.data.lens),
+            bool(cam_obj.data.dof.use_dof),
+            float(cam_obj.data.dof.focus_distance),
+            float(cam_obj.data.dof.aperture_fstop),
+        )
+        light_samples = {lid: float(lobj.data.energy) for lid, (lobj, _, _) in light_map.items()}
+
+        bone_samples: dict[int, dict[str, tuple[Vector, object, Vector]]] = {}
+        for arm in glb_armatures:
+            bmap: dict[str, tuple[Vector, object, Vector]] = {}
+            for pbone in arm.pose.bones:
+                loc, quat, scl = pbone.matrix_basis.decompose()
+                bmap[pbone.name] = (loc.copy(), quat.copy(), scl.copy())
+            bone_samples[id(arm)] = bmap
+
+        glb_obj_samples: dict[int, tuple[Vector, object, Vector]] = {}
+        for imp in glb_animated_objs:
+            loc, quat, scl = imp.matrix_basis.decompose()
+            glb_obj_samples[id(imp)] = (loc.copy(), quat.copy(), scl.copy())
+
+        shape_samples: dict[int, dict[str, float]] = {}
+        for smesh in glb_shape_meshes:
+            kblocks = smesh.data.shape_keys.key_blocks
+            shape_samples[id(smesh)] = {
+                kb.name: float(kb.value) for kb in kblocks if kb.name != "Basis"
+            }
+
+        sampled_frames.append({
+            "frame_num": frame_num,
+            "objects": obj_samples,
+            "camera": cam_sample,
+            "lights": light_samples,
+            "bones": bone_samples,
+            "glb_objs": glb_obj_samples,
+            "shapes": shape_samples,
+        })
+
+        if total > 0 and (idx == 0 or idx == total - 1 or (idx + 1) % max(1, total // 10) == 0):
+            pct = int(round(((idx + 1) / total) * 40))
+            log_progress(f"export_blend sampling frame {idx + 1}/{total} ({pct}%)")
+
+    # Pass 2: Strip temporary NLA clips on GLB children so baked F-curves have clean ownership
+    for imp in glb_animated_objs:
+        if imp.animation_data is not None:
+            imp.animation_data.action = None
+            imp.animation_data.use_nla = False
+            for track in list(imp.animation_data.nla_tracks):
+                imp.animation_data.nla_tracks.remove(track)
+
+    prev_eulers: dict[str, Euler] = {}
+    for idx, snap in enumerate(sampled_frames):
+        frame_num = snap["frame_num"]
+        scene.frame_set(frame_num)
+
+        for oid, bobj in obj_map.items():
+            mat_b, hide_r, hide_v, opacities = snap["objects"][oid]
+            bobj.hide_render = hide_r
+            bobj.hide_viewport = hide_v
+            _set_decomposed_trs_and_keyframe(bobj, mat_b, frame_num, prev_eulers, f"obj:{oid}", True)
+            for sock, val in opacities:
+                sock.default_value = val
+                sock.keyframe_insert(data_path="default_value", frame=frame_num)
+
+        cam_m, cam_lens, cam_use_dof, cam_focus, cam_fstop = snap["camera"]
+        _set_decomposed_trs_and_keyframe(cam_obj, cam_m, frame_num, prev_eulers, "camera", False)
+        cam_obj.data.lens = cam_lens
         cam_obj.data.keyframe_insert(data_path="lens", frame=frame_num)
+        cam_obj.data.dof.use_dof = cam_use_dof
         cam_obj.data.keyframe_insert(data_path="dof.use_dof", frame=frame_num)
-        if cam_obj.data.dof.use_dof:
+        if cam_use_dof:
+            cam_obj.data.dof.focus_distance = cam_focus
+            cam_obj.data.dof.aperture_fstop = cam_fstop
             cam_obj.data.keyframe_insert(data_path="dof.focus_distance", frame=frame_num)
             cam_obj.data.keyframe_insert(data_path="dof.aperture_fstop", frame=frame_num)
 
         for lid, (lobj, _, _) in light_map.items():
+            lobj.data.energy = snap["lights"][lid]
             lobj.data.keyframe_insert(data_path="energy", frame=frame_num)
 
-        frame_data = entry.get("frame") or {}
-        sub_nodes = frame_data.get("subNodes") or {}
-        for key, tf in sub_nodes.items():
-            if "::" not in key:
-                continue
-            oid, sub_name = key.split("::", 1)
-            for imp in glb_children_map.get(oid, []):
-                if imp.type == 'ARMATURE' and imp.pose and sub_name in imp.pose.bones:
-                    pbone = imp.pose.bones[sub_name]
-                    rot = tf.get("rotation") or [0.0, 0.0, 0.0]
-                    pbone.rotation_mode = 'XYZ'
-                    eul = Euler((float(rot[0]), -float(rot[2]), float(rot[1])), 'XYZ')
-                    ekey = f"bone:{oid}:{sub_name}"
-                    if ekey in prev_eulers:
-                        eul.make_compatible(prev_eulers[ekey])
-                    prev_eulers[ekey] = eul.copy()
-                    pbone.rotation_euler = eul
-                    pbone.keyframe_insert(data_path="rotation_euler", frame=frame_num)
-                elif imp.name == sub_name or strip_blender_dup_suffix(imp.name) == sub_name:
-                    imp.keyframe_insert(data_path="location", frame=frame_num)
-                    imp.keyframe_insert(data_path="rotation_euler", frame=frame_num)
-                    imp.keyframe_insert(data_path="scale", frame=frame_num)
-
-        morphs = frame_data.get("morphWeights") or {}
-        if morphs:
-            for key in morphs.keys():
-                if "::" not in key:
+        for arm in glb_armatures:
+            bmap = snap["bones"].get(id(arm)) or {}
+            for bname, (loc, quat, scl) in bmap.items():
+                pbone = arm.pose.bones.get(bname)
+                if pbone is None:
                     continue
-                oid, rest_key = key.split("::", 1)
-                mesh_filter, morph_name = (rest_key.split("#", 1) if "#" in rest_key else (None, rest_key))
-                for imp in glb_children_map.get(oid, []):
-                    if imp.type != 'MESH' or not imp.data.shape_keys:
-                        continue
-                    if mesh_filter and imp.name != mesh_filter and strip_blender_dup_suffix(imp.name) != mesh_filter:
-                        continue
-                    kb = imp.data.shape_keys.key_blocks.get(morph_name)
-                    if kb is not None:
-                        kb.keyframe_insert(data_path="value", frame=frame_num)
+                pbone.rotation_mode = 'XYZ'
+                eul = quat.to_euler('XYZ')
+                ekey = f"bone:{id(arm)}:{bname}"
+                if ekey in prev_eulers:
+                    eul.make_compatible(prev_eulers[ekey])
+                prev_eulers[ekey] = eul.copy()
+                pbone.location = loc
+                pbone.rotation_euler = eul
+                pbone.scale = scl
+                pbone.keyframe_insert(data_path="location", frame=frame_num)
+                pbone.keyframe_insert(data_path="rotation_euler", frame=frame_num)
+                pbone.keyframe_insert(data_path="scale", frame=frame_num)
+
+        for imp in glb_animated_objs:
+            loc, quat, scl = snap["glb_objs"][id(imp)]
+            imp.rotation_mode = 'XYZ'
+            eul = quat.to_euler('XYZ')
+            ekey = f"glbobj:{id(imp)}"
+            if ekey in prev_eulers:
+                eul.make_compatible(prev_eulers[ekey])
+            prev_eulers[ekey] = eul.copy()
+            imp.location = loc
+            imp.rotation_euler = eul
+            imp.scale = scl
+            imp.keyframe_insert(data_path="location", frame=frame_num)
+            imp.keyframe_insert(data_path="rotation_euler", frame=frame_num)
+            imp.keyframe_insert(data_path="scale", frame=frame_num)
+
+        for smesh in glb_shape_meshes:
+            smap = snap["shapes"].get(id(smesh)) or {}
+            for kname, kval in smap.items():
+                kb = smesh.data.shape_keys.key_blocks.get(kname)
+                if kb is not None:
+                    kb.value = kval
+                    kb.keyframe_insert(data_path="value", frame=frame_num)
 
         if total > 0 and (idx == 0 or idx == total - 1 or (idx + 1) % max(1, total // 10) == 0):
-            pct = int(round(((idx + 1) / total) * 80))
+            pct = 40 + int(round(((idx + 1) / total) * 40))
             log_progress(f"export_blend baking frame {idx + 1}/{total} ({pct}%)")
 
     scene.frame_set(first_frame)
+    bpy.context.view_layer.update()
 
 
 def main() -> int:
@@ -4011,16 +4273,21 @@ def main() -> int:
         evaluated_frames = []
 
     chunk_doc = None
-    if args.chunk:
-        chunk_path = resolve_jailed_path(workspace_root, args.chunk)
-        if chunk_path is None:
-            print(f"Chunk file not found inside workspace: {args.chunk}", file=sys.stderr, flush=True)
-            return 2
-        chunk_doc = json.loads(chunk_path.read_text(encoding="utf-8"))
-        if not isinstance(chunk_doc, dict) or chunk_doc.get("schema") != "pi3d-blender-chunk/v1":
-            print(f"Invalid chunk schema in {args.chunk}", file=sys.stderr, flush=True)
-            return 2
-        evaluated_frames = expand_chunk_frames(chunk_doc)
+    chunk_args = [c for c in (args.chunk or []) if isinstance(c, str) and c]
+    if chunk_args:
+        evaluated_frames = []
+        for c_arg in chunk_args:
+            chunk_path = resolve_jailed_path(workspace_root, c_arg)
+            if chunk_path is None:
+                print(f"Chunk file not found inside workspace: {c_arg}", file=sys.stderr, flush=True)
+                return 2
+            c_doc = json.loads(chunk_path.read_text(encoding="utf-8"))
+            if not isinstance(c_doc, dict) or c_doc.get("schema") != "pi3d-blender-chunk/v1":
+                print(f"Invalid chunk schema in {c_arg}", file=sys.stderr, flush=True)
+                return 2
+            if chunk_doc is None:
+                chunk_doc = c_doc
+            evaluated_frames.extend(expand_chunk_frames(c_doc))
 
     sim_cache_doc = None
     if args.sim_cache:
@@ -4126,10 +4393,10 @@ def main() -> int:
 
             log_progress("export_blend packing (85%)")
             missing_assets: list[str] = []
-            # Verify referenced external textures/HDRI/GLB exist on disk
-            for obj_spec in scene_doc.get("objects") or []:
-                g = obj_spec.get("geometry") or {}
-                m = obj_spec.get("material") or {}
+            # Verify referenced external textures/HDRI/GLB exist on disk (objects + instanceGroups prototypes)
+            def _check_asset_refs(g: dict | None, m: dict | None) -> None:
+                g = g or {}
+                m = m or {}
                 for ref in (
                     g.get("assetPath"),
                     g.get("imageSrc"),
@@ -4144,6 +4411,14 @@ def main() -> int:
                     if isinstance(ref, str) and ref.strip() and not ref.strip().startswith("data:"):
                         if resolve_jailed_path(workspace_root, ref, scene_base_dir) is None:
                             missing_assets.append(ref.strip())
+
+            for obj_spec in scene_doc.get("objects") or []:
+                _check_asset_refs(obj_spec.get("geometry"), obj_spec.get("material"))
+            for grp_spec in scene_doc.get("instanceGroups") or []:
+                for proto in (grp_spec.get("prototypes") or []):
+                    _check_asset_refs(proto.get("geometry"), proto.get("material"))
+                    for tier in (proto.get("lods") or []):
+                        _check_asset_refs(tier.get("geometry"), tier.get("material"))
             hdr_ref = (scene_doc.get("environment") or {}).get("hdrPath")
             if isinstance(hdr_ref, str) and hdr_ref.strip():
                 if resolve_jailed_path(workspace_root, hdr_ref, scene_base_dir) is None:
@@ -4207,7 +4482,8 @@ def main() -> int:
                 glb_action_targets,
                 light_map,
             )
-            frame_idx_approx = int(round(args.time * max(1, int(args.fps))))
+            scene_fps = max(1, int(round(float((scene_doc.get("timeline") or {}).get("fps") or args.fps or 24))))
+            frame_idx_approx = int(round(args.time * scene_fps))
             wind_inst, sim_digests = apply_simulation_frame(sim_runtime, frame_idx_approx, scene_doc, obj_map)
             cam_state = (entry.get("frame") or {}).get("camera") or scene_doc.get("camera") or {}
             if inst_runtime.get("groups"):
