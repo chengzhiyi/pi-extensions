@@ -1084,6 +1084,22 @@ test('T10: deterministic instancing (5 prototypes x 1000 instances), partition c
   assert.deepEqual(vis.activePartitionIds, ['near-court']);
   assert.deepEqual(vis.culledPartitionIds, ['far-hill']);
 
+  // Partition boundary parity: maxDistance=0 is interior-only (active inside AABB, culled outside), negative sanitizes to unset
+  const edgePartsScene = normalizeScene({
+    partitions: [
+      { id: 'interior-only', bounds: { min: [-2, -2, -2], max: [2, 2, 2] }, maxDistance: 0 },
+      { id: 'neg-sanitized', bounds: { min: [50, 0, 50], max: [52, 2, 52] }, maxDistance: -5 },
+    ],
+  });
+  assert.equal(edgePartsScene.partitions?.[0]?.maxDistance, 0);
+  assert.equal(edgePartsScene.partitions?.[1]?.maxDistance, undefined);
+  const visOutside = evaluatePartitionVisibility(edgePartsScene.partitions, [0, 0, 5]);
+  assert.deepEqual(visOutside.activePartitionIds, ['neg-sanitized']);
+  assert.deepEqual(visOutside.culledPartitionIds, ['interior-only']);
+  const visInside = evaluatePartitionVisibility(edgePartsScene.partitions, [0, 0, 0]);
+  assert.deepEqual(visInside.activePartitionIds, ['interior-only', 'neg-sanitized']);
+  assert.deepEqual(visInside.culledPartitionIds, []);
+
   // LOD hysteresis prevents rapid oscillation across 0.12 boundary
   const lods = protos[0]!.lods!;
   const nearFrac = computeProjectedScreenFraction([0, 0, 0], 1.1, [0, 0, 10], 45);

@@ -1975,14 +1975,19 @@ export class Stage3DEngine {
             const geo = buildGeometry(proxySpec);
             const matSpec = proto.material ?? {};
             const opacity = matSpec.opacity ?? 1;
-            const isTransparent = opacity < 1 || (matSpec.transmission ?? 0) > 0;
+            const transmission = matSpec.transmission ?? 0;
+            const clearcoat = matSpec.clearcoat ?? 0;
+            const sheen = matSpec.sheen ?? 0;
+            const isTransparent = opacity < 1 || transmission > 0;
             const depthWrite = typeof matSpec.depthWrite === 'boolean' ? matSpec.depthWrite : !isTransparent;
-            const mat = new THREE.MeshStandardMaterial({
+            const needsPhysical = transmission > 0 || clearcoat > 0 || sheen > 0;
+            const sharedMatParams = {
               color: matSpec.color ?? '#94a3b8',
               roughness: matSpec.roughness ?? 0.65,
               metalness: matSpec.metalness ?? 0.1,
               ...(matSpec.emissive ? { emissive: matSpec.emissive } : {}),
               ...(matSpec.emissiveIntensity !== undefined ? { emissiveIntensity: matSpec.emissiveIntensity } : {}),
+              envMapIntensity: matSpec.envMapIntensity ?? 1,
               opacity,
               transparent: isTransparent,
               depthWrite,
@@ -1990,7 +1995,20 @@ export class Stage3DEngine {
               blending: matSpec.blending === 'additive' ? THREE.AdditiveBlending : THREE.NormalBlending,
               wireframe: Boolean(matSpec.wireframe),
               side: proxySpec.type === 'plane' || proxySpec.type === 'ring' ? THREE.DoubleSide : THREE.FrontSide,
-            });
+            };
+            const mat = needsPhysical
+              ? new THREE.MeshPhysicalMaterial({
+                  ...sharedMatParams,
+                  clearcoat,
+                  clearcoatRoughness: matSpec.clearcoatRoughness ?? 0.1,
+                  sheen,
+                  sheenRoughness: matSpec.sheenRoughness ?? 1,
+                  sheenColor: new THREE.Color(matSpec.sheenColor ?? '#ffffff'),
+                  transmission,
+                  ior: matSpec.ior ?? 1.5,
+                  thickness: matSpec.thickness ?? 0,
+                })
+              : new THREE.MeshStandardMaterial(sharedMatParams);
             const imesh = new THREE.InstancedMesh(geo, mat, list.length);
             imesh.castShadow = proxySpec.type !== 'plane' && proxySpec.type !== 'ring';
             imesh.receiveShadow = true;

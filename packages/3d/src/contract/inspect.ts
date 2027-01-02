@@ -605,6 +605,21 @@ export function scanTransparentDepthWriteHazards(doc: Scene3DDocument): Transpar
       });
     }
   }
+  for (const group of doc.instanceGroups ?? []) {
+    for (const proto of group.prototypes) {
+      const opacity = proto.material?.opacity ?? 1;
+      const isTransparent = opacity < 1 || (proto.material?.transmission ?? 0) > 0;
+      if (isTransparent && proto.material?.depthWrite === true) {
+        hazards.push({
+          id: `${group.id}::${proto.id}`,
+          ...(group.name ? { name: `${group.name} (${proto.id})` } : {}),
+          opacity,
+          depthWrite: true,
+          recommendation: 'Remove `depthWrite: true` (or set `depthWrite: false`) on transparent instanceGroup prototype materials to prevent depth-cutout artifacts.',
+        });
+      }
+    }
+  }
   return hazards;
 }
 

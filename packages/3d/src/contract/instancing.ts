@@ -322,7 +322,7 @@ export function normalizePartition(raw: unknown, index: number): Scene3DPartitio
     id: normId(raw.id, `partition-${index + 1}`),
     ...(typeof raw.name === 'string' && raw.name.trim() ? { name: raw.name.trim().slice(0, 80) } : {}),
     bounds: { min, max },
-    ...(typeof raw.maxDistance === 'number' && Number.isFinite(raw.maxDistance) && raw.maxDistance > 0
+    ...(typeof raw.maxDistance === 'number' && Number.isFinite(raw.maxDistance) && raw.maxDistance >= 0
       ? { maxDistance: raw.maxDistance }
       : {}),
     enabled: raw.enabled !== false,
@@ -520,7 +520,7 @@ export function evaluatePartitionVisibility(
       culledPartitionIds.push(part.id);
       continue;
     }
-    if (typeof part.maxDistance === 'number' && dist > part.maxDistance) {
+    if (typeof part.maxDistance === 'number' && Number.isFinite(part.maxDistance) && part.maxDistance >= 0 && dist > part.maxDistance) {
       culledPartitionIds.push(part.id);
     } else {
       activePartitionIds.push(part.id);
