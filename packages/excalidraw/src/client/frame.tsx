@@ -1,9 +1,9 @@
 import { createRoot } from "react-dom/client";
-import { installHostedFrameErrorReporting, parseHostedFileContentId, type HostedViewMount, type HostedViewContribution } from "@chengzhiyi/pi-web-protocol";
+import { HOSTED_FRAME_REVISION_CHANGED, installHostedFrameErrorReporting, parseHostedFileContentId, type HostedViewMount, type HostedViewContribution } from "@chengzhiyi/pi-web-protocol";
 import { DiagramEditor, DiagramFileEditor, DiagramWorkspace, clearDownloads } from "./DiagramPanel.tsx";
 import { setGenericDownload } from "./download.ts";
 import { DiagramToolView } from "./DiagramPreview.tsx";
-import { disposeModels, flushDiagramModels, modelStatus } from "./model.ts";
+import { disposeModels, flushDiagramModels, forceReloadDiagramModels, modelStatus } from "./model.ts";
 import { connect, disconnect, hostCall } from "./rpc.ts";
 import type { ToolViewProps } from "./ui.tsx";
 import "./frame.css";
@@ -79,6 +79,12 @@ async function handle(method: string, input: any) {
       mount = {...mount, ...(input?.theme ? {theme: input.theme} : {}), ...(input?.locale ? {locale: input.locale} : {}), ...(typeof input?.visible === "boolean" ? {visible: input.visible} : {})};
       render(); return null;
     case "flush": return flush();
+    case HOSTED_FRAME_REVISION_CHANGED:
+      if (!mount) throw new Error("Not initialized");
+      if (input?.forceReload !== false) {
+        await forceReloadDiagramModels(mount.sessionId, typeof input?.entityId === "string" ? input.entityId : undefined);
+      }
+      return { reloaded: true };
     case "freeze": await flush(); frozen = true; render(); return {mount, undoClearedOnReopen: true};
     case "restore":
       if (!mount || input?.mount?.sessionId !== mount.sessionId) throw new Error("Snapshot scope mismatch");

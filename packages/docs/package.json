@@ -47,7 +47,8 @@
       "workspace",
       "workspace.assets",
       "panels",
-      "messages"
+      "messages",
+      "revisions"
     ],
     "display": {
       "name": "Docs",

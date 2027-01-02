@@ -76,6 +76,17 @@ export class DiagramModel {
     const diskChanged = !!draft.externalDiskHash && draft.externalDiskHash !== this.dismissedDiskHash;
     this.set({ draft, scene: draft.scene, unsynced: false, error: "", recovered: null, unavailable: false, diskChanged });
   }
+  /** Authoritative reload triggered by host revisionChanged (restore/undo/agent edit): cancels pending debounce saves first. */
+  async forceReloadFromHost() {
+    clearTimeout(this.timer);
+    localStorage.removeItem(backupKey(this.sessionId, this.id));
+    await this.serial(async () => {
+      const draft = await diagramAction<DiagramDraft>(this.sessionId, "get", { id: this.id, checkDisk: true });
+      this.version++; this.fingerprint = JSON.stringify(draft.scene);
+      const diskChanged = !!draft.externalDiskHash && draft.externalDiskHash !== this.dismissedDiskHash;
+      this.set({ draft, scene: draft.scene, unsynced: false, error: "", recovered: null, unavailable: false, diskChanged, autoApplyFailedId: null });
+    });
+  }
   async reloadFromDisk() {
     clearTimeout(this.timer);
     return this.serial(async () => {
@@ -174,6 +185,16 @@ export class DiagramModel {
 /** Flush live hand edits before sending. Unavailable drafts retain their backup for explicit recovery. */
 export async function flushDiagramModels(sessionId: string) {
   await Promise.all([...models.values()].filter(m => m.sessionId === sessionId && m.getSnapshot().unsynced && !m.getSnapshot().unavailable).map(m => m.flush()));
+}
+export async function forceReloadDiagramModels(sessionId: string, entityId?: string) {
+  const filePath = entityId && entityId.startsWith("file:") ? entityId.slice("file:".length) : null;
+  const matched = [...models.values()].filter(m => {
+    if (m.sessionId !== sessionId) return false;
+    if (!entityId) return true;
+    if (m.id === entityId) return true;
+    return filePath !== null && m.getSnapshot().draft?.path === filePath;
+  });
+  await Promise.all(matched.map(m => m.forceReloadFromHost()));
 }
 const models = new Map<string, DiagramModel>();
 export function modelStatus() { return {dirty: [...models.values()].some(m => m.getSnapshot().unsynced), busy: [...models.values()].some(m => m.getSnapshot().busy)}; }

@@ -130,6 +130,7 @@ export const HOSTED_CAPABILITIES = Object.freeze({
   binaryFiles: "workspace.binary",
   workspaceAssets: "workspace.assets",
   workflowJobs: "workflow.jobs",
+  revisions: "revisions",
 } as const);
 export type HostedToolTier = "core" | "extended";
 export interface HostedToolDescriptor {
@@ -209,6 +210,9 @@ export interface HostedBroker {
   call(method: "voice.synthesize", input: import("./voice.js").HostedVoiceSynthesizeInput): Promise<import("./voice.js").HostedVoiceSynthesizeResult>;
   call(method: "voice.transcribe", input: import("./voice.js").HostedVoiceTranscribeInput): Promise<import("./voice.js").HostedVoiceTranscribeResult>;
   call(method: "session.activity", input?: import("./voice.js").HostedSessionActivityQuery): Promise<import("./voice.js").HostedSessionActivityResult>;
+  call(method: "revisions.record", input: import("./revisions.js").RevisionRecordInput): Promise<import("./revisions.js").RevisionRecordResult>;
+  call(method: "revisions.list", input: import("./revisions.js").RevisionListInput): Promise<import("./revisions.js").RevisionListResult>;
+  call(method: "revisions.get", input: import("./revisions.js").RevisionGetInput): Promise<import("./revisions.js").RevisionSnapshot | null>;
 }
 /** Capability `jobs`: run a command of the host's reviewed toolchain for this plugin, in a folder of the invocation's
  *  workspace. The plugin names the command and gives typed `args`; the host builds the arguments. */
@@ -691,3 +695,4 @@ export function installHostedFrameErrorReporting(
 export * from "./production-links.js";
 export * from "./workflow-assets.js";
 export * from "./voice.js";
+export * from "./revisions.js";

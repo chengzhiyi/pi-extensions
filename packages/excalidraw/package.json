@@ -41,7 +41,8 @@
       "workspace.assets",
       "legacy",
       "panels",
-      "messages"
+      "messages",
+      "revisions"
     ],
     "display": {
       "name": "Excalidraw",

@@ -126,9 +126,10 @@ test('full collaborative workflow: create -> outline/section read -> comment -> 
   const commentId = (commented.comment as { id: string }).id;
   assert.ok(commentId.startsWith('cmt-'));
 
-  // 5. Agent proposes a patch via doc_patch — MUST queue a suggestion, NOT overwrite markdown!
+  // 5. Agent proposes a patch via doc_patch(mode: 'suggest') — MUST queue a suggestion, NOT overwrite markdown!
   const patched = await invoke('tool', 'patch', {
     docId,
+    mode: 'suggest',
     baseRev: 2,
     summary: 'Clarify CSP details per comment',
     ops: [
@@ -398,6 +399,7 @@ test('accepting a suggestion linked to a commentId automatically resolves that o
 
   const patched = await invoke('tool', 'patch', {
     docId,
+    mode: 'suggest',
     ops: [{ op: 'replace', target: 'Old wording here.', content: 'Sharp new wording.', commentId }],
   });
   const suggestionId = (patched.suggestionIds as string[])[0]!;
@@ -472,4 +474,129 @@ test('openFromWorkspace ignores # comments inside fenced code blocks and refresh
   });
   const reopened = await invoke('action', 'open', { path: 'docs/setup.md' });
   assert.equal((reopened.doc as { title: string }).title, 'Real Setup Guide');
+});
+
+test('unified revisions: direct doc_patch applies live, records host revisions, restores cleanly with disk sync, and isolates sibling docs', async () => {
+  const revisions = new Map<string, Array<Record<string, unknown>>>();
+  const stateStore = new Map<string, { revision: number; schema: number; value: unknown }>();
+  const workspaceFiles = new Map<string, { path: string; text: string; hash: string }>();
+
+  const broker = {
+    async call(method: string, input?: unknown) {
+      const arg = (input ?? {}) as Record<string, unknown>;
+      if (method === 'state.read') {
+        const rec = stateStore.get(String(arg.key));
+        return rec ? structuredClone(rec) : null;
+      }
+      if (method === 'state.compareAndSwap') {
+        const key = String(arg.key);
+        const cur = stateStore.get(key);
+        const expected = Number(arg.expectedRevision);
+        if ((cur?.revision ?? 0) !== expected) throw Object.assign(new Error('CAS conflict'), { status: 409 });
+        const next = { revision: expected + 1, schema: Number(arg.schema ?? 1), value: structuredClone(arg.value) };
+        stateStore.set(key, next);
+        return structuredClone(next);
+      }
+      if (method === 'workspace.read') {
+        const file = workspaceFiles.get(String(arg.path));
+        return file ? { content: file.text, text: file.text, hash: file.hash } : null;
+      }
+      if (method === 'workspace.commit') {
+        const path = String(arg.path);
+        const text = String(arg.text);
+        const hash = createHash('sha256').update(Buffer.from(text, 'utf8')).digest('hex');
+        workspaceFiles.set(path, { path, text, hash });
+        return { hash };
+      }
+      if (method === 'revisions.record') {
+        const key = `${String(arg.scope ?? 'workspace')}:${String(arg.entityId)}`;
+        const list = revisions.get(key) ?? [];
+        const payloadJson = JSON.stringify(arg.payload);
+        const digest = createHash('sha256').update(payloadJson).digest('hex');
+        const head = list[list.length - 1];
+        if (head && head.sha256 === digest && arg.actor !== 'revert') {
+          return { meta: structuredClone(head), deduplicated: true };
+        }
+        const seq = list.length + 1;
+        const meta = {
+          revId: `rev_${seq}`,
+          seq,
+          entityId: arg.entityId,
+          scope: arg.scope ?? 'workspace',
+          title: arg.title,
+          actor: arg.actor,
+          summary: arg.summary,
+          format: (arg.payload as { format: string }).format,
+          encoding: (arg.payload as { encoding: string }).encoding,
+          sha256: digest,
+          bytes: payloadJson.length,
+          createdAt: Date.now(),
+          payload: structuredClone(arg.payload),
+        };
+        list.push(meta);
+        revisions.set(key, list);
+        return { meta: structuredClone(meta), deduplicated: false };
+      }
+      if (method === 'revisions.get') {
+        const key = `${String(arg.scope ?? 'workspace')}:${String(arg.entityId)}`;
+        const list = revisions.get(key) ?? [];
+        const found = list.find((item) => item.revId === arg.revId);
+        return found ? structuredClone(found) : null;
+      }
+      throw Object.assign(new Error(`Unsupported: ${method}`), { code: 'method_denied' });
+    },
+  } as HostedBroker;
+
+  const runtime = await createRuntime({ pluginId: '@chengzhiyi/pi-docs', version: '0.1.2', generation: 1, broker });
+  let reqSeq = 0;
+  const invoke = (kind: 'tool' | 'action', action: string, input: Record<string, unknown> = {}) =>
+    runtime.invoke({
+      requestId: `rev-req-${++reqSeq}`,
+      generation: 1,
+      scope: { cwd: '/tmp/ws', workspaceId: 'ws-1', sessionId: 'sess-1' },
+      kind,
+      action,
+      input,
+    }) as Promise<Record<string, unknown>>;
+
+  const docA = await invoke('action', 'create', { title: 'Spec A', markdown: '# Spec A\n\nOriginal A.' });
+  const docIdA = String((docA.doc as { docId: string }).docId);
+  const docB = await invoke('action', 'create', { title: 'Spec B', markdown: '# Spec B\n\nOriginal B.' });
+  const docIdB = String((docB.doc as { docId: string }).docId);
+
+  // Bind Doc A to disk
+  await invoke('action', 'save', { docId: docIdA, path: 'docs/spec-a.md' });
+
+  // Direct AI patch (default mode) applies immediately without requiring Accept
+  const patched = await invoke('tool', 'patch', {
+    docId: docIdA,
+    summary: 'Expand Spec A',
+    ops: [{ op: 'replace', target: 'Original A.', content: 'AI Updated A.' }],
+  });
+  assert.equal(patched.status, 'applied');
+  assert.equal(patched.applied, true);
+
+  const afterPatch = await invoke('action', 'get', { docId: docIdA });
+  assert.match(String((afterPatch.doc as { markdown: string }).markdown), /AI Updated A\./);
+
+  const listA = revisions.get(`workspace:${docIdA}`) ?? [];
+  assert.ok(listA.length >= 2);
+  const preAiRev = listA[listA.length - 2]!;
+  assert.equal(listA[listA.length - 1]!.actor, 'agent');
+
+  // Restore Doc A to pre-AI revision via standard revision_restore action
+  const restored = await invoke('action', 'revision_restore', {
+    entityId: docIdA,
+    targetRevId: String(preAiRev.revId),
+  });
+  assert.equal(restored.restoredToRevId, preAiRev.revId);
+  assert.equal(restored.diskSync, 'synced');
+
+  // Verify Doc A reverted cleanly (both state and disk) AND Doc B remained untouched
+  const docAAfter = await invoke('action', 'get', { docId: docIdA });
+  assert.match(String((docAAfter.doc as { markdown: string }).markdown), /Original A\./);
+  assert.match(workspaceFiles.get('docs/spec-a.md')!.text, /Original A\./);
+
+  const docBAfter = await invoke('action', 'get', { docId: docIdB });
+  assert.match(String((docBAfter.doc as { markdown: string }).markdown), /Original B\./);
 });

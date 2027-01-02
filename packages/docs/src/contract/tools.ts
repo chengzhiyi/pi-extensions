@@ -95,12 +95,12 @@ export function docTools(): HostedToolDescriptor[] {
     },
     {
       name: 'doc_patch',
-      label: 'Propose document revisions',
+      label: 'Edit or propose document revisions',
       tier: 'core',
-      summary: 'Propose anchored edits as reviewable red/green suggestions without overwriting edits.',
+      summary: 'Apply anchored edits directly to a document (auto-versioned with 1-click undo) or queue suggestions.',
       keywords: ['docs', 'edit', 'patch', 'suggestion', '改文档', '文档'],
       description:
-        'Propose targeted edits to a collaborative document using exact text anchors or sectionId. Changes are queued as Feishu-style red/green Suggestions for the human to Accept or Reject — never silently overwriting human edits.',
+        'Apply targeted edits to a collaborative document using exact text anchors or sectionId. By default (mode="direct"), edits apply immediately and are recorded in unified version history so the user can undo or restore any revision in one click. Pass mode="suggest" when explicit red/green review suggestions are requested.',
       action: 'patch',
       readonly: false,
       parameters: {
@@ -110,6 +110,11 @@ export function docTools(): HostedToolDescriptor[] {
           docId: {
             type: 'string',
             description: 'Target document ID.',
+          },
+          mode: {
+            type: 'string',
+            enum: ['direct', 'suggest'],
+            description: 'Edit mode: "direct" (default) applies immediately with unified undo; "suggest" queues red/green review suggestions.',
           },
           baseRev: {
             type: 'integer',
