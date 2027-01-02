@@ -42,6 +42,29 @@ export interface HostedRecoveryDeclaration {
   draftExtension?: string;
 }
 
+export type HostedPrerequisiteHelp =
+  | string
+  | {
+      darwin?: string;
+      linux?: string;
+      win32?: string;
+    };
+
+export interface HostedPrerequisiteBinary {
+  /** Executable name searched on PATH (no path separators), e.g. `ffmpeg` or `blender`. */
+  name: string;
+  /** When true, missing binary is reported as a warning instead of a hard failure. */
+  optional?: boolean;
+  /** Short human-readable explanation of the capability that uses this binary. */
+  reason?: string;
+  /** Platform-specific or generic installation guidance surfaced by host `doctor` checks. */
+  help?: HostedPrerequisiteHelp;
+}
+
+export interface HostedPrerequisitesDeclaration {
+  binaries?: HostedPrerequisiteBinary[];
+}
+
 export type HostedFrontendDeclaration =
   | { mode?: "iframe"; document: string; controller: string }
   | { mode: "declarative" };
@@ -68,6 +91,8 @@ export interface HostedPluginManifest {
   downloads?: HostedDownloadPermissions;
   /** Optional local recovery draft metadata. */
   recovery?: HostedRecoveryDeclaration;
+  /** Optional external system prerequisites inspected generically by host diagnostics (`doctor`). */
+  prerequisites?: HostedPrerequisitesDeclaration;
   /** Per-invocation timeout the plugin asks for (the host's reviewed policy decides). */
   runtime?: { invokeTimeoutMs?: number };
 }
@@ -468,6 +493,32 @@ function isHostedRecovery(value: unknown): boolean {
   return (v.draftPrefix === undefined || (typeof v.draftPrefix === "string" && /^[a-z][a-z0-9._:-]{1,63}$/.test(v.draftPrefix)))
     && (v.draftExtension === undefined || (typeof v.draftExtension === "string" && /^\.[a-z0-9]{1,16}$/.test(v.draftExtension)));
 }
+function isHostedPrerequisiteHelp(value: unknown): boolean {
+  if (typeof value === "string") return value.trim().length > 0 && value.length <= 240;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const h = value as Record<string, unknown>;
+  const keys = Object.keys(h);
+  if (keys.length === 0 || keys.some(k => k !== "darwin" && k !== "linux" && k !== "win32")) return false;
+  return keys.every(k => typeof h[k] === "string" && (h[k] as string).trim().length > 0 && (h[k] as string).length <= 240);
+}
+export function isHostedPrerequisites(value: unknown): value is HostedPrerequisitesDeclaration {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const v = value as Record<string, unknown>;
+  if (v.binaries === undefined) return true;
+  if (!Array.isArray(v.binaries) || v.binaries.length > 16) return false;
+  const seen = new Set<string>();
+  for (const item of v.binaries) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return false;
+    const b = item as Record<string, unknown>;
+    if (typeof b.name !== "string" || !/^[A-Za-z0-9._-]{1,64}$/.test(b.name) || b.name === "." || b.name === "..") return false;
+    if (seen.has(b.name)) return false;
+    seen.add(b.name);
+    if (b.optional !== undefined && typeof b.optional !== "boolean") return false;
+    if (b.reason !== undefined && (typeof b.reason !== "string" || !b.reason.trim() || b.reason.length > 200)) return false;
+    if (b.help !== undefined && !isHostedPrerequisiteHelp(b.help)) return false;
+  }
+  return true;
+}
 export function isHostedPluginManifest(value: unknown): value is HostedPluginManifest {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const v = value as Partial<HostedPluginManifest>;
@@ -485,6 +536,7 @@ export function isHostedPluginManifest(value: unknown): value is HostedPluginMan
     && (v.workspace === undefined || isHostedWorkspace(v.workspace))
     && (v.downloads === undefined || isHostedDownloads(v.downloads))
     && (v.recovery === undefined || isHostedRecovery(v.recovery))
+    && (v.prerequisites === undefined || isHostedPrerequisites(v.prerequisites))
     && (v.runtime === undefined || !!v.runtime && typeof v.runtime === "object" && !Array.isArray(v.runtime)
       && (v.runtime.invokeTimeoutMs === undefined || Number.isSafeInteger(v.runtime.invokeTimeoutMs) && v.runtime.invokeTimeoutMs > 0));
 }
