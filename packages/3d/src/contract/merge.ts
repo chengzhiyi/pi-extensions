@@ -6,6 +6,12 @@
 import { normalizeActingConfig, normalizeCharacterProfile } from './acting.ts';
 import { normalizeAnimationSpec } from './animation.ts';
 import {
+  normalizeAssetManifestEntry,
+  normalizeInstanceGroup,
+  normalizePartition,
+} from './instancing.ts';
+import { normalizeSimulation } from './simulation.ts';
+import {
   normalizeAmbientMotion,
   normalizeAudioRef,
   normalizeBeat,
@@ -584,6 +590,95 @@ export function applyScenePatch(
     applied.interactions = applied.interactions.filter((it) => !set.has(it.id));
     proposed.interactions = proposed.interactions.filter((it) => !set.has(it.id));
     appliedSummary.push(`removed interactions (${patch.removeInteractionIds.join(', ')})`);
+  }
+
+  if (Array.isArray(patch.upsertInstanceGroups)) {
+    for (let i = 0; i < patch.upsertInstanceGroups.length; i++) {
+      const norm = normalizeInstanceGroup(patch.upsertInstanceGroups[i], (applied.instanceGroups?.length ?? 0) + i);
+      if (!norm) continue;
+      const upsertInto = (target: Scene3DDocument) => {
+        const list = [...(target.instanceGroups ?? [])];
+        const idx = list.findIndex((g) => g.id === norm.id);
+        if (idx >= 0) list[idx] = JSON.parse(JSON.stringify(norm));
+        else list.push(JSON.parse(JSON.stringify(norm)));
+        target.instanceGroups = list;
+      };
+      upsertInto(applied);
+      upsertInto(proposed);
+      appliedSummary.push(`upserted instanceGroup ${norm.id}`);
+    }
+  }
+
+  if (Array.isArray(patch.removeInstanceGroupIds)) {
+    const set = new Set(patch.removeInstanceGroupIds);
+    if (applied.instanceGroups) applied.instanceGroups = applied.instanceGroups.filter((g) => !set.has(g.id));
+    if (proposed.instanceGroups) proposed.instanceGroups = proposed.instanceGroups.filter((g) => !set.has(g.id));
+    appliedSummary.push(`removed instanceGroups (${patch.removeInstanceGroupIds.join(', ')})`);
+  }
+
+  if (Array.isArray(patch.upsertPartitions)) {
+    for (let i = 0; i < patch.upsertPartitions.length; i++) {
+      const norm = normalizePartition(patch.upsertPartitions[i], (applied.partitions?.length ?? 0) + i);
+      if (!norm) continue;
+      const upsertInto = (target: Scene3DDocument) => {
+        const list = [...(target.partitions ?? [])];
+        const idx = list.findIndex((p) => p.id === norm.id);
+        if (idx >= 0) list[idx] = JSON.parse(JSON.stringify(norm));
+        else list.push(JSON.parse(JSON.stringify(norm)));
+        target.partitions = list;
+      };
+      upsertInto(applied);
+      upsertInto(proposed);
+      appliedSummary.push(`upserted partition ${norm.id}`);
+    }
+  }
+
+  if (Array.isArray(patch.removePartitionIds)) {
+    const set = new Set(patch.removePartitionIds);
+    if (applied.partitions) applied.partitions = applied.partitions.filter((p) => !set.has(p.id));
+    if (proposed.partitions) proposed.partitions = proposed.partitions.filter((p) => !set.has(p.id));
+    appliedSummary.push(`removed partitions (${patch.removePartitionIds.join(', ')})`);
+  }
+
+  if (Array.isArray(patch.upsertAssetManifest)) {
+    for (const raw of patch.upsertAssetManifest) {
+      const norm = normalizeAssetManifestEntry(raw, basePath);
+      if (!norm) continue;
+      const upsertInto = (target: Scene3DDocument) => {
+        const list = [...(target.assetManifest ?? [])];
+        const idx = list.findIndex((e) => e.assetPath === norm.assetPath);
+        if (idx >= 0) list[idx] = { ...norm };
+        else list.push({ ...norm });
+        target.assetManifest = list;
+      };
+      upsertInto(applied);
+      upsertInto(proposed);
+      appliedSummary.push(`upserted assetManifest ${norm.assetPath}`);
+    }
+  }
+
+  if (Array.isArray(patch.upsertSimulations)) {
+    for (let i = 0; i < patch.upsertSimulations.length; i++) {
+      const norm = normalizeSimulation(patch.upsertSimulations[i], (applied.simulations?.length ?? 0) + i);
+      if (!norm) continue;
+      const upsertInto = (target: Scene3DDocument) => {
+        const list = [...(target.simulations ?? [])];
+        const idx = list.findIndex((s) => s.id === norm.id);
+        if (idx >= 0) list[idx] = JSON.parse(JSON.stringify(norm));
+        else list.push(JSON.parse(JSON.stringify(norm)));
+        target.simulations = list;
+      };
+      upsertInto(applied);
+      upsertInto(proposed);
+      appliedSummary.push(`upserted simulation ${norm.id}`);
+    }
+  }
+
+  if (Array.isArray(patch.removeSimulationIds)) {
+    const set = new Set(patch.removeSimulationIds);
+    if (applied.simulations) applied.simulations = applied.simulations.filter((s) => !set.has(s.id));
+    if (proposed.simulations) proposed.simulations = proposed.simulations.filter((s) => !set.has(s.id));
+    appliedSummary.push(`removed simulations (${patch.removeSimulationIds.join(', ')})`);
   }
 
   const appliedRes = normalizeSceneWithDiagnostics(applied, { basePath });

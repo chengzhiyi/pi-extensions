@@ -17,6 +17,10 @@ import { Muxer as Mp4Muxer, ArrayBufferTarget as Mp4ArrayBufferTarget } from 'mp
 import { Muxer as WebmMuxer, ArrayBufferTarget as WebmArrayBufferTarget } from 'webm-muxer';
 import { encodeWorkspaceAssetUrl, resolveSceneAssetCandidates } from '../contract/paths.ts';
 import {
+  evaluatePartitionVisibility,
+  expandInstanceGroup,
+} from '../contract/instancing.ts';
+import {
   applyWorldDeltaQuatToLocalEuler,
   computeConstraintWeight,
   getOrComputeSpringTrajectory,
@@ -1834,8 +1838,8 @@ export class Stage3DEngine {
       }
     }
 
-    const structureKey = JSON.stringify(
-      doc.objects.map((o) => ({
+    const structureKey = JSON.stringify({
+      objects: doc.objects.map((o) => ({
         id: o.id,
         type: o.type,
         parentId: o.parentId ?? null,
@@ -1854,7 +1858,9 @@ export class Stage3DEngine {
         castShadow: o.castShadow ?? null,
         receiveShadow: o.receiveShadow ?? null,
       })),
-    );
+      instanceGroups: doc.instanceGroups ?? null,
+      partitions: doc.partitions ?? null,
+    });
     const rebuiltObjects = structureKey !== this.lastStructureKey;
 
     if (rebuiltObjects) {
@@ -1894,6 +1900,62 @@ export class Stage3DEngine {
           this.objectMap.get(objSpec.parentId)!.add(node);
         } else {
           this.contentGroup.add(node);
+        }
+      }
+
+      // Mount declarative shared-mesh instanceGroups via THREE.InstancedMesh (P1/T10)
+      if (doc.instanceGroups && doc.instanceGroups.length > 0) {
+        const partVis = evaluatePartitionVisibility(doc.partitions, doc.camera.position);
+        const culledParts = new Set(partVis.culledPartitionIds);
+        const dummy = new THREE.Object3D();
+        for (const groupSpec of doc.instanceGroups) {
+          if (groupSpec.visible === false) continue;
+          if (groupSpec.partitionId && culledParts.has(groupSpec.partitionId)) continue;
+          const expanded = expandInstanceGroup(groupSpec);
+          if (expanded.length === 0) continue;
+          const byProto = new Map<number, typeof expanded>();
+          for (const rec of expanded) {
+            const list = byProto.get(rec.prototypeIndex) ?? [];
+            list.push(rec);
+            byProto.set(rec.prototypeIndex, list);
+          }
+          for (const [protoIdx, list] of byProto.entries()) {
+            const proto = groupSpec.prototypes[protoIdx];
+            if (!proto || list.length === 0) continue;
+            const proxySpec: Scene3DObject = {
+              id: `${groupSpec.id}__${proto.id}`,
+              name: proto.id,
+              type: proto.type === 'glb' || proto.type === 'group' ? 'box' : proto.type,
+              position: [0, 0, 0],
+              rotation: [0, 0, 0],
+              scale: [1, 1, 1],
+              geometry: proto.geometry,
+              material: proto.material,
+              visible: true,
+              locked: false,
+            };
+            const geo = buildGeometry(proxySpec);
+            const mat = new THREE.MeshStandardMaterial({
+              color: proto.material?.color ?? '#94a3b8',
+              roughness: proto.material?.roughness ?? 0.65,
+              metalness: proto.material?.metalness ?? 0.1,
+            });
+            const imesh = new THREE.InstancedMesh(geo, mat, list.length);
+            imesh.castShadow = true;
+            imesh.receiveShadow = true;
+            imesh.userData.instanceGroupId = groupSpec.id;
+            imesh.userData.prototypeId = proto.id;
+            for (let k = 0; k < list.length; k++) {
+              const rec = list[k]!;
+              dummy.position.set(...rec.position);
+              dummy.rotation.set(...rec.rotation);
+              dummy.scale.set(...rec.scale);
+              dummy.updateMatrix();
+              imesh.setMatrixAt(k, dummy.matrix);
+            }
+            imesh.instanceMatrix.needsUpdate = true;
+            this.contentGroup.add(imesh);
+          }
         }
       }
     } else {

@@ -26,6 +26,11 @@ import {
   type HostedBroker,
 } from '@chengzhiyi/pi-web-protocol';
 import { dirnamePosix } from '../contract/paths.ts';
+import {
+  computeSimulationCacheKey,
+  resolveSceneSimulations,
+  type BakedSimulationEntry,
+} from '../contract/simulation.ts';
 import { Scene3DError, type BlenderDevicePreference, type RenderBackendId, type Scene3DDocument } from '../contract/types.ts';
 import type { SceneWorkspaceIO } from '../runtime/files.ts';
 import type { HostJobViewResponse, OfflineJobState, OfflineRenderJobView } from './backend.ts';
@@ -91,6 +96,9 @@ export interface PersistedParentSequenceJob {
   manifestPath: string;
   staticScenePath: string;
   staticSceneSha256: string;
+  simCachePath?: string;
+  simulationCacheDigest?: string;
+  simulationCacheStatus?: Record<string, { cacheKey: string; cacheDigest: string; status: 'hit' | 'recomputed' }>;
   workspacePath: string | null;
   sceneBaseDir?: string;
   fps: number;
@@ -407,7 +415,41 @@ export class SequenceJobOrchestrator {
     // 1. Validate & build shared static scene (fail-fast if > 4 MiB before starting Blender)
     const staticBuilt = buildStaticScenePayload(options.scene, options.workspacePath ?? null);
 
-    // 2. Compute content-addressed renderKey (covering scene + asset bytes + config)
+    // 1b. Resolve/bake continuous natural-scene simulations with per-simulation content-addressed caching (P1/T11)
+    let simCachePath: string | undefined;
+    let simulationCacheDigest: string | undefined;
+    let simulationCacheStatus: Record<string, { cacheKey: string; cacheDigest: string; status: 'hit' | 'recomputed' }> | undefined;
+    if (options.scene.simulations && options.scene.simulations.length > 0) {
+      const existingPerSim: Record<string, BakedSimulationEntry> = {};
+      if (this.deps.io.readJsonIfExists) {
+        for (const sim of options.scene.simulations) {
+          const key = computeSimulationCacheKey(sim, options.scene, fps, frameRange.endExclusive);
+          const perSimPath = `scenes/_sim_cache/${sim.id}_${key.slice(0, 12)}.json`;
+          try {
+            const loaded = await this.deps.io.readJsonIfExists(perSimPath);
+            const entry = loaded?.data as BakedSimulationEntry | null;
+            if (entry && entry.id === sim.id && entry.cacheKey === key) {
+              existingPerSim[sim.id] = entry;
+            }
+          } catch {
+            // ignore corrupt/missing per-sim cache and recompute cleanly
+          }
+        }
+      }
+      const resolvedSims = resolveSceneSimulations(options.scene, fps, frameRange.endExclusive, existingPerSim);
+      for (const [simId, entry] of Object.entries(resolvedSims.doc.simulations)) {
+        if (resolvedSims.perSimulation[simId]?.status === 'recomputed') {
+          const perSimPath = `scenes/_sim_cache/${simId}_${entry.cacheKey.slice(0, 12)}.json`;
+          await this.deps.io.saveJson(perSimPath, entry, null, this.deps.guard ?? (() => {}));
+        }
+      }
+      simCachePath = `scenes/_sim_cache/combined_${resolvedSims.combinedDigest.slice(0, 16)}.json`;
+      await this.deps.io.saveJson(simCachePath, resolvedSims.doc, null, this.deps.guard ?? (() => {}));
+      simulationCacheDigest = resolvedSims.combinedDigest;
+      simulationCacheStatus = resolvedSims.perSimulation;
+    }
+
+    // 2. Compute content-addressed renderKey (covering scene + asset bytes + simulation cache + config)
     const assetDigests = await this.resolveAssetDigests(
       options.scene,
       options.workspacePath ?? null,
@@ -429,6 +471,7 @@ export class SequenceJobOrchestrator {
       colorSpace: 'srgb',
       viewTransform,
       engineVersion: options.engineVersion ?? null,
+      simulationCacheDigest: simulationCacheDigest ?? null,
     });
 
     // 3. Dry-plan chunks lazily (validates every single frame <= maxChunkBytes before spawning Blender)
@@ -466,6 +509,9 @@ export class SequenceJobOrchestrator {
       manifestPath,
       staticScenePath,
       staticSceneSha256: staticBuilt.sha256,
+      ...(simCachePath ? { simCachePath } : {}),
+      ...(simulationCacheDigest ? { simulationCacheDigest } : {}),
+      ...(simulationCacheStatus ? { simulationCacheStatus } : {}),
       workspacePath: options.workspacePath ?? null,
       ...(sceneBaseDir && sceneBaseDir !== '.' ? { sceneBaseDir } : {}),
       fps,
@@ -537,6 +583,7 @@ export class SequenceJobOrchestrator {
       args: {
         scene: job.staticScenePath,
         chunk: chunkPath,
+        ...(job.simCachePath ? { simCache: job.simCachePath } : {}),
         outputDir: job.outputDir,
         outputMode: 'frames',
         engine: job.engine,
