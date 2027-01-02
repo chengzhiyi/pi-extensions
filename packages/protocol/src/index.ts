@@ -25,6 +25,7 @@ export * from "./production-links.js";
 export * from "./workflow-assets.js";
 export * from "./voice.js";
 export * from "./revisions.js";
+export * from "./frame-sequence.js";
 import type { WebInteraction } from "./interactions.js";
 
 export const WEB_API_VERSION = 1 as const;

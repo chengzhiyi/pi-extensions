@@ -689,17 +689,20 @@ export const TOOLS = [
     description: 'Zero-glue multi-worker headless renderer for @chengzhiyi/pi-3d (.pi3d) scenes or declarative multi-shot .pivideo.json manifests. Supports instant PNG previews (mode="preview") and full hardware-accelerated MP4 renders (mode="render") with SHA-256 per-shot/per-frame caching, crash-safe resume, subtitle burn-in, audio muxing, and optional background execution.',
     parameters: { type: 'object', additionalProperties: false, properties: {
       folder: { type: 'string', description: 'Optional workspace-relative film folder.' },
-      scenePath: { type: 'string', description: 'Workspace-relative .pi3d scene file (or .pivideo.json manifest).' },
+      scenePath: { type: 'string', description: 'Workspace-relative .pi3d scene file (or .pivideo.json manifest). Mutually exclusive with framesManifestPath.' },
+      framesManifestPath: { type: 'string', description: 'Workspace-relative pi-frame-sequence/v1 manifest JSON for direct PNG sequence single-pass encoding without launching Chromium.' },
+      expectedManifestSha256: { type: 'string', description: 'Optional expected 64-char hex SHA-256 of framesManifestPath.' },
       manifestPath: { type: 'string', description: 'Workspace-relative .pivideo.json multi-shot timeline manifest.' },
       shots: {
         type: 'array',
         items: {
           type: 'object',
           additionalProperties: false,
-          required: ['scenePath'],
           properties: {
             shotId: { type: 'string' },
             scenePath: { type: 'string' },
+            framesManifestPath: { type: 'string' },
+            expectedManifestSha256: { type: 'string' },
             startSec: { type: 'number', minimum: 0 },
             endSec: { type: 'number', minimum: 0 },
             cameraId: { type: 'string' },
@@ -1364,6 +1367,9 @@ export const createRuntime = (ctx, options = {}) => {
         if (typeof input?.scenePath === 'string' && input.scenePath.trim()) {
           resolveWorkspacePath(scope.cwd, input.scenePath, { folder, label: 'scenePath' });
         }
+        if (typeof input?.framesManifestPath === 'string' && input.framesManifestPath.trim()) {
+          resolveWorkspacePath(scope.cwd, input.framesManifestPath, { folder, label: 'framesManifestPath' });
+        }
         if (typeof input?.manifestPath === 'string' && input.manifestPath.trim()) {
           resolveWorkspacePath(scope.cwd, input.manifestPath, { folder, label: 'manifestPath' });
         }
@@ -1384,6 +1390,8 @@ export const createRuntime = (ctx, options = {}) => {
           cwd: scope.cwd,
           folder,
           scenePath: input?.scenePath,
+          framesManifestPath: input?.framesManifestPath,
+          expectedManifestSha256: input?.expectedManifestSha256,
           manifestPath: input?.manifestPath,
           shots: input?.shots,
           mode,
@@ -1866,13 +1874,13 @@ export const createRuntime = (ctx, options = {}) => {
         const targetNode = typeof input?.targetNode === 'string' && input.targetNode.trim() ? input.targetNode.trim() : 'local';
         const renderParams = kind === 'scene3d'
           ? pick(input, [
-              'scenePath', 'manifestPath', 'shots', 'shotIds', 'startSec', 'endSec', 'cameraId',
+              'scenePath', 'framesManifestPath', 'expectedManifestSha256', 'manifestPath', 'shots', 'shotIds', 'startSec', 'endSec', 'cameraId',
               'workers', 'resume', 'width', 'height', 'fps', 'audioPath', 'subtitlesPath',
               'outputPath', 'cacheDir', 'qualityPreset', 'supersample', 'crf', 'preferHardware', 'softwareGl',
             ])
           : pick(input, ['range', 'fps', 'workers', 'uhd']);
         if (kind === 'scene3d') {
-          for (const key of ['scenePath', 'manifestPath', 'outputPath', 'audioPath', 'subtitlesPath', 'cacheDir']) {
+          for (const key of ['scenePath', 'framesManifestPath', 'manifestPath', 'outputPath', 'audioPath', 'subtitlesPath', 'cacheDir']) {
             if (typeof renderParams[key] === 'string' && renderParams[key].trim()) {
               resolveWorkspacePath(scope.cwd, renderParams[key], { folder: folderTarget.relative, label: key });
             }

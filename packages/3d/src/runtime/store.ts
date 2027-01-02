@@ -993,30 +993,66 @@ export class Scene3DStore {
       if (!backend.startSequenceJob) {
         throw new Scene3DError(`Backend "${backendId}" does not support headless sequence jobs; choose blender-cycles or blender-eevee.`, 400, 'unsupported_backend');
       }
-      const fps = typeof input.fps === 'number' && Number.isFinite(input.fps)
-        ? Math.max(1, Math.min(120, Math.round(input.fps)))
-        : resolved.scene.timeline.fps || 24;
-      const startTime = typeof input.startTime === 'number' && Number.isFinite(input.startTime) ? Math.max(0, input.startTime) : 0;
-      const endTime = typeof input.endTime === 'number' && Number.isFinite(input.endTime)
-        ? Math.max(startTime, input.endTime)
-        : Math.max(startTime, resolved.scene.timeline.duration || 4);
+      const rawFps = input.fps !== undefined ? Number(input.fps) : (resolved.scene.timeline.fps || 24);
+      if (!Number.isSafeInteger(rawFps) || rawFps < 1 || rawFps > 120) {
+        throw new Scene3DError(`Invalid fps (${String(input.fps)}): must be an integer between 1 and 120`, 400, 'invalid_input');
+      }
+      const fps = rawFps;
+      const hasFrameRange = input.frameRange !== undefined;
+      const hasTimeRange = input.startTime !== undefined || input.endTime !== undefined;
+      if (hasFrameRange && hasTimeRange) {
+        throw new Scene3DError('Cannot specify both frameRange and startTime/endTime', 400, 'invalid_input');
+      }
+      const outputMode = input.outputMode === 'frames' ? 'frames' : input.outputMode === 'mp4' ? 'mp4' : undefined;
+      if (outputMode === 'frames' && typeof input.mp4Output === 'string' && input.mp4Output.trim()) {
+        throw new Scene3DError('mp4Output cannot be set when outputMode is "frames"', 400, 'invalid_input');
+      }
+      let frameRange: { firstFrame: number; endExclusive: number } | undefined;
+      if (hasFrameRange) {
+        const fr = input.frameRange as Record<string, unknown>;
+        if (!fr || typeof fr !== 'object' || Array.isArray(fr)) {
+          throw new Scene3DError('frameRange must be { firstFrame, endExclusive }', 400, 'invalid_input');
+        }
+        const firstFrame = Number(fr.firstFrame);
+        const endExclusive = Number(fr.endExclusive);
+        if (!Number.isSafeInteger(firstFrame) || firstFrame < 0 || !Number.isSafeInteger(endExclusive) || endExclusive <= firstFrame) {
+          throw new Scene3DError(`Invalid frameRange [${String(fr.firstFrame)}, ${String(fr.endExclusive)})`, 400, 'invalid_input');
+        }
+        frameRange = { firstFrame, endExclusive };
+      }
+      const startTime = hasFrameRange
+        ? undefined
+        : typeof input.startTime === 'number' && Number.isFinite(input.startTime)
+          ? Math.max(0, input.startTime)
+          : 0;
+      const endTime = hasFrameRange
+        ? undefined
+        : typeof input.endTime === 'number' && Number.isFinite(input.endTime)
+          ? Math.max(startTime ?? 0, input.endTime)
+          : Math.max(startTime ?? 0, resolved.scene.timeline.duration || 4);
       const slug = resolved.scene.title.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32) || 'stage-3d';
       const stamp = new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 14);
       const outputDir = typeof input.outputDir === 'string' && input.outputDir.trim()
         ? input.outputDir.trim()
         : `scenes/renders/${slug}-${stamp}`;
-      const mp4Output = typeof input.mp4Output === 'string' && input.mp4Output.trim()
-        ? input.mp4Output.trim()
-        : defaultExportPath(resolved.scene.title, 'mp4');
+      const mp4Output = outputMode === 'frames' || hasFrameRange
+        ? undefined
+        : typeof input.mp4Output === 'string' && input.mp4Output.trim()
+          ? input.mp4Output.trim()
+          : defaultExportPath(resolved.scene.title, 'mp4');
       const view = await backend.startSequenceJob({
         scene: resolved.scene,
         width,
         height,
         fps,
-        startTime,
-        endTime,
+        ...(frameRange ? { frameRange } : { startTime, endTime }),
+        ...(outputMode ? { outputMode } : {}),
+        ...(typeof input.shotId === 'string' && input.shotId.trim() ? { shotId: input.shotId.trim() } : {}),
+        ...(typeof input.sourceStartSec === 'number' && Number.isFinite(input.sourceStartSec) ? { sourceStartSec: input.sourceStartSec } : {}),
+        ...(typeof input.manifestPath === 'string' && input.manifestPath.trim() ? { manifestPath: input.manifestPath.trim() } : {}),
+        ...(typeof input.maxFramesPerChunk === 'number' && Number.isSafeInteger(input.maxFramesPerChunk) ? { maxFramesPerChunk: input.maxFramesPerChunk } : {}),
         outputDir,
-        mp4Output,
+        ...(mp4Output ? { mp4Output } : {}),
         samples,
         denoise,
         device,
@@ -1025,7 +1061,8 @@ export class Scene3DStore {
         workspacePath: resolved.workspacePath,
         waitMs,
       });
-      this.recordOfflineExportIfDone(resolved.sceneId, view, width, height, fps, endTime - startTime);
+      const dur = frameRange ? (frameRange.endExclusive - frameRange.firstFrame) / fps : (endTime ?? 0) - (startTime ?? 0);
+      this.recordOfflineExportIfDone(resolved.sceneId, view, width, height, fps, dur);
       return this.formatOfflineJobToolResult(view);
     }
 

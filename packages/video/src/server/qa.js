@@ -511,6 +511,25 @@ export function evaluateQaChecks(metrics, scan, expected = {}, decodeOk = true, 
     });
   }
 
+  if (exp.requireMonotonicPts === true || Number.isFinite(Number(exp.maxPtsJitterSec))) {
+    const pts = metrics.ptsCheck ?? null;
+    const maxJitter = Number.isFinite(Number(exp.maxPtsJitterSec)) ? Math.max(0, Number(exp.maxPtsJitterSec)) : 0.005;
+    const pass = Boolean(pts && pts.monotonic && (pts.maxJitterSec === null || pts.maxJitterSec <= maxJitter));
+    checks.push({
+      name: 'pts_intervals',
+      pass,
+      actual: pts
+        ? { count: pts.frameCount, monotonic: pts.monotonic, nonMonotonicCount: pts.nonMonotonicCount, maxJitterSec: pts.maxJitterSec }
+        : null,
+      expected: { monotonic: true, maxPtsJitterSec: maxJitter },
+      message: !pts
+        ? 'Frame PTS timestamps were not probed'
+        : pass
+          ? `All ${pts.frameCount} frame PTS timestamps are strictly monotonic (max jitter ${pts.maxJitterSec ?? 0}s <= ${maxJitter}s)`
+          : `PTS interval check failed (nonMonotonic=${pts.nonMonotonicCount}, maxJitter=${pts.maxJitterSec}s > ${maxJitter}s)`,
+    });
+  }
+
   if (exp.requireBt709 === true) {
     const cs = metrics.video?.colorSpace ?? null;
     const cp = metrics.video?.colorPrimaries ?? null;
@@ -545,6 +564,49 @@ export function evaluateQaChecks(metrics, scan, expected = {}, decodeOk = true, 
     pass: checks.every((c) => c.pass),
     checks,
   };
+}
+
+export function analyzeFramePtsIntervals(timestamps, expectedFps = null) {
+  const valid = [];
+  for (const raw of timestamps ?? []) {
+    const n = Number(raw);
+    if (Number.isFinite(n)) valid.push(n);
+  }
+  let nonMonotonicCount = 0;
+  let maxJitterSec = 0;
+  const expectedDelta = Number.isFinite(Number(expectedFps)) && Number(expectedFps) > 0 ? 1 / Number(expectedFps) : null;
+
+  for (let i = 1; i < valid.length; i++) {
+    const delta = valid[i] - valid[i - 1];
+    if (delta <= 0) {
+      nonMonotonicCount++;
+    }
+    if (expectedDelta !== null) {
+      const jitter = Math.abs(delta - expectedDelta);
+      if (jitter > maxJitterSec) maxJitterSec = jitter;
+    }
+  }
+
+  return {
+    frameCount: valid.length,
+    monotonic: valid.length > 0 && nonMonotonicCount === 0,
+    nonMonotonicCount,
+    maxJitterSec: expectedDelta !== null && valid.length > 1 ? Math.round(maxJitterSec * 1_000_000) / 1_000_000 : null,
+  };
+}
+
+async function probeFramePts(filePath, ffprobeBin, expectedFps = null) {
+  const { stdout } = await execFileAsync(ffprobeBin, [
+    '-v', 'error',
+    '-select_streams', 'v:0',
+    '-show_entries', 'frame=best_effort_timestamp_time,pkt_dts_time',
+    '-of', 'json',
+    filePath,
+  ], { maxBuffer: 32 * 1024 * 1024 });
+  const parsed = JSON.parse(stdout || '{}');
+  const frames = Array.isArray(parsed.frames) ? parsed.frames : [];
+  const timestamps = frames.map((f) => f.best_effort_timestamp_time ?? f.pkt_dts_time);
+  return analyzeFramePtsIntervals(timestamps, expectedFps);
 }
 
 async function probeMedia(filePath, ffprobeBin) {
@@ -771,11 +833,22 @@ export async function runVideoQa(options) {
     : [];
   scan.subtitleChecks = subtitleChecks;
 
+  const shouldProbePts = Boolean(
+    metrics.video &&
+    (options?.expected?.requireMonotonicPts === true ||
+      Number.isFinite(Number(options?.expected?.maxPtsJitterSec)) ||
+      Number.isFinite(Number(options?.expected?.frameCount))),
+  );
+  const ptsCheck = shouldProbePts
+    ? await probeFramePts(videoPath, ffprobeBin, options?.expected?.fps ?? metrics.video?.fps ?? null).catch(() => null)
+    : null;
+
   const enrichedMetrics = {
     ...metrics,
     decodedFrames: scan.decodedFrames,
     loudness: scan.loudness,
     audioStats: scan.audioStats,
+    ...(ptsCheck ? { ptsCheck } : {}),
     ...(subtitleChecks.length ? { subtitleChecks } : {}),
   };
 

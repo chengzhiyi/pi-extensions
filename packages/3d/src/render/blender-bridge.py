@@ -16,16 +16,25 @@ Deterministic, style-neutral Blender (>= 4.2) offline rendering bridge for `.pi3
 import argparse
 import base64
 import bisect
+import copy
+import hashlib
 import json
 import math
 import os
 import random
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
+
+try:
+    import resource
+except ImportError:
+    resource = None
 
 import bmesh
 import bpy
@@ -72,6 +81,13 @@ def parse_cli_args() -> argparse.Namespace:
     p.add_argument("--pack-resources", default="1")
     p.add_argument("--cleanup-scene", default="0")
     p.add_argument("--scene-base-dir", default="")
+    p.add_argument("--chunk", default="")
+    p.add_argument("--output-mode", choices=["mp4", "frames"], default="mp4")
+    p.add_argument("--first-frame", type=int, default=-1)
+    p.add_argument("--end-exclusive", type=int, default=-1)
+    p.add_argument("--render-key", default="")
+    p.add_argument("--manifest-output", default="")
+    p.add_argument("--probe-only", default="0")
     return p.parse_args(argv)
 
 
@@ -2985,7 +3001,185 @@ def fallback_evaluated_entry(scene_doc: dict, t: float) -> dict:
     }
 
 
+def expand_chunk_frames(chunk_doc: dict) -> list[dict]:
+    """Expand a `pi3d-blender-chunk/v1` baseFrame + field-level delta list into full evaluated frames."""
+    base = chunk_doc.get("baseFrame")
+    if not isinstance(base, dict):
+        raise ValueError("Chunk descriptor missing baseFrame")
+    frames: list[dict] = []
+    current = copy.deepcopy(base)
+    frames.append(copy.deepcopy(current))
+
+    for delta in chunk_doc.get("deltas") or []:
+        next_entry = {
+            "time": delta.get("time", current.get("time", 0.0)),
+            "frame": {
+                "time": delta.get("time", current.get("time", 0.0)),
+                "camera": copy.deepcopy(delta["camera"]) if "camera" in delta else copy.deepcopy(current["frame"].get("camera") or {}),
+                "objects": copy.deepcopy(current["frame"].get("objects") or {}),
+                "subNodes": copy.deepcopy(current["frame"].get("subNodes") or {}),
+                "morphWeights": copy.deepcopy(current["frame"].get("morphWeights") or {}),
+                "visibilityOverrides": copy.deepcopy(current["frame"].get("visibilityOverrides") or {}),
+                "lightIntensities": copy.deepcopy(current["frame"].get("lightIntensities") or {}),
+            },
+            "glbClips": copy.deepcopy(delta["glbClips"]) if "glbClips" in delta else copy.deepcopy(current.get("glbClips") or []),
+        }
+        for oid, od in (delta.get("objects") or {}).items():
+            cur_obj = next_entry["frame"]["objects"].setdefault(
+                oid,
+                {"position": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0], "scale": [1.0, 1.0, 1.0]},
+            )
+            for prop in ("position", "rotation", "scale", "opacity"):
+                if prop in od:
+                    cur_obj[prop] = copy.deepcopy(od[prop])
+        for sub_key, val in (delta.get("subNodes") or {}).items():
+            if val is None:
+                next_entry["frame"]["subNodes"].pop(sub_key, None)
+            else:
+                next_entry["frame"]["subNodes"][sub_key] = copy.deepcopy(val)
+        for key, field in (
+            ("morphWeights", "morphWeights"),
+            ("visibilityOverrides", "visibilityOverrides"),
+            ("lightIntensities", "lightIntensities"),
+        ):
+            for k, v in (delta.get(key) or {}).items():
+                if v is None:
+                    next_entry["frame"][field].pop(k, None)
+                else:
+                    next_entry["frame"][field][k] = v
+        frames.append(next_entry)
+        current = next_entry
+
+    return frames
+
+
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+PNG_IEND = b"\x00\x00\x00\x00IEND\xaeB`\x82"
+
+
+def verify_png_file(path: Path, expected_w: int, expected_h: int) -> tuple[bool, int, str]:
+    """Verify PNG signature, IHDR dimensions, IEND trailer, and compute SHA-256."""
+    try:
+        if not path.is_file():
+            return False, 0, ""
+        data = path.read_bytes()
+        if len(data) < 64 or not data.startswith(PNG_MAGIC) or data[12:16] != b"IHDR":
+            return False, len(data), ""
+        if not data.endswith(PNG_IEND):
+            return False, len(data), ""
+        w, h = struct.unpack(">II", data[16:24])
+        if w != expected_w or h != expected_h:
+            return False, len(data), ""
+        return True, len(data), hashlib.sha256(data).hexdigest()
+    except Exception:
+        return False, 0, ""
+
+
+def atomic_write_json(path: Path, payload: object) -> tuple[int, str]:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(payload, indent=2) + "\n"
+    raw = text.encode("utf-8")
+    part = path.parent / f".{path.name}.part.{os.getpid()}.tmp"
+    try:
+        part.write_bytes(raw)
+        os.replace(part, path)
+    finally:
+        if part.exists():
+            try:
+                part.unlink()
+            except Exception:
+                pass
+    return len(raw), hashlib.sha256(raw).hexdigest()
+
+
+def _pid_is_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except Exception:
+        return False
+
+
+def acquire_output_lock(out_dir: Path, meta: dict) -> Path:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = out_dir / ".pi3d_render.lock"
+    for _ in range(2):
+        try:
+            fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+            try:
+                payload = json.dumps({**meta, "pid": os.getpid(), "startedAt": time.time()}).encode("utf-8")
+                os.write(fd, payload)
+            finally:
+                os.close(fd)
+            return lock_path
+        except FileExistsError:
+            try:
+                existing = json.loads(lock_path.read_text(encoding="utf-8"))
+                owner_pid = int(existing.get("pid") or 0)
+            except Exception:
+                owner_pid = 0
+            if owner_pid and _pid_is_alive(owner_pid):
+                raise RuntimeError(f"Output directory is locked by active render process PID {owner_pid}: {lock_path}")
+            # Stale lock from crashed process -> recover atomically
+            try:
+                lock_path.unlink()
+            except FileNotFoundError:
+                pass
+    raise RuntimeError(f"Failed to acquire output directory lock: {lock_path}")
+
+
+def release_output_lock(lock_path: Path | None) -> None:
+    if lock_path is None:
+        return
+    try:
+        if lock_path.exists():
+            existing = json.loads(lock_path.read_text(encoding="utf-8"))
+            if int(existing.get("pid") or 0) == os.getpid():
+                lock_path.unlink()
+    except Exception:
+        pass
+
+
+def collect_process_stats(out_dir: Path, load_sec: float, frame_durations: list[float], rendered: int, resumed: int) -> dict:
+    peak_rss = 0
+    if resource is not None:
+        try:
+            ru = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+            peak_rss = int(ru) if sys.platform == "darwin" else int(ru) * 1024
+        except Exception:
+            peak_rss = 0
+    free_disk = 0
+    try:
+        free_disk = int(shutil.disk_usage(out_dir).free)
+    except Exception:
+        free_disk = 0
+    sorted_durs = sorted(frame_durations)
+    median_sec = 0.0
+    p95_sec = 0.0
+    if sorted_durs:
+        mid = len(sorted_durs) // 2
+        median_sec = sorted_durs[mid] if len(sorted_durs) % 2 == 1 else (sorted_durs[mid - 1] + sorted_durs[mid]) / 2.0
+        p95_idx = min(len(sorted_durs) - 1, max(0, int(math.ceil(0.95 * len(sorted_durs))) - 1))
+        p95_sec = sorted_durs[p95_idx]
+    return {
+        "loadSec": round(load_sec, 4),
+        "framesRendered": rendered,
+        "framesResumed": resumed,
+        "medianFrameSec": round(median_sec, 4),
+        "p95FrameSec": round(p95_sec, 4),
+        "peakRssBytes": peak_rss,
+        "freeDiskBytes": free_disk,
+    }
+
+
 def main() -> int:
+    t_start = time.monotonic()
     args = parse_cli_args()
     workspace_root = Path.cwd().resolve()
     scene_path = resolve_jailed_path(workspace_root, args.scene)
@@ -2994,12 +3188,24 @@ def main() -> int:
         return 2
 
     raw_data = json.loads(scene_path.read_text(encoding="utf-8"))
-    if isinstance(raw_data, dict) and raw_data.get("schema") == "pi3d-blender-render/v1":
+    if isinstance(raw_data, dict) and raw_data.get("schema") in ("pi3d-blender-render/v1", "pi3d-blender-static/v1"):
         scene_doc = raw_data["scene"]
         evaluated_frames = raw_data.get("evaluatedFrames") or []
     else:
         scene_doc = raw_data
         evaluated_frames = []
+
+    chunk_doc = None
+    if args.chunk:
+        chunk_path = resolve_jailed_path(workspace_root, args.chunk)
+        if chunk_path is None:
+            print(f"Chunk file not found inside workspace: {args.chunk}", file=sys.stderr, flush=True)
+            return 2
+        chunk_doc = json.loads(chunk_path.read_text(encoding="utf-8"))
+        if not isinstance(chunk_doc, dict) or chunk_doc.get("schema") != "pi3d-blender-chunk/v1":
+            print(f"Invalid chunk schema in {args.chunk}", file=sys.stderr, flush=True)
+            return 2
+        evaluated_frames = expand_chunk_frames(chunk_doc)
 
     scene_base_dir = (
         (workspace_root / args.scene_base_dir).resolve()
@@ -3083,104 +3289,273 @@ def main() -> int:
         out_dir = resolve_jailed_output(workspace_root, args.output_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
         fps = max(1, min(120, int(args.fps)))
+        width = int(clamp(args.width, 160, 3840))
+        height = int(clamp(args.height, 120, 2160))
+        use_frame_range = args.first_frame >= 0 and args.end_exclusive > args.first_frame
+        first_frame = args.first_frame if use_frame_range else (int(chunk_doc.get("firstFrame", 0)) if chunk_doc else 0)
+        render_key = (args.render_key or (chunk_doc.get("renderKey") if chunk_doc else "") or "").strip().lower()
+
         if evaluated_frames:
             frames_to_render = evaluated_frames
+            end_exclusive = args.end_exclusive if use_frame_range else (first_frame + len(frames_to_render))
+        elif use_frame_range:
+            end_exclusive = args.end_exclusive
+            count = end_exclusive - first_frame
+            frames_to_render = [
+                fallback_evaluated_entry(scene_doc, (first_frame + i) / fps)
+                for i in range(min(count, 7200))
+            ]
         else:
             count = max(1, int(math.floor((args.end_time - args.start_time) * fps + 1e-6)) + 1)
             frames_to_render = [
                 fallback_evaluated_entry(scene_doc, args.start_time + i / fps)
                 for i in range(min(count, 7200))
             ]
+            end_exclusive = first_frame + len(frames_to_render)
 
-        total = len(frames_to_render)
-        rendered_paths: list[Path] = []
-        resume = args.resume == "1"
-        sm_cfg = (scene_doc.get("render") or {}).get("stopMotion") or {}
-        sm_enabled = bool(sm_cfg.get("enabled"))
-        sm_step = max(1, min(4, int(sm_cfg.get("stepFrames", 2)))) if sm_enabled else 1
-        last_step_bucket = -1
-        last_rendered_step_file: Path | None = None
+        t_load_done = time.monotonic()
+        load_sec = t_load_done - t_start
 
-        for idx, entry in enumerate(frames_to_render):
-            frame_file = out_dir / f"frame_{idx + 1:04d}.png"
-            if resume and frame_file.is_file() and frame_file.stat().st_size > 0:
-                rendered_paths.append(frame_file)
-                pct = int(round(((idx + 1) / total) * 100))
-                log_progress(f"frame {idx + 1}/{total} ({pct}%) [resumed]")
-                continue
-            step_bucket = idx // sm_step
-            if sm_enabled and sm_step > 1 and step_bucket == last_step_bucket and last_rendered_step_file is not None and last_rendered_step_file.is_file():
-                shutil.copy2(last_rendered_step_file, frame_file)
-                rendered_paths.append(frame_file)
-                pct = int(round(((idx + 1) / total) * 100))
-                log_progress(f"frame {idx + 1}/{total} ({pct}%) [held]")
-                continue
-            step_entry = frames_to_render[step_bucket * sm_step] if sm_enabled and sm_step > 1 else entry
-            if sm_enabled:
-                apply_stop_motion_boil(step_bucket, sm_cfg)
-            apply_evaluated_frame(
-                step_entry,
-                scene_doc,
-                cam_obj,
-                obj_map,
-                glb_children_map,
-                glb_subnode_rest,
-                glb_actions_map,
-                glb_action_targets,
-                light_map,
+        lock_path: Path | None = None
+        try:
+            lock_path = acquire_output_lock(
+                out_dir,
+                {
+                    "firstFrame": first_frame,
+                    "endExclusive": end_exclusive,
+                    "renderKey": render_key,
+                },
             )
-            bpy.context.scene.render.filepath = str(frame_file)
-            bpy.ops.render.render(write_still=True)
-            rendered_paths.append(frame_file)
-            last_step_bucket = step_bucket
-            last_rendered_step_file = frame_file
-            pct = int(round(((idx + 1) / total) * 100))
-            log_progress(f"frame {idx + 1}/{total} ({pct}%)")
+        except RuntimeError as lock_err:
+            print(str(lock_err), file=sys.stderr, flush=True)
+            return 4
 
-        if rendered_paths:
-            # Emit representative preview frames (first & last) for bounded UI/Agent preview
-            first_rel = rendered_paths[0].relative_to(workspace_root).as_posix()
-            print(f"PI3D_OUTPUT_IMAGE {first_rel}", flush=True)
-            if len(rendered_paths) > 1:
-                last_rel = rendered_paths[-1].relative_to(workspace_root).as_posix()
-                print(f"PI3D_OUTPUT_IMAGE {last_rel}", flush=True)
+        try:
+            meta_path = out_dir / ".pi3d_frames_meta.json"
+            frames_meta: dict[str, dict] = {}
+            if meta_path.is_file():
+                try:
+                    loaded_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                    if isinstance(loaded_meta, dict):
+                        frames_meta = loaded_meta
+                except Exception:
+                    frames_meta = {}
 
-        # Optional MP4 muxing via system ffmpeg (no shell, argv list only)
-        if args.mp4_output:
-            mp4_path = resolve_jailed_output(workspace_root, args.mp4_output)
-            mp4_path.parent.mkdir(parents=True, exist_ok=True)
-            ffmpeg_bin = shutil.which("ffmpeg")
-            if ffmpeg_bin:
-                cmd = [
-                    ffmpeg_bin,
-                    "-hide_banner",
-                    "-loglevel",
-                    "error",
-                    "-y",
-                    "-framerate",
-                    str(fps),
-                    "-i",
-                    str(out_dir / "frame_%04d.png"),
-                    "-c:v",
-                    "libx264",
-                    "-pix_fmt",
-                    "yuv420p",
-                    "-crf",
-                    "18",
-                    "-movflags",
-                    "+faststart",
-                    str(mp4_path),
-                ]
-                proc = subprocess.run(cmd, capture_output=True, text=True)
-                if proc.returncode != 0:
-                    print(f"ffmpeg mux failed: {proc.stderr}", file=sys.stderr, flush=True)
-                    return 3
-                rel_mp4 = mp4_path.relative_to(workspace_root).as_posix()
-                print(f"PI3D_OUTPUT_FILE {rel_mp4}", flush=True)
-            else:
-                print("ffmpeg not found on PATH; PNG sequence preserved without MP4 mux.", file=sys.stderr, flush=True)
+            total = len(frames_to_render)
+            rendered_paths: list[Path] = []
+            verified_entries: list[dict] = []
+            frame_durations: list[float] = []
+            rendered_count = 0
+            resumed_count = 0
+            resume = args.resume == "1"
+            sm_cfg = (scene_doc.get("render") or {}).get("stopMotion") or {}
+            sm_enabled = bool(sm_cfg.get("enabled"))
+            sm_step = max(1, min(4, int(sm_cfg.get("stepFrames", 2)))) if sm_enabled else 1
+            last_step_bucket = -1
+            last_rendered_step_file: Path | None = None
 
-        return 0
+            # Optional probe-only subset (first, middle, last) for fast budget estimation
+            probe_indices: set[int] | None = None
+            if args.probe_only == "1" and total > 3:
+                probe_indices = {0, total // 2, total - 1}
+
+            for idx, entry in enumerate(frames_to_render):
+                if probe_indices is not None and idx not in probe_indices:
+                    continue
+                global_frame = first_frame + idx
+                frame_num = global_frame + 1
+                frame_name = f"frame_{frame_num:06d}.png" if frame_num >= 10000 else f"frame_{frame_num:04d}.png"
+                frame_file = out_dir / frame_name
+
+                # Content-verified resume check (never trusts stale or truncated files)
+                if resume and frame_file.is_file():
+                    ok_png, f_bytes, f_sha = verify_png_file(frame_file, width, height)
+                    meta_entry = frames_meta.get(str(global_frame))
+                    key_matches = (
+                        not render_key
+                        or (
+                            isinstance(meta_entry, dict)
+                            and meta_entry.get("renderKey") == render_key
+                            and meta_entry.get("sha256") == f_sha
+                            and int(meta_entry.get("bytes") or 0) == f_bytes
+                            and int(meta_entry.get("width") or 0) == width
+                            and int(meta_entry.get("height") or 0) == height
+                        )
+                    )
+                    if ok_png and key_matches:
+                        rendered_paths.append(frame_file)
+                        rec = {"frame": global_frame, "path": frame_name, "bytes": f_bytes, "sha256": f_sha}
+                        verified_entries.append(rec)
+                        resumed_count += 1
+                        print(f"PI3D_FRAME_VERIFIED {json.dumps(rec)}", flush=True)
+                        pct = int(round(((idx + 1) / total) * 100))
+                        log_progress(f"frame {idx + 1}/{total} ({pct}%) [resumed]")
+                        continue
+
+                t_frame_start = time.monotonic()
+                # Global frame-aligned stopMotion step bucket (chunk-boundary safe)
+                step_bucket = global_frame // sm_step
+                part_file = out_dir / f".{frame_name}.part.{os.getpid()}.png"
+                if (
+                    sm_enabled
+                    and sm_step > 1
+                    and step_bucket == last_step_bucket
+                    and last_rendered_step_file is not None
+                    and last_rendered_step_file.is_file()
+                ):
+                    shutil.copy2(last_rendered_step_file, part_file)
+                    os.replace(part_file, frame_file)
+                    ok_png, f_bytes, f_sha = verify_png_file(frame_file, width, height)
+                    if not ok_png:
+                        raise RuntimeError(f"Failed PNG verification after held-frame copy for frame {global_frame}")
+                    rendered_paths.append(frame_file)
+                    rec = {"frame": global_frame, "path": frame_name, "bytes": f_bytes, "sha256": f_sha}
+                    verified_entries.append(rec)
+                    frames_meta[str(global_frame)] = {**rec, "width": width, "height": height, "renderKey": render_key}
+                    rendered_count += 1
+                    frame_durations.append(time.monotonic() - t_frame_start)
+                    print(f"PI3D_FRAME_VERIFIED {json.dumps(rec)}", flush=True)
+                    pct = int(round(((idx + 1) / total) * 100))
+                    log_progress(f"frame {idx + 1}/{total} ({pct}%) [held]")
+                    continue
+
+                bucket_local_idx = (step_bucket * sm_step) - first_frame
+                if sm_enabled and sm_step > 1 and 0 <= bucket_local_idx < total:
+                    step_entry = frames_to_render[bucket_local_idx]
+                else:
+                    step_entry = entry
+                if sm_enabled:
+                    apply_stop_motion_boil(step_bucket, sm_cfg)
+                apply_evaluated_frame(
+                    step_entry,
+                    scene_doc,
+                    cam_obj,
+                    obj_map,
+                    glb_children_map,
+                    glb_subnode_rest,
+                    glb_actions_map,
+                    glb_action_targets,
+                    light_map,
+                )
+                bpy.context.scene.render.filepath = str(part_file)
+                try:
+                    bpy.ops.render.render(write_still=True)
+                    ok_png, f_bytes, f_sha = verify_png_file(part_file, width, height)
+                    if not ok_png:
+                        raise RuntimeError(f"Rendered PNG failed decode/dimension verification for frame {global_frame}")
+                    os.replace(part_file, frame_file)
+                finally:
+                    if part_file.exists():
+                        try:
+                            part_file.unlink()
+                        except Exception:
+                            pass
+
+                rendered_paths.append(frame_file)
+                rec = {"frame": global_frame, "path": frame_name, "bytes": f_bytes, "sha256": f_sha}
+                verified_entries.append(rec)
+                frames_meta[str(global_frame)] = {**rec, "width": width, "height": height, "renderKey": render_key}
+                atomic_write_json(meta_path, frames_meta)
+                rendered_count += 1
+                frame_durations.append(time.monotonic() - t_frame_start)
+                last_step_bucket = step_bucket
+                last_rendered_step_file = frame_file
+                print(f"PI3D_FRAME_VERIFIED {json.dumps(rec)}", flush=True)
+                pct = int(round(((idx + 1) / total) * 100))
+                log_progress(f"frame {idx + 1}/{total} ({pct}%)")
+
+            stats = collect_process_stats(out_dir, load_sec, frame_durations, rendered_count, resumed_count)
+            print(f"PI3D_STATS {json.dumps(stats)}", flush=True)
+
+            if rendered_paths:
+                first_rel = rendered_paths[0].relative_to(workspace_root).as_posix()
+                print(f"PI3D_OUTPUT_IMAGE {first_rel}", flush=True)
+                if len(rendered_paths) > 1:
+                    last_rel = rendered_paths[-1].relative_to(workspace_root).as_posix()
+                    print(f"PI3D_OUTPUT_IMAGE {last_rel}", flush=True)
+
+            # Write verified per-chunk frame index JSON for parent orchestrator consumption
+            if args.output_mode == "frames" or use_frame_range or chunk_doc is not None:
+                chunk_idx_path = out_dir / f"_chunk_{first_frame}_{end_exclusive}.index.json"
+                chunk_idx_doc = {
+                    "schema": "pi-frame-sequence-index/v1",
+                    "firstFrame": first_frame,
+                    "endExclusive": end_exclusive,
+                    "frames": verified_entries,
+                }
+                atomic_write_json(chunk_idx_path, chunk_idx_doc)
+                rel_chunk_idx = chunk_idx_path.relative_to(workspace_root).as_posix()
+                print(f"PI3D_CHUNK_INDEX {rel_chunk_idx}", flush=True)
+                print(f"PI3D_OUTPUT_FILE {rel_chunk_idx}", flush=True)
+
+                # Optional standalone complete manifest emission when --manifest-output is passed
+                if args.manifest_output and probe_indices is None and len(verified_entries) == (end_exclusive - first_frame):
+                    manifest_out = resolve_jailed_output(workspace_root, args.manifest_output)
+                    frames_json_path = manifest_out.parent / "frames.json"
+                    _, idx_sha = atomic_write_json(frames_json_path, chunk_idx_doc)
+                    tm_val = ((scene_doc.get("environment") or {}).get("toneMapping") or "aces").lower()
+                    vt_label = "Standard" if tm_val == "none" else ("Khronos PBR Neutral" if tm_val == "neutral" else "AgX")
+                    eff_render_key = render_key or hashlib.sha256(
+                        f"{first_frame}:{end_exclusive}:{fps}:{width}x{height}:{idx_sha}".encode("utf-8")
+                    ).hexdigest()
+                    manifest_doc = {
+                        "schema": "pi-frame-sequence/v1",
+                        "shotId": re.sub(r"[^A-Za-z0-9._-]+", "-", str(scene_doc.get("title") or "shot-01")).strip("-") or "shot-01",
+                        "state": "complete",
+                        "fps": fps,
+                        "firstFrame": first_frame,
+                        "endExclusive": end_exclusive,
+                        "width": width,
+                        "height": height,
+                        "format": "png-rgba8" if args.transparent == "1" else "png-rgb8",
+                        "colorSpace": "srgb",
+                        "viewTransform": vt_label,
+                        "renderKey": eff_render_key,
+                        "framesIndex": "frames.json",
+                        "indexSha256": idx_sha,
+                    }
+                    atomic_write_json(manifest_out, manifest_doc)
+                    rel_manifest = manifest_out.relative_to(workspace_root).as_posix()
+                    print(f"PI3D_OUTPUT_FILE {rel_manifest}", flush=True)
+
+            # Optional MP4 muxing via system ffmpeg (skipped when --output-mode frames)
+            if args.mp4_output and args.output_mode != "frames":
+                mp4_path = resolve_jailed_output(workspace_root, args.mp4_output)
+                mp4_path.parent.mkdir(parents=True, exist_ok=True)
+                ffmpeg_bin = shutil.which("ffmpeg")
+                if ffmpeg_bin:
+                    cmd = [
+                        ffmpeg_bin,
+                        "-hide_banner",
+                        "-loglevel",
+                        "error",
+                        "-y",
+                        "-framerate",
+                        str(fps),
+                        "-i",
+                        str(out_dir / "frame_%04d.png"),
+                        "-c:v",
+                        "libx264",
+                        "-pix_fmt",
+                        "yuv420p",
+                        "-crf",
+                        "18",
+                        "-movflags",
+                        "+faststart",
+                        str(mp4_path),
+                    ]
+                    proc = subprocess.run(cmd, capture_output=True, text=True)
+                    if proc.returncode != 0:
+                        print(f"ffmpeg mux failed: {proc.stderr}", file=sys.stderr, flush=True)
+                        return 3
+                    rel_mp4 = mp4_path.relative_to(workspace_root).as_posix()
+                    print(f"PI3D_OUTPUT_FILE {rel_mp4}", flush=True)
+                else:
+                    print("ffmpeg not found on PATH; PNG sequence preserved without MP4 mux.", file=sys.stderr, flush=True)
+
+            return 0
+        finally:
+            release_output_lock(lock_path)
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
         if (

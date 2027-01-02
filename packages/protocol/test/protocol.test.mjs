@@ -816,3 +816,69 @@ test("HostedFrameErrorReport validator, serializer, and frame listener deduplica
   dispose();
   assert.equal(handlers.size, 0);
 });
+
+test("pi-frame-sequence/v1 contract: half-open frame planning, manifest validation, and index checks", async () => {
+  const mod = await import("../dist/index.js");
+  const {
+    FRAME_SEQUENCE_SCHEMA,
+    planCumulativeFrameRanges,
+    computeSourceTimeForFrame,
+    validateFrameRange,
+    validateFrameSequenceManifest,
+    validateFrameSequenceIndex,
+  } = mod;
+
+  // T02: cumulative frame boundaries at 24 fps
+  assert.deepEqual(planCumulativeFrameRanges([0, 0.5], 24), [{ firstFrame: 0, endExclusive: 12 }]);
+  assert.deepEqual(planCumulativeFrameRanges([0, 8], 24), [{ firstFrame: 0, endExclusive: 192 }]);
+  assert.deepEqual(planCumulativeFrameRanges([0, 92.5], 24), [{ firstFrame: 0, endExclusive: 2220 }]);
+  assert.deepEqual(planCumulativeFrameRanges([0, 2.625, 5.2916667, 8], 24), [
+    { firstFrame: 0, endExclusive: 63 },
+    { firstFrame: 63, endExclusive: 127 },
+    { firstFrame: 127, endExclusive: 192 },
+  ]);
+  assert.equal(computeSourceTimeForFrame(0, 63, 24), 2.625);
+  assert.throws(() => validateFrameRange({ firstFrame: 10, endExclusive: 10 }), /endExclusive/);
+  assert.throws(() => planCumulativeFrameRanges([2, 1], 24), /Non-increasing/);
+  assert.throws(() => planCumulativeFrameRanges([0, 1], 23.976), /integer/);
+
+  const sha = "a".repeat(64);
+  const validManifest = {
+    schema: FRAME_SEQUENCE_SCHEMA,
+    shotId: "study-01",
+    state: "complete",
+    fps: 24,
+    firstFrame: 0,
+    endExclusive: 3,
+    width: 1920,
+    height: 1080,
+    format: "png-rgb8",
+    colorSpace: "srgb",
+    viewTransform: "AgX",
+    renderKey: sha,
+    framesIndex: "frames.json",
+    indexSha256: sha,
+  };
+  assert.equal(validateFrameSequenceManifest(validManifest).ok, true);
+  assert.equal(validateFrameSequenceManifest({ ...validManifest, state: "running" }).ok, false);
+  assert.equal(validateFrameSequenceManifest({ ...validManifest, framesIndex: "../escape.json" }).ok, false);
+  assert.equal(validateFrameSequenceManifest({ ...validManifest, renderKey: "short" }).ok, false);
+
+  const validIndex = [
+    { frame: 0, path: "frame_0001.png", bytes: 1024, sha256: sha },
+    { frame: 1, path: "frame_0002.png", bytes: 1024, sha256: sha },
+    { frame: 2, path: "frame_0003.png", bytes: 1024, sha256: sha },
+  ];
+  assert.equal(validateFrameSequenceIndex(validIndex, { firstFrame: 0, endExclusive: 3 }).ok, true);
+  // Missing frame 1
+  const missingRes = validateFrameSequenceIndex([validIndex[0], validIndex[2]], { firstFrame: 0, endExclusive: 3 });
+  assert.equal(missingRes.ok, false);
+  assert.match(missingRes.error, /Missing frame 1/);
+  // Duplicate frame
+  const dupRes = validateFrameSequenceIndex([validIndex[0], validIndex[0], validIndex[1]], { firstFrame: 0, endExclusive: 3 });
+  assert.equal(dupRes.ok, false);
+  assert.match(dupRes.error, /Duplicate frame/);
+  // Unsafe path / URL
+  const urlRes = validateFrameSequenceIndex([{ ...validIndex[0], path: "http://evil/a.png" }], { firstFrame: 0, endExclusive: 1 });
+  assert.equal(urlRes.ok, false);
+});

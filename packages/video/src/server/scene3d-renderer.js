@@ -5,7 +5,7 @@
 // and per-frame atomic caching + crash-safe resume, background job persistence & cancellation,
 // hardware H.264 encoding (h264_videotoolbox -> libx264), subtitle burn-in, and exact A/V muxing.
 
-import { spawn } from 'node:child_process';
+import { spawn, execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
@@ -14,7 +14,26 @@ import { createRequire } from 'node:module';
 import { cpus, homedir } from 'node:os';
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
+import { loadVerifiedFrameSequenceManifest } from './frame-sequence.js';
 import { resolveH264EncoderArgs } from './pi3d-bridge.js';
+
+const execFileAsync = promisify(execFile);
+const colorFilterCache = new Map();
+
+export async function probeColorSpaceFilter(ffmpegBin = 'ffmpeg') {
+  if (colorFilterCache.has(ffmpegBin)) return colorFilterCache.get(ffmpegBin);
+  try {
+    const { stdout } = await execFileAsync(ffmpegBin, ['-hide_banner', '-filters'], { maxBuffer: 4 * 1024 * 1024 });
+    const hasZscale = /(?:^|\s)zscale\s/.test(stdout);
+    const hasColorspace = /(?:^|\s)colorspace\s/.test(stdout);
+    const chosen = hasZscale ? 'zscale' : hasColorspace ? 'colorspace' : 'none';
+    colorFilterCache.set(ffmpegBin, chosen);
+    return chosen;
+  } catch {
+    return 'none';
+  }
+}
 
 const PACKAGE_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -852,6 +871,8 @@ export async function loadRenderTimeline({
   cwd,
   folder,
   scenePath,
+  framesManifestPath,
+  expectedManifestSha256,
   manifestPath,
   shots: inlineShots,
   shotIds,
@@ -880,6 +901,19 @@ export async function loadRenderTimeline({
     return { absolute: candidate, relative: rel };
   };
 
+  const hasTopFramesManifest = typeof framesManifestPath === 'string' && framesManifestPath.trim().length > 0;
+  if (
+    hasTopFramesManifest &&
+    ((typeof scenePath === 'string' && scenePath.trim()) ||
+      (typeof manifestPath === 'string' && manifestPath.trim()) ||
+      (Array.isArray(inlineShots) && inlineShots.length > 0))
+  ) {
+    throw Object.assign(
+      new Error('framesManifestPath is mutually exclusive with scenePath, manifestPath, and shots'),
+      { code: 'invalid_input', status: 400 },
+    );
+  }
+
   let manifestDoc = null;
   let manifestBaseDir = baseDir;
   const effectiveManifestRaw = manifestPath ?? (typeof scenePath === 'string' && /\.pivideo\.json$/i.test(scenePath.trim()) ? scenePath : null);
@@ -891,23 +925,28 @@ export async function loadRenderTimeline({
     manifestBaseDir = dirname(mRes.absolute);
   }
 
-  const outWidth = Math.max(64, Math.round(Number(width ?? manifestDoc?.width ?? 1920) / 2) * 2);
-  const outHeight = Math.max(64, Math.round(Number(height ?? manifestDoc?.height ?? 1080) / 2) * 2);
-  const outFps = clamp(Number(fps ?? manifestDoc?.fps ?? 30) || 30, 1, 120);
+  const explicitWidth = width ?? manifestDoc?.width;
+  const explicitHeight = height ?? manifestDoc?.height;
+  const explicitFps = fps ?? manifestDoc?.fps;
+  let outWidth = explicitWidth !== undefined ? Math.max(64, Math.round(Number(explicitWidth) / 2) * 2) : null;
+  let outHeight = explicitHeight !== undefined ? Math.max(64, Math.round(Number(explicitHeight) / 2) * 2) : null;
+  let outFps = explicitFps !== undefined ? clamp(Number(explicitFps) || 30, 1, 120) : null;
   const defaultQuality = normalizeQualityPreset(qualityPreset ?? manifestDoc?.qualityPreset ?? 'cinema');
   const defaultSupersample = normalizeSupersample(supersample ?? manifestDoc?.supersample ?? 1);
 
-  const rawShots = Array.isArray(inlineShots) && inlineShots.length > 0
-    ? inlineShots
-    : Array.isArray(manifestDoc?.shots) && manifestDoc.shots.length > 0
-      ? manifestDoc.shots
-      : (typeof scenePath === 'string' && scenePath.trim() && !effectiveManifestRaw
-          ? [{ shotId: 'shot-01', scenePath, startSec, endSec, cameraId }]
-          : null);
+  const rawShots = hasTopFramesManifest
+    ? [{ shotId: 'shot-01', framesManifestPath: framesManifestPath.trim(), expectedManifestSha256 }]
+    : Array.isArray(inlineShots) && inlineShots.length > 0
+      ? inlineShots
+      : Array.isArray(manifestDoc?.shots) && manifestDoc.shots.length > 0
+        ? manifestDoc.shots
+        : (typeof scenePath === 'string' && scenePath.trim() && !effectiveManifestRaw
+            ? [{ shotId: 'shot-01', scenePath, startSec, endSec, cameraId }]
+            : null);
 
   if (!rawShots || rawShots.length === 0) {
     throw Object.assign(
-      new Error('Provide a .pi3d scenePath, a .pivideo.json manifestPath, or a non-empty shots array'),
+      new Error('Provide a .pi3d scenePath, a framesManifestPath, a .pivideo.json manifestPath, or a non-empty shots array'),
       { code: 'invalid_input', status: 400 },
     );
   }
@@ -920,7 +959,74 @@ export async function loadRenderTimeline({
     const shotId = String(raw.shotId ?? raw.id ?? `shot-${String(i + 1).padStart(2, '0')}`);
     if (shotFilter && !shotFilter.has(shotId)) continue;
 
-    // Resolve scenePath relative to manifest directory if from manifest, else baseDir/cwd
+    const hasShotFramesManifest = typeof raw.framesManifestPath === 'string' && raw.framesManifestPath.trim().length > 0;
+    const hasShotScenePath = typeof raw.scenePath === 'string' && raw.scenePath.trim().length > 0;
+    if (hasShotFramesManifest && hasShotScenePath) {
+      throw Object.assign(
+        new Error(`Shot "${shotId}" cannot specify both scenePath and framesManifestPath`),
+        { code: 'invalid_input', status: 400 },
+      );
+    }
+
+    if (hasShotFramesManifest) {
+      const verified = await loadVerifiedFrameSequenceManifest({
+        cwdAbs,
+        baseDirAbs: manifestDoc ? manifestBaseDir : baseDir,
+        manifestPath: raw.framesManifestPath.trim(),
+        expectedManifestSha256: raw.expectedManifestSha256 ?? raw.manifestSha256 ?? null,
+        requireOpaque: true,
+      });
+      const m = verified.manifest;
+      if (outWidth === null) outWidth = m.width;
+      if (outHeight === null) outHeight = m.height;
+      if (outFps === null) outFps = m.fps;
+
+      if (m.width !== outWidth) {
+        throw Object.assign(
+          new Error(`Shot "${shotId}" width mismatch: manifest has width=${m.width}, timeline requires width=${outWidth}`),
+          { code: 'timeline_mismatch', status: 400 },
+        );
+      }
+      if (m.height !== outHeight) {
+        throw Object.assign(
+          new Error(`Shot "${shotId}" height mismatch: manifest has height=${m.height}, timeline requires height=${outHeight}`),
+          { code: 'timeline_mismatch', status: 400 },
+        );
+      }
+      if (m.fps !== outFps) {
+        throw Object.assign(
+          new Error(`Shot "${shotId}" fps mismatch: manifest has fps=${m.fps}, timeline requires fps=${outFps}`),
+          { code: 'timeline_mismatch', status: 400 },
+        );
+      }
+
+      const frameCount = m.endExclusive - m.firstFrame;
+      const durationSec = round4(frameCount / m.fps);
+      normalizedShots.push({
+        kind: 'framesManifest',
+        shotId: raw.shotId ? shotId : m.shotId || shotId,
+        framesManifestAbsPath: verified.manifestAbs,
+        framesManifestRelPath: verified.manifestRel,
+        manifestSha256: verified.manifestSha256,
+        renderKey: m.renderKey,
+        colorSpace: m.colorSpace,
+        viewTransform: m.viewTransform,
+        firstFrame: m.firstFrame,
+        endExclusive: m.endExclusive,
+        startSec: 0,
+        endSec: durationSec,
+        durationSec,
+        frameCount,
+        verifiedFrames: verified.frames,
+      });
+      continue;
+    }
+
+    // Standard Three.js `.pi3d` shot
+    if (outWidth === null) outWidth = 1920;
+    if (outHeight === null) outHeight = 1080;
+    if (outFps === null) outFps = 30;
+
     let sceneRes;
     try {
       sceneRes = resolveRel(raw.scenePath, `shots[${i}].scenePath`, manifestDoc ? manifestBaseDir : baseDir);
@@ -951,6 +1057,7 @@ export async function loadRenderTimeline({
     const frameCount = Math.max(1, Math.round(durationSec * outFps));
 
     normalizedShots.push({
+      kind: 'scene3d',
       shotId,
       sceneAbsPath: sceneRes.absolute,
       sceneRelPath: sceneRes.relative,
@@ -965,6 +1072,10 @@ export async function loadRenderTimeline({
       supersample: normalizeSupersample(raw.supersample ?? defaultSupersample),
     });
   }
+
+  if (outWidth === null) outWidth = 1920;
+  if (outHeight === null) outHeight = 1080;
+  if (outFps === null) outFps = 30;
 
   if (normalizedShots.length === 0) {
     throw Object.assign(new Error('No shots matched the requested shotIds filter'), { code: 'invalid_input', status: 400 });
@@ -1034,6 +1145,9 @@ export async function buildScene3dEncodeArgs({
   ffmpegBin = 'ffmpeg',
   availableEncoders,
   platform = process.platform,
+  sourceColorSpace = 'srgb',
+  strictColorConversion = false,
+  colorFilter,
 }) {
   const enc = await resolveH264EncoderArgs({
     preferHardware,
@@ -1046,6 +1160,7 @@ export async function buildScene3dEncodeArgs({
     availableEncoders,
   });
 
+  const resolvedColorFilter = colorFilter ?? (await probeColorSpaceFilter(ffmpegBin));
   const args = [
     '-hide_banner',
     '-y',
@@ -1067,8 +1182,26 @@ export async function buildScene3dEncodeArgs({
       vfFilters.push(`subtitles='${escaped}'`);
     }
   }
+
+  if (sourceColorSpace === 'srgb') {
+    if (resolvedColorFilter === 'zscale') {
+      // Exact sRGB (IEC 61966-2-1) -> BT.709 transfer function + matrix + full->limited range conversion
+      vfFilters.push('zscale=pin=bt709:tin=iec61966-2-1:min=gbr:rin=full:p=bt709:t=bt709:m=bt709:r=limited');
+    } else if (resolvedColorFilter === 'colorspace') {
+      vfFilters.push('colorspace=all=bt709:iall=bt709:itrc=srgb:irange=pc:range=tv');
+    } else if (strictColorConversion) {
+      throw Object.assign(
+        new Error('FFmpeg lacks both zscale (libzimg) and colorspace filters required for exact sRGB -> BT.709 limited TRC conversion'),
+        { code: 'missing_color_filter', status: 500 },
+      );
+    } else {
+      vfFilters.push('scale=out_color_matrix=bt709:out_range=tv');
+    }
+  } else {
+    vfFilters.push('scale=out_color_matrix=bt709:out_range=tv');
+  }
+
   vfFilters.push(
-    'scale=out_color_matrix=bt709:out_range=tv',
     'format=yuv420p',
     'setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv',
   );
@@ -1096,6 +1229,7 @@ export async function buildScene3dEncodeArgs({
     args,
     encoder: enc.encoder,
     hardware: enc.hardware,
+    colorFilter: resolvedColorFilter,
   };
 }
 
@@ -1166,18 +1300,52 @@ export async function renderScene3d(options) {
   const cacheRootAbs = resolve(cwdAbs, cacheDirRel);
   assertInsideRoot(cwdAbs, cacheRootAbs, 'cacheDir');
 
-  const stageEnginePath = await resolveStageEnginePath({
-    stageEnginePath: options?.stageEnginePath,
-    cwd: cwdAbs,
-    homeDir: options?.homeDir,
-    env: options?.env,
-  });
-  const engineStat = await stat(stageEnginePath);
-  const engineFingerprint = `${engineStat.size}:${Math.trunc(engineStat.mtimeMs)}`;
+  // Dispatch BEFORE resolving Three.js stage-engine or launching Chromium:
+  // projects composed solely of verified `framesManifestPath` shots never require a browser.
+  const hasScene3dShots = shots.some((s) => s.kind !== 'framesManifest');
+  const hasFramesManifestShots = shots.some((s) => s.kind === 'framesManifest');
+  let stageEnginePath = null;
+  let engineFingerprint = 'frames-manifest';
+  if (hasScene3dShots) {
+    stageEnginePath = await resolveStageEnginePath({
+      stageEnginePath: options?.stageEnginePath,
+      cwd: cwdAbs,
+      homeDir: options?.homeDir,
+      env: options?.env,
+    });
+    const engineStat = await stat(stageEnginePath);
+    engineFingerprint = `${engineStat.size}:${Math.trunc(engineStat.mtimeMs)}`;
+  }
 
-  // Compute content-addressed cache keys for every shot
+  // Compute content-addressed cache keys / verified frame lists for every shot
   const shotPlans = [];
   for (const shot of shots) {
+    if (shot.kind === 'framesManifest') {
+      const frames = [];
+      if (mode === 'preview') {
+        const requestedTimes = Array.isArray(options?.times) && options.times.length > 0
+          ? options.times.map((t) => clamp(Number(t) || 0, 0, Math.max(0, shot.durationSec - 1 / fps)))
+          : [round4(shot.durationSec * 0.5)];
+        for (let idx = 0; idx < requestedTimes.length; idx++) {
+          const fIdx = clamp(Math.round(requestedTimes[idx] * fps), 0, shot.verifiedFrames.length - 1);
+          const item = shot.verifiedFrames[fIdx];
+          frames.push({ shotId: shot.shotId, frameIndex: fIdx, timeSec: round4(fIdx / fps), framePath: item.framePath, preVerified: true });
+        }
+      } else {
+        for (let idx = 0; idx < shot.verifiedFrames.length; idx++) {
+          const item = shot.verifiedFrames[idx];
+          frames.push({ shotId: shot.shotId, frameIndex: idx, timeSec: round4(idx / fps), framePath: item.framePath, preVerified: true });
+        }
+      }
+      shotPlans.push({
+        shot,
+        cacheKey: shot.renderKey,
+        shotCacheDir: null,
+        frames,
+      });
+      continue;
+    }
+
     const cacheKey = await computeShotCacheKey({
       shot,
       sceneRawText: shot.sceneRawText,
@@ -1228,7 +1396,9 @@ export async function renderScene3d(options) {
     for (const frame of plan.frames) {
       checkAborted(signal);
       allFrames.push({ ...frame, plan });
-      if (resume && (await isValidCachedPng(frame.framePath))) {
+      if (frame.preVerified) {
+        cacheHits++;
+      } else if (resume && (await isValidCachedPng(frame.framePath))) {
         cacheHits++;
       } else {
         pendingFrames.push({ ...frame, plan });
@@ -1239,7 +1409,7 @@ export async function renderScene3d(options) {
   const totalFrames = allFrames.length;
   let completedFrames = cacheHits;
   let cacheMisses = 0;
-  let gpuBackend = 'cached';
+  let gpuBackend = !hasScene3dShots ? 'frames-manifest' : 'cached';
 
   onProgress?.({
     phase: pendingFrames.length > 0 ? 'rendering' : 'encoding',
@@ -1488,6 +1658,9 @@ export async function renderScene3d(options) {
     preferHardware: options?.preferHardware !== false,
     ffmpegBin,
     availableEncoders: options?.availableEncoders,
+    sourceColorSpace: shots.find((s) => s.colorSpace)?.colorSpace ?? 'srgb',
+    strictColorConversion: hasFramesManifestShots,
+    colorFilter: options?.colorFilter,
   });
 
   try {
@@ -1518,11 +1691,14 @@ export async function renderScene3d(options) {
     gpuBackend,
     encoder: encodePlan.encoder,
     hardware: encodePlan.hardware,
+    colorFilter: encodePlan.colorFilter,
     audioPath: timeline.audio?.relative ?? null,
     subtitlesPath: timeline.subtitles?.relative ?? null,
     shots: shotPlans.map((p) => ({
       shotId: p.shot.shotId,
-      scenePath: p.shot.sceneRelPath,
+      kind: p.shot.kind ?? 'scene3d',
+      ...(p.shot.sceneRelPath ? { scenePath: p.shot.sceneRelPath } : {}),
+      ...(p.shot.framesManifestRelPath ? { framesManifestPath: p.shot.framesManifestRelPath } : {}),
       cacheKey: p.cacheKey,
       startSec: p.shot.startSec,
       endSec: p.shot.endSec,

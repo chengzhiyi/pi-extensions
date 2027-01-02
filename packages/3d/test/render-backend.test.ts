@@ -1,5 +1,12 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import {
+  planCumulativeFrameRanges,
+  validateFrameSequenceIndex,
+  validateFrameSequenceManifest,
+} from '@chengzhiyi/pi-web-protocol';
 import { normalizeScene } from '../src/contract/types.ts';
 import {
   BlenderHostedBackend,
@@ -9,6 +16,16 @@ import {
   type HostJobViewResponse,
   type HostToolchainStatusResponse,
 } from '../src/render/backend.ts';
+import {
+  buildStaticScenePayload,
+  computeSequenceRenderKey,
+  evaluateBlenderFrameAt,
+  expandChunkFrames,
+  iterateSequenceChunks,
+  MAX_CHUNK_JSON_BYTES,
+  planSequenceChunks,
+} from '../src/render/sequence-chunker.ts';
+import { SequenceJobOrchestrator } from '../src/render/sequence-orchestrator.ts';
 import { createRuntime } from '../src/runtime/index.ts';
 import { createWorkspaceIO } from '../src/runtime/files.ts';
 import { Scene3DStore } from '../src/runtime/store.ts';
@@ -43,13 +60,14 @@ function createMockBroker(options: {
         }
         case 'workspace.commit': {
           const p = String(body.path);
-          files.set(p, String(body.content ?? ''));
+          files.set(p, String(body.text ?? body.content ?? ''));
           return { path: p, hash: `h-${files.size}` };
         }
         case 'workspace.read': {
           const p = String(body.path);
-          if (!files.has(p)) throw new Error(`Missing file: ${p}`);
-          return { path: p, content: files.get(p), hash: 'h-1' };
+          if (!files.has(p)) return null;
+          const text = files.get(p)!;
+          return { path: p, text, content: text, hash: 'h-1' };
         }
         case 'toolchain.status':
           return options.toolchainStatus;
@@ -512,4 +530,367 @@ test('buildBlenderRenderPayload captures dynamic per-frame opacity and multi-GLB
   assert.equal(frame1Clips.length, 2);
   assert.equal(frame1Clips.find((c) => c.objectId === 'hero_a')?.clipTime, 1);
   assert.equal(frame1Clips.find((c) => c.objectId === 'hero_b')?.clipTime, 0);
+});
+
+test('T01/T02: delta chunker stays strictly <= 4 MiB for 128-object scene (96 & 2220 frames), expands 1:1, handles 7201 frames, and fails fast on oversize inputs', () => {
+  const presetPath = fileURLToPath(new URL('../dist/presets/palm-light-scene.json', import.meta.url));
+  const palmScene = normalizeScene(JSON.parse(readFileSync(presetPath, 'utf8')));
+  assert.ok(palmScene.objects.length >= 100, `Expected complex built-in scene, got ${palmScene.objects.length} objects`);
+
+  const staticBuilt = buildStaticScenePayload(palmScene, 'scenes/palm.pi3d');
+  assert.ok(staticBuilt.bytes < MAX_CHUNK_JSON_BYTES, `Static scene bytes=${staticBuilt.bytes}`);
+
+  const renderKey = computeSequenceRenderKey({
+    scene: palmScene,
+    shotId: 'palm-01',
+    fps: 24,
+    sourceStartSec: 0,
+    width: 1920,
+    height: 1080,
+    engine: 'cycles',
+    samples: 32,
+    denoise: true,
+    device: 'auto',
+    transparent: false,
+  });
+
+  // 96 frames (previously 7.45 MiB > 4 MiB!) fits cleanly within 4 MiB per chunk via delta compression
+  const chunks96 = [...iterateSequenceChunks({
+    scene: palmScene,
+    frameRange: { firstFrame: 0, endExclusive: 96 },
+    fps: 24,
+    renderKey,
+    staticSceneSha256: staticBuilt.sha256,
+  })];
+  assert.ok(chunks96.length >= 1);
+  let covered96 = 0;
+  for (const item of chunks96) {
+    assert.ok(item.bytes <= MAX_CHUNK_JSON_BYTES, `Chunk ${item.chunk.chunkIndex} exceeded 4 MiB: ${item.bytes}`);
+    covered96 += item.chunk.endExclusive - item.chunk.firstFrame;
+  }
+  assert.equal(covered96, 96);
+
+  // Verify delta expansion matches direct evaluateBlenderFrameAt 1:1 on sampled frames
+  const expanded = expandChunkFrames(chunks96[0]!.chunk);
+  for (const idx of [0, 1, Math.floor(expanded.length / 2), expanded.length - 1]) {
+    const expected = evaluateBlenderFrameAt(palmScene, Number(((chunks96[0]!.chunk.firstFrame + idx) / 24).toFixed(6)));
+    assert.deepEqual(expanded[idx], expected, `Expanded frame ${idx} diverged from direct evaluator`);
+  }
+
+  // T02: 2220 frames (92.5s @ 24fps) & 7201 frames (>7200 single-invocation cap) split cleanly with zero truncation
+  const simpleScene = normalizeScene({
+    title: 'Long Seq',
+    objects: [{ id: 'cube', type: 'box', position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] }],
+    timeline: {
+      duration: 310,
+      fps: 24,
+      loop: false,
+      tracks: [
+        {
+          id: 'move',
+          targetId: 'cube',
+          property: 'position',
+          easing: 'linear',
+          keyframes: [
+            { time: 0, value: [0, 0, 0] },
+            { time: 300, value: [30, 0, 0] },
+          ],
+        },
+      ],
+      ambientMotions: [],
+    },
+  });
+  const simpleStatic = buildStaticScenePayload(simpleScene, 'scenes/long.pi3d');
+  const plan2220 = planSequenceChunks({
+    scene: simpleScene,
+    frameRange: { firstFrame: 0, endExclusive: 2220 },
+    fps: 24,
+    renderKey,
+    staticSceneSha256: simpleStatic.sha256,
+  });
+  assert.equal(plan2220.reduce((s, c) => s + c.frameCount, 0), 2220);
+  assert.ok(plan2220.every((c) => c.estimatedBytes <= MAX_CHUNK_JSON_BYTES));
+
+  const plan7201 = planSequenceChunks({
+    scene: simpleScene,
+    frameRange: { firstFrame: 0, endExclusive: 7201 },
+    fps: 24,
+    renderKey,
+    staticSceneSha256: simpleStatic.sha256,
+  });
+  assert.ok(plan7201.length >= 2, '7201 frames must split across >= 2 chunks');
+  assert.equal(plan7201.at(-1)?.endExclusive, 7201, '7201 frames must not be truncated');
+
+  // T02: split 8s (192 frames) at frames 63 and 127 -> contiguous, zero overlap/drop
+  const splitRanges = planCumulativeFrameRanges([0, 63 / 24, 127 / 24, 8], 24);
+  assert.deepEqual(splitRanges, [
+    { firstFrame: 0, endExclusive: 63 },
+    { firstFrame: 63, endExclusive: 127 },
+    { firstFrame: 127, endExclusive: 192 },
+  ]);
+
+  // T01: oversize single frame fails fast BEFORE Blender starts
+  assert.throws(
+    () =>
+      planSequenceChunks({
+        scene: palmScene,
+        frameRange: { firstFrame: 0, endExclusive: 4 },
+        fps: 24,
+        renderKey,
+        staticSceneSha256: staticBuilt.sha256,
+        maxChunkBytes: 512, // force single-frame > limit
+      }),
+    /exceeds 4 MiB|too_large/i,
+  );
+});
+
+test('T03/T04: parent sequence orchestrator runs multi-chunk jobs, validates renderKey invalidation, supports cancel, restart recovery, and budget pause', async () => {
+  const doc = normalizeScene({
+    title: 'Study Shot',
+    objects: [{ id: 'desk', type: 'box', position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] }],
+  });
+
+  // T03: renderKey reacts to asset byte digest changes even when path/length stay identical
+  const rk1 = computeSequenceRenderKey({
+    scene: doc,
+    assetDigests: { 'assets/wood.png': '1'.repeat(64) },
+    shotId: 'study-01',
+    fps: 24,
+    sourceStartSec: 0,
+    width: 1920,
+    height: 1080,
+    engine: 'cycles',
+    samples: 32,
+    denoise: true,
+    device: 'auto',
+    transparent: false,
+  });
+  const rk2 = computeSequenceRenderKey({
+    scene: doc,
+    assetDigests: { 'assets/wood.png': '2'.repeat(64) },
+    shotId: 'study-01',
+    fps: 24,
+    sourceStartSec: 0,
+    width: 1920,
+    height: 1080,
+    engine: 'cycles',
+    samples: 32,
+    denoise: true,
+    device: 'auto',
+    transparent: false,
+  });
+  assert.notEqual(rk1, rk2, 'Changed texture bytes must invalidate renderKey');
+
+  // 1. Multi-chunk happy path -> publishes frames.json + complete manifest.json
+  const startedChunks: Array<Record<string, unknown>> = [];
+  const { broker, files } = createMockBroker({
+    toolchainStatus: { toolchain: 'blender', state: 'ready', version: '5.3.1', missing: [] },
+    onJobStart: (input) => {
+      const args = (input.args ?? {}) as Record<string, unknown>;
+      startedChunks.push(args);
+      const first = Number(args.firstFrame);
+      const end = Number(args.endExclusive);
+      const lines: string[] = [];
+      for (let f = first; f < end; f++) {
+        lines.push(
+          `PI3D_FRAME_VERIFIED ${JSON.stringify({
+            frame: f,
+            path: `frame_${String(f + 1).padStart(4, '0')}.png`,
+            bytes: 4096,
+            sha256: 'b'.repeat(64),
+          })}`,
+        );
+      }
+      lines.push(
+        `PI3D_STATS ${JSON.stringify({ loadSec: 0.4, framesRendered: end - first, framesResumed: 0, medianFrameSec: 0.2, p95FrameSec: 0.3, peakRssBytes: 256 * 1024 * 1024, freeDiskBytes: 20 * 1024 * 1024 * 1024 })}`,
+      );
+      return {
+        jobId: `host-chunk-${startedChunks.length}`,
+        command: 'render_sequence',
+        state: 'done',
+        exitCode: 0,
+        progress: '100%',
+        elapsedMs: 100,
+        output: lines.join('\n'),
+        files: [],
+      };
+    },
+  });
+  const io = createWorkspaceIO(broker);
+  const backend = new BlenderHostedBackend('cycles', { broker, io });
+
+  // Mutual exclusion: frameRange + startTime must fail
+  await assert.rejects(
+    backend.startSequenceJob({
+      scene: doc,
+      width: 640,
+      height: 360,
+      fps: 24,
+      frameRange: { firstFrame: 0, endExclusive: 6 },
+      startTime: 0,
+      outputDir: 'scenes/renders/study-01',
+      outputMode: 'frames',
+    }),
+    /Cannot specify both frameRange/,
+  );
+
+  const doneView = await backend.startSequenceJob({
+    scene: doc,
+    width: 640,
+    height: 360,
+    fps: 24,
+    frameRange: { firstFrame: 0, endExclusive: 6 },
+    outputMode: 'frames',
+    shotId: 'study-01',
+    outputDir: 'scenes/renders/study-01',
+    maxFramesPerChunk: 3, // force 2 chunks: [0,3) and [3,6)
+    waitMs: 5000,
+  });
+
+  assert.equal(doneView.state, 'done');
+  assert.equal(startedChunks.length, 2);
+  assert.equal(startedChunks[0]?.firstFrame, 0);
+  assert.equal(startedChunks[0]?.endExclusive, 3);
+  assert.equal(startedChunks[1]?.firstFrame, 3);
+  assert.equal(startedChunks[1]?.endExclusive, 6);
+  assert.equal(startedChunks[0]?.outputMode, 'frames');
+  assert.equal(doneView.framesManifestPath, 'scenes/renders/study-01/manifest.json');
+  assert.ok(doneView.manifestSha256 && /^[0-9a-f]{64}$/.test(doneView.manifestSha256));
+
+  const manifestRaw = JSON.parse(files.get('scenes/renders/study-01/manifest.json')!);
+  const validatedM = validateFrameSequenceManifest(manifestRaw);
+  assert.equal(validatedM.ok, true);
+  const framesRaw = JSON.parse(files.get('scenes/renders/study-01/frames.json')!);
+  const validatedI = validateFrameSequenceIndex(framesRaw, { firstFrame: 0, endExclusive: 6 });
+  assert.equal(validatedI.ok, true);
+
+  // 2. T04: Cancel during chunk 2 stops further dispatch, cancels child, and never publishes complete manifest
+  let chunkCall = 0;
+  const cancelledIds: string[] = [];
+  const cancelMock = createMockBroker({
+    toolchainStatus: { toolchain: 'blender', state: 'ready', version: '5.3.1', missing: [] },
+    onJobStart: (input) => {
+      chunkCall++;
+      const args = (input.args ?? {}) as Record<string, unknown>;
+      const first = Number(args.firstFrame);
+      const end = Number(args.endExclusive);
+      if (chunkCall === 1) {
+        const lines = Array.from({ length: end - first }, (_, i) =>
+          `PI3D_FRAME_VERIFIED ${JSON.stringify({ frame: first + i, path: `frame_${String(first + i + 1).padStart(4, '0')}.png`, bytes: 2048, sha256: 'c'.repeat(64) })}`,
+        );
+        return { jobId: 'child-1', command: 'render_sequence', state: 'done', exitCode: 0, progress: '100%', elapsedMs: 50, output: lines.join('\n') };
+      }
+      return { jobId: `child-${chunkCall}`, command: 'render_sequence', state: 'running', exitCode: null, progress: '10%', elapsedMs: 10, output: '' };
+    },
+    onJobCancel: (id) => {
+      cancelledIds.push(id);
+      return { jobId: id, command: 'render_sequence', state: 'cancelled', exitCode: null, progress: null, elapsedMs: 20, output: '' };
+    },
+  });
+  const cancelBackend = new BlenderHostedBackend('cycles', {
+    broker: cancelMock.broker,
+    io: createWorkspaceIO(cancelMock.broker),
+  });
+  const runningView = await cancelBackend.startSequenceJob({
+    scene: doc,
+    width: 640,
+    height: 360,
+    fps: 24,
+    frameRange: { firstFrame: 0, endExclusive: 9 },
+    outputMode: 'frames',
+    outputDir: 'scenes/renders/cancel-test',
+    maxFramesPerChunk: 3, // 3 chunks
+    waitMs: 500,
+  });
+  assert.equal(runningView.state, 'running');
+  assert.equal(runningView.framesManifestPath, undefined);
+  const cancelledView = await cancelBackend.cancelJob(runningView.jobId);
+  assert.equal(cancelledView.state, 'cancelled');
+  assert.deepEqual(cancelledIds, ['child-2']);
+  assert.equal(chunkCall, 2, 'Chunk 3 must never be dispatched after cancel');
+  assert.equal(cancelMock.files.has('scenes/renders/cancel-test/manifest.json'), false);
+
+  // 3. T04: Restart recovery (fresh orchestrator reads persisted state from broker & resumes chunk 2)
+  let restartPhase = 0;
+  const restartMock = createMockBroker({
+    toolchainStatus: { toolchain: 'blender', state: 'ready', version: '5.3.1', missing: [] },
+    onJobStart: (input) => {
+      restartPhase++;
+      const args = (input.args ?? {}) as Record<string, unknown>;
+      const first = Number(args.firstFrame);
+      const end = Number(args.endExclusive);
+      if (restartPhase === 2) {
+        return { jobId: 'lost-after-restart', command: 'render_sequence', state: 'running', exitCode: null, progress: '20%', elapsedMs: 10, output: '' };
+      }
+      const lines = Array.from({ length: end - first }, (_, i) =>
+        `PI3D_FRAME_VERIFIED ${JSON.stringify({ frame: first + i, path: `frame_${String(first + i + 1).padStart(4, '0')}.png`, bytes: 2048, sha256: 'd'.repeat(64) })}`,
+      );
+      return { jobId: `restart-child-${restartPhase}`, command: 'render_sequence', state: 'done', exitCode: 0, progress: '100%', elapsedMs: 50, output: lines.join('\n') };
+    },
+    onJobStatus: () => {
+      throw new Error('job_not_found after restart');
+    },
+  });
+  const restartIo = createWorkspaceIO(restartMock.broker);
+  const orchA = new SequenceJobOrchestrator({ broker: restartMock.broker, io: restartIo });
+  const initial = await orchA.start({
+    backend: 'blender-cycles',
+    engine: 'cycles',
+    scene: doc,
+    shotId: 'restart-01',
+    frameRange: { firstFrame: 0, endExclusive: 6 },
+    fps: 24,
+    width: 640,
+    height: 360,
+    outputDir: 'scenes/renders/restart-01',
+    samples: 16,
+    denoise: true,
+    device: 'cpu',
+    transparent: false,
+    resume: false,
+    maxFramesPerChunk: 3,
+    waitMs: 500,
+  });
+  assert.equal(initial.state, 'running');
+  // Simulate full process restart: brand new orchestrator instance with empty in-memory maps
+  const orchB = new SequenceJobOrchestrator({ broker: restartMock.broker, io: restartIo });
+  const recovered = await orchB.getStatus(initial.jobId, 5000);
+  assert.equal(recovered.state, 'done');
+  assert.equal(recovered.framesManifestPath, 'scenes/renders/restart-01/manifest.json');
+
+  // 4. T04: Insufficient disk budget pauses parent job before publishing manifest
+  const budgetMock = createMockBroker({
+    toolchainStatus: { toolchain: 'blender', state: 'ready', version: '5.3.1', missing: [] },
+    onJobStart: (input) => {
+      const args = (input.args ?? {}) as Record<string, unknown>;
+      const first = Number(args.firstFrame);
+      const end = Number(args.endExclusive);
+      const lines = [
+        ...Array.from({ length: end - first }, (_, i) =>
+          `PI3D_FRAME_VERIFIED ${JSON.stringify({ frame: first + i, path: `frame_${String(first + i + 1).padStart(4, '0')}.png`, bytes: 2048, sha256: 'e'.repeat(64) })}`,
+        ),
+        `PI3D_STATS ${JSON.stringify({ loadSec: 0.2, framesRendered: end - first, framesResumed: 0, medianFrameSec: 0.1, p95FrameSec: 0.1, peakRssBytes: 100_000_000, freeDiskBytes: 1024 })}`,
+      ];
+      return { jobId: 'budget-child-1', command: 'render_sequence', state: 'done', exitCode: 0, progress: '100%', elapsedMs: 50, output: lines.join('\n') };
+    },
+  });
+  const budgetBackend = new BlenderHostedBackend('cycles', {
+    broker: budgetMock.broker,
+    io: createWorkspaceIO(budgetMock.broker),
+  });
+  const pausedView = await budgetBackend.startSequenceJob({
+    scene: doc,
+    width: 640,
+    height: 360,
+    fps: 24,
+    frameRange: { firstFrame: 0, endExclusive: 6 },
+    outputMode: 'frames',
+    outputDir: 'scenes/renders/budget-01',
+    maxFramesPerChunk: 3,
+    budget: { minFreeDiskBytes: 100 * 1024 * 1024 },
+    waitMs: 5000,
+  });
+  assert.equal(pausedView.parentState, 'paused_budget');
+  assert.equal(pausedView.framesManifestPath, undefined);
+  assert.equal(budgetMock.files.has('scenes/renders/budget-01/manifest.json'), false);
 });
