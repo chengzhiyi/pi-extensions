@@ -619,6 +619,14 @@ export function App() {
         await loadDocument(docRef.current.docId);
       }
     };
+    lifecycle.onRevisionChanged = async (event) => {
+      const current = docRef.current;
+      if (!current || event.forceReload === false) return;
+      const fileMatch = event.entityId.startsWith('file:') && current.path === event.entityId.slice('file:'.length);
+      if (event.entityId === current.docId || fileMatch) {
+        await loadDocument(current.docId);
+      }
+    };
     lifecycle.dispose = async () => {
       if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
       if (diskAutoSaveTimerRef.current) clearTimeout(diskAutoSaveTimerRef.current);

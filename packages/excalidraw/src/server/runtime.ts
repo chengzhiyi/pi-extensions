@@ -1,7 +1,12 @@
-import type { CreateHostedRuntime, HostedStateRecord } from "@chengzhiyi/pi-web-protocol";
-import { DiagramError, record } from "../contract/diagrams.ts";
+import {
+  HOSTED_REVISION_RESTORE_ACTION,
+  type CreateHostedRuntime,
+  type HostedStateRecord,
+} from "@chengzhiyi/pi-web-protocol";
+import { DiagramError, record, type DiagramDraft } from "../contract/diagrams.ts";
 import { checkpoint } from "./checkpoint.ts";
 import { brokerFiles } from "./files.ts";
+import { recordDiagramRevisionAfterAction, restoreDiagramRevision } from "./revisions.ts";
 import { DiagramStore } from "./store.ts";
 import { diagramTools } from "./tools.ts";
 const KEY = "checkpoint";
@@ -31,6 +36,21 @@ export const createRuntime: CreateHostedRuntime = ctx => {
         }
         const before = state ? checkpoint(state.value) : {drafts: [], focused: null};
         store.restoreCheckpoint(request.scope.cwd, request.scope.sessionId, structuredClone(before));
+        if (request.kind === "action" && request.action === HOSTED_REVISION_RESTORE_ACTION) {
+          const nextState = structuredClone(before);
+          const { result: restoreResult } = await restoreDiagramRevision(
+            ctx.broker,
+            brokerFiles(ctx.broker),
+            nextState.drafts,
+            request.input,
+            guard,
+          );
+          guard();
+          if (JSON.stringify(nextState) !== JSON.stringify(before)) {
+            await ctx.broker.call("state.compareAndSwap", {key: KEY, expectedRevision: state?.revision ?? 0, schema: 1, value: nextState});
+          }
+          return restoreResult;
+        }
         const result = request.kind === "tool"
           ? store.tool(request.scope.cwd, request.scope.sessionId, request.action, request.input)
           : request.kind === "action" ? await store.action(request.scope.cwd, request.scope.sessionId, request.action, request.input, guard)
@@ -38,6 +58,11 @@ export const createRuntime: CreateHostedRuntime = ctx => {
         guard();
         const value = store.checkpoint(request.scope.cwd, request.scope.sessionId);
         if (JSON.stringify(value) !== JSON.stringify(before)) await ctx.broker.call("state.compareAndSwap", {key: KEY, expectedRevision: state?.revision ?? 0, schema: 1, value});
+        if (request.kind === "action" && ["initialize", "accept", "sync", "save", "open", "import"].includes(request.action)) {
+          const afterDraft = result && typeof result === "object" && "id" in result ? (result as DiagramDraft) : undefined;
+          const beforeDraft = afterDraft ? before.drafts.find(d => d.id === afterDraft.id) : undefined;
+          await recordDiagramRevisionAfterAction(ctx.broker, request.action, beforeDraft, afterDraft);
+        }
         return result;
       });
       queue = run;

@@ -6,15 +6,19 @@
  * never silently overwrite human edits.
  */
 import { createHash, randomUUID } from 'node:crypto';
-import type {
-  CreateHostedRuntime,
-  HostedInvocation,
-  HostedRuntime,
-  HostedRuntimeContext,
-  HostedStateRecord,
-  ProductionManifest,
+import {
+  HOSTED_REVISION_RESTORE_ACTION,
+  isHostedRevisionRestoreInput,
+  normalizeProductionManifest,
+  normalizeRevisionEntityId,
+  type CreateHostedRuntime,
+  type HostedInvocation,
+  type HostedRevisionRestoreResult,
+  type HostedRuntime,
+  type HostedRuntimeContext,
+  type HostedStateRecord,
+  type ProductionManifest,
 } from '@chengzhiyi/pi-web-protocol';
-import { normalizeProductionManifest } from '@chengzhiyi/pi-web-protocol';
 import { DOC_ID_RE, docTools, stripDocAliasPrefix, validatePatchOps } from '../contract/tools.ts';
 import type {
   DocComment,
@@ -29,6 +33,13 @@ import type {
 import { computeDocStats, extractDocumentParts, normalizeMarkdown, parseOutline, parseSections } from '../model/markdown.ts';
 import { PatchAnchorError, applySuggestionToMarkdown, buildSuggestionsFromOps } from '../model/patch.ts';
 import { evaluateDocProductionImpact, parseDocProductionLinks } from '../model/production-links.ts';
+import {
+  DOCS_REVISION_FORMAT,
+  buildDocRevisionPayload,
+  docRevisionEntityIds,
+  recordDocAiEditRevisions,
+  recordDocRevision,
+} from './revisions.ts';
 
 export const DOC_SCHEMA = 1;
 const MAX_FILE_BYTES = 16 * 1024 * 1024;
@@ -56,6 +67,7 @@ const HUMAN_ONLY = new Set([
   'delete_comment',
   'resolve_suggestion',
   'revert',
+  HOSTED_REVISION_RESTORE_ACTION,
   'upload',
 ]);
 
@@ -445,6 +457,12 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
     };
     await writeState(`doc.${docId}`, 0, record);
     await addToIndex(docId);
+    const initialActor = opts.kind === 'import' ? 'import' : opts.summary?.startsWith('Agent ') ? 'agent' : 'human';
+    await recordDocRevision(broker, record, {
+      actor: initialActor,
+      summary: opts.summary ?? `Created ${record.title}`,
+      sourceAction: opts.kind === 'import' ? 'open' : 'create',
+    });
     return record;
   }
 
@@ -859,6 +877,12 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
           record.updatedAt = Date.now();
           pushSnapshot(record, 'human', 'Manual edit');
           await writeState(`doc.${record.docId}`, revision, record);
+          await recordDocRevision(broker, record, {
+            actor: 'human',
+            summary: 'Manual edit',
+            sourceAction: 'sync',
+            coalesceKey: 'human:sync',
+          });
         }
         return payloadForUi(record);
       }
@@ -888,8 +912,13 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
             ? (input.poster as { mime?: 'image/webp' | 'image/png'; dataBase64?: string; width?: number; height?: number })
             : undefined;
         const result = await saveToWorkspace(revision, record, requestedPath, { force: allowForce, poster });
+        const refreshed = await loadRecord(record.docId);
+        await recordDocRevision(broker, refreshed.record, {
+          actor: request.kind === 'tool' ? 'agent' : 'human',
+          summary: `Saved ${result.path}`,
+          sourceAction: request.action,
+        });
         if (request.action === 'save') {
-          const refreshed = await loadRecord(record.docId);
           return { ...payloadForUi(refreshed.record), saved: result };
         }
         return { ...result, link: `doc:${record.docId}` };
@@ -952,6 +981,7 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
       case 'patch': {
         const { revision, record } = await loadRecord(input.docId);
         const ops = validatePatchOps(input.ops);
+        const mode = input.mode === 'suggest' ? 'suggest' : 'direct';
         const summary = typeof input.summary === 'string' && input.summary.trim() ? input.summary.trim().slice(0, 160) : undefined;
 
         let created: DocSuggestion[];
@@ -964,28 +994,74 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
           throw err;
         }
 
-        record.suggestions = [...record.suggestions, ...created].slice(-MAX_SUGGESTIONS);
-        record.updatedAt = Date.now();
+        if (mode === 'suggest') {
+          record.suggestions = [...record.suggestions, ...created].slice(-MAX_SUGGESTIONS);
+          record.updatedAt = Date.now();
+          await writeState(`doc.${record.docId}`, revision, record);
+
+          return {
+            docId: record.docId,
+            title: record.title,
+            rev: record.rev,
+            status: 'suggestions_queued',
+            applied: false,
+            count: created.length,
+            suggestionIds: created.map((s) => s.id),
+            suggestions: created.map((s) => ({
+              id: s.id,
+              op: s.op,
+              reason: s.reason,
+              commentId: s.commentId,
+              originalPreview: s.originalText.slice(0, 120),
+              proposedPreview: s.proposedText.slice(0, 120),
+            })),
+            link: `doc:${record.docId}`,
+            message: `Queued ${created.length} reviewable red/green suggestion(s) in Docs without overwriting manual edits. The user can inspect and Accept or Reject each change in the document.`,
+          };
+        }
+
+        // Default direct mode: apply edits immediately and record pre-AI + AI revisions in unified history.
+        const beforeSnapshot = { title: record.title, markdown: record.markdown, rev: record.rev };
+        let currentMd = record.markdown;
+        let appliedCount = 0;
+        const now = Date.now();
+        for (const s of created) {
+          const res = applySuggestionToMarkdown(currentMd, s);
+          if (!res.ok) {
+            fail(res.message, 409, res.reason, { currentRev: record.rev });
+          }
+          currentMd = res.markdown;
+          appliedCount += 1;
+          if (s.commentId) {
+            const linked = record.comments.find((c) => c.id === s.commentId);
+            if (linked && linked.status === 'open') {
+              linked.status = 'resolved';
+              linked.updatedAt = now;
+            }
+          }
+        }
+
+        const revSummary = summary || (appliedCount === 1 ? created[0]?.reason || 'AI edited document' : `AI applied ${appliedCount} edits`);
+        record.markdown = currentMd;
+        record.rev += 1;
+        record.updatedAt = now;
+        pushSnapshot(record, 'agent_accept', revSummary);
         await writeState(`doc.${record.docId}`, revision, record);
+        await recordDocAiEditRevisions(broker, beforeSnapshot, record, {
+          sourceAction: 'doc_patch',
+          summary: revSummary,
+        });
 
         return {
           docId: record.docId,
           title: record.title,
           rev: record.rev,
-          status: 'suggestions_queued',
-          applied: false,
-          count: created.length,
-          suggestionIds: created.map((s) => s.id),
-          suggestions: created.map((s) => ({
-            id: s.id,
-            op: s.op,
-            reason: s.reason,
-            commentId: s.commentId,
-            originalPreview: s.originalText.slice(0, 120),
-            proposedPreview: s.proposedText.slice(0, 120),
-          })),
+          status: 'applied',
+          applied: true,
+          count: appliedCount,
+          summary: revSummary,
           link: `doc:${record.docId}`,
-          message: `Queued ${created.length} reviewable red/green suggestion(s) in Docs without overwriting manual edits. The user can inspect and Accept or Reject each change in the document.`,
+          message: `Applied ${appliedCount} edit(s) directly to "${record.title}" (rev ${record.rev}). Recorded in version history for one-click undo.`,
         };
       }
 
@@ -1041,17 +1117,20 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
         }
 
         if (appliedCount > 0) {
+          const beforeAccept = { title: record.title, markdown: record.markdown, rev: record.rev };
+          const acceptSummary =
+            appliedCount === 1
+              ? `Accepted suggestion: ${targets[0]?.reason ?? targets[0]?.op ?? 'edit'}`
+              : `Accepted ${appliedCount} AI suggestions`;
           record.markdown = currentMd;
           record.rev += 1;
           record.updatedAt = now;
-          pushSnapshot(
-            record,
-            'agent_accept',
-            appliedCount === 1
-              ? `Accepted suggestion: ${targets[0]?.reason ?? targets[0]?.op ?? 'edit'}`
-              : `Accepted ${appliedCount} AI suggestions`,
-          );
+          pushSnapshot(record, 'agent_accept', acceptSummary);
           await writeState(`doc.${record.docId}`, revision, record);
+          await recordDocAiEditRevisions(broker, beforeAccept, record, {
+            sourceAction: 'resolve_suggestion',
+            summary: acceptSummary,
+          });
         } else if (failed.length > 0 && decision === 'accept') {
           fail(failed[0]!.message, 409, failed[0]!.reason);
         }
@@ -1157,7 +1236,127 @@ export const createRuntime: CreateHostedRuntime = (ctx: HostedRuntimeContext): H
         record.updatedAt = Date.now();
         pushSnapshot(record, 'revert', `Reverted to rev ${target.rev}`);
         await writeState(`doc.${record.docId}`, revision, record);
+        await recordDocRevision(broker, record, {
+          actor: 'revert',
+          summary: `Reverted to rev ${target.rev}`,
+          sourceAction: 'revert',
+        });
         return payloadForUi(record);
+      }
+
+      case HOSTED_REVISION_RESTORE_ACTION: {
+        if (!isHostedRevisionRestoreInput(input)) {
+          fail('Invalid revision restore request', 400, 'invalid_input');
+        }
+        const entityId = normalizeRevisionEntityId(input.entityId, 'doc:');
+        if (!entityId) fail('Invalid document entityId', 400, 'invalid_input');
+
+        let loaded: { revision: number; record: DocRecord } | null = null;
+        if (entityId.startsWith('file:')) {
+          const targetPath = entityId.slice('file:'.length);
+          const idx = await readIndex();
+          for (const id of idx.docs) {
+            const st = await readState(`doc.${id}`);
+            const rec = migrateRecord(st.value);
+            if (rec && rec.path === targetPath) {
+              loaded = { revision: st.revision, record: rec };
+              break;
+            }
+          }
+        } else {
+          loaded = await loadRecord(entityId);
+        }
+        if (!loaded) fail(`Document entity "${entityId}" not found`, 404, 'doc_unavailable');
+
+        const { revision, record } = loaded;
+        const snapshot = await broker.call('revisions.get', {
+          entityId,
+          scope: input.scope ?? 'workspace',
+          revId: input.targetRevId,
+        });
+        if (!snapshot) fail(`Revision ${input.targetRevId} not found`, 404, 'rev_not_found');
+        if (snapshot.payload.format !== DOCS_REVISION_FORMAT || snapshot.payload.encoding !== 'json') {
+          fail(`Incompatible snapshot format: ${snapshot.payload.format}`, 409, 'incompatible_snapshot');
+        }
+        const data = snapshot.payload.data as { title?: unknown; markdown?: unknown } | null;
+        if (!data || typeof data !== 'object' || typeof data.markdown !== 'string') {
+          fail('Corrupt document snapshot payload', 409, 'invalid_snapshot');
+        }
+
+        const now = Date.now();
+        record.markdown = normalizeMarkdown(data.markdown);
+        if (typeof data.title === 'string' && data.title.trim()) {
+          record.title = data.title.trim().slice(0, 120);
+        }
+        record.rev += 1;
+        record.updatedAt = now;
+        const revertSummary = `Reverted to v${snapshot.seq}`;
+        pushSnapshot(record, 'revert', revertSummary);
+        await writeState(`doc.${record.docId}`, revision, record);
+
+        let diskSync: 'synced' | 'dirty' | 'none' = 'none';
+        if (record.path) {
+          try {
+            const diskFile = (await broker.call('workspace.read', {
+              path: record.path,
+              encoding: 'utf-8',
+            })) as { content?: string; text?: string; hash?: string } | null;
+            const diskText = diskFile?.content ?? diskFile?.text;
+            const liveHash =
+              diskFile && typeof diskText === 'string'
+                ? (diskFile.hash ?? sha256(Buffer.from(diskText, 'utf8')))
+                : null;
+            if (liveHash && record.diskHash && liveHash === record.diskHash) {
+              const refreshed = await loadRecord(record.docId);
+              await saveToWorkspace(refreshed.revision, refreshed.record, record.path);
+              diskSync = 'synced';
+            } else {
+              diskSync = 'dirty';
+            }
+          } catch {
+            diskSync = 'dirty';
+          }
+        }
+
+        const latestPayload = buildDocRevisionPayload(record);
+        const recorded = await broker.call('revisions.record', {
+          entityId,
+          scope: snapshot.scope,
+          title: record.title,
+          actor: 'revert',
+          summary: revertSummary,
+          sourceAction: HOSTED_REVISION_RESTORE_ACTION,
+          pluginRev: record.rev,
+          revertedFromRevId: snapshot.revId,
+          payload: latestPayload,
+        });
+
+        for (const altId of docRevisionEntityIds(record)) {
+          if (altId === entityId) continue;
+          await broker.call('revisions.record', {
+            entityId: altId,
+            scope: 'workspace',
+            title: record.title,
+            actor: 'revert',
+            summary: revertSummary,
+            sourceAction: HOSTED_REVISION_RESTORE_ACTION,
+            pluginRev: record.rev,
+            revertedFromRevId: snapshot.revId,
+            payload: latestPayload,
+          }).catch(() => undefined);
+        }
+
+        const restoreResult: HostedRevisionRestoreResult = {
+          entityId,
+          restoredToRevId: snapshot.revId,
+          restoredToSeq: snapshot.seq,
+          newRevId: recorded.meta.revId,
+          newSeq: recorded.meta.seq,
+          pluginRev: record.rev,
+          title: record.title,
+          diskSync,
+        };
+        return restoreResult;
       }
 
       case 'production_links': {

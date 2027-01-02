@@ -24,7 +24,7 @@ function canonicalElement(element: SceneElement): Record<string, unknown> {
   return out;
 }
 
-function hasSceneContentChanged(prev: DiagramScene, next: DiagramScene): boolean {
+export function hasSceneContentChanged(prev: DiagramScene, next: DiagramScene): boolean {
   if (prev.appState.viewBackgroundColor !== next.appState.viewBackgroundColor) return true;
   if (prev.elements.length !== next.elements.length) return true;
   for (let i = 0; i < prev.elements.length; i++) {
